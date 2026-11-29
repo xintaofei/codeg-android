@@ -468,10 +468,15 @@ private fun CodexSection(state: AgentDetailState, vm: AgentsViewModel) {
                     // A V2 binding's model list is structured (customs / catalog): shown, not
                     // edited here, and passed back as stored.
                     if (state.providerSchema == ProviderSchema.V2 && d.modelProviderId != null) {
-                        BindingModelKeys.codexDefaultSlug(d.bindingModelRaw)?.let {
-                            ReadonlyRow(stringResource(R.string.agents_field_model), it)
+                        if (isStructuredCodexModel(d.bindingModelRaw)) {
+                            BindingModelKeys.codexDefaultSlug(d.bindingModelRaw)?.let {
+                                ReadonlyRow(stringResource(R.string.agents_field_model), it)
+                            }
+                            Text(stringResource(R.string.agents_codex_models_desktop_only), fontSize = 12.sp, color = colors.textTertiary)
+                        } else {
+                            // A plain slug (or none yet): the binding's model, edited here.
+                            CodegTextField(d.model, { v -> vm.editDraft { it.copy(model = v) } }, stringResource(R.string.agents_field_model), mono = true)
                         }
-                        Text(stringResource(R.string.agents_codex_models_desktop_only), fontSize = 12.sp, color = colors.textTertiary)
                     }
                 }
                 CodexAuthMode.CHATGPT_SUBSCRIPTION -> Unit

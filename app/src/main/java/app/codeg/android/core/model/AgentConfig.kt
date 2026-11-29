@@ -542,6 +542,8 @@ data class AgentDraft(
                 AgentType.CODEX -> draft = draft.copy(
                     codexAuthMode = if (agent.modelProviderId != null) CodexAuthMode.MODEL_PROVIDER
                     else AgentToml.inferCodexAuthMode(codexAuth),
+                    // A V2 binding's plain slug is its model; a structured list keeps the toml's.
+                    model = bindingModel?.trim()?.takeIf { !it.startsWith("{") } ?: draft.model,
                     codexReasoningEffort = codex.reasoningEffort,
                     codexSupportsWebsockets = codex.supportsWebsockets,
                     codexSkills = codex.skills,

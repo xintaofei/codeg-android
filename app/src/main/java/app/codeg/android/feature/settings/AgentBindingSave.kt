@@ -53,7 +53,8 @@ internal fun detailSchema(providers: List<ProviderView>, row: AcpAgentInfo): Pro
  * takes the provider row's model); on V2:
  * - Claude: the stored JSON with the edited slots written over it, other keys kept;
  * - Gemini: the model field;
- * - everyone else (Codex's structured list, Antigravity's levels, DeepSeek): as stored.
+ * - Codex: a structured list as stored; an empty or plain-slug one, the slug typed here;
+ * - everyone else (Antigravity's levels, DeepSeek): as stored.
  */
 internal fun bindingModel(agentType: AgentType, draft: AgentDraft, schema: ProviderSchema?): String? {
     if (schema != ProviderSchema.V2) return null
@@ -70,8 +71,21 @@ internal fun bindingModel(agentType: AgentType, draft: AgentDraft, schema: Provi
             ),
         )
         AgentType.GEMINI -> draft.model.trim().ifEmpty { null }
+        // A structured model list (customs / catalog) is edited on the desktop and passed back
+        // verbatim; an empty or plain-slug binding takes the slug typed here.
+        AgentType.CODEX ->
+            if (isStructuredCodexModel(draft.bindingModelRaw)) draft.bindingModelRaw
+            else draft.model.trim().ifEmpty { null }
         else -> draft.bindingModelRaw
     }
+}
+
+/** A Codex binding model that is a JSON object (`customs` / `catalog` / `default`), as
+ *  opposed to a plain slug (which `validate_model` accepts too). */
+internal fun isStructuredCodexModel(raw: String?): Boolean {
+    val t = raw?.trim() ?: return false
+    if (!t.startsWith("{")) return false
+    return runCatching { kotlinx.serialization.json.Json.parseToJsonElement(t) is JsonObject }.getOrDefault(false)
 }
 
 /** The binding [draft] asks for: unbound without a provider; else the provider, the format

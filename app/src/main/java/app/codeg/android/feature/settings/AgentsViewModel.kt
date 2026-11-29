@@ -381,83 +381,13 @@ class AgentsViewModel @Inject constructor(
                         val body = hermesBody(state.draft)
                         c.acpUpdateHermesConfig(body.provider, body.model, body.apiKey, body.baseUrl)
                     } else {
-                        // The row as it is now, read BEFORE any write: its binding (which may
-                        // have changed on the desktop since the panel opened), its enabled flag,
-                        // and Grok's live config.toml. A read failure aborts the whole save with
-                        // nothing persisted.
-                        val latest = c.latestRow(state.agentType)
-                        val schema = state.providerSchema ?: detailSchema(state.allProviders, latest)
-                        val decision = decideBinding(
-                            opened = ProviderBindingArgs.of(state.agent),
-                            latest = ProviderBindingArgs.of(latest),
-                            original = draftBinding(state.agentType, state.original, state.allProviders, schema),
-                            draft = draftBinding(state.agentType, state.draft, state.allProviders, schema),
-                            overwrite = overwriteBinding,
-                        )
-                        val binding = when (decision) {
-                            is BindingDecision.Write -> decision.binding
-                            BindingDecision.Conflict -> {
+                        when (saveDetail(c, state, overwriteBinding, ::makeConfigBody)) {
+                            DetailSaveOutcome.SAVED -> Unit
+                            DetailSaveOutcome.BINDING_CONFLICT -> {
                                 pendingSaveSuccess = onSuccess
                                 updateDetail { it.copy(saving = false, bindingConflict = true) }
                                 return@withLock
                             }
-                        }
-                        // Enforce the linked-provider scrub at SAVE time too — for the binding
-                        // actually written, which may be the desktop's rather than the draft's.
-                        val payload = if (binding.providerId != null) {
-                            state.draft.copy(modelProviderId = binding.providerId).reapplied(state.agentType)
-                        } else {
-                            state.draft
-                        }
-                        // The model the server binds with — V1 takes it from the provider row,
-                        // so that row is read fresh too — and so the model keys both writes
-                        // carry. Never the draft's: it holds what was there when it opened.
-                        val modelValue = if (binding.providerId == null) null else boundModelValue(
-                            binding, schema,
-                            if (schema == ProviderSchema.V1) c.listModelProviders() else state.allProviders,
-                        )
-                        // A structured Grok save patches the LIVE config.toml (never the
-                        // possibly-stale panel snapshot), mirroring the server, which propagates
-                        // read errors rather than clobber a concurrent edit with stale TOML.
-                        // `""` (no config file yet) is a valid empty base, distinct from `null`
-                        // = "not Grok".
-                        val grokFreshToml = if (state.agentType == AgentType.GROK) latest.grokConfigToml ?: "" else null
-                        val liveEnabled = latest.enabled
-                        val envMap = EnvText.parse(payload.envText).let {
-                            if (binding.providerId != null) envWithBindingModel(it, state.agentType, modelValue) else it
-                        }
-                        c.acpUpdateAgentEnv(state.agentType, liveEnabled, envMap, binding)
-                        val cfg = if (grokFreshToml != null) {
-                            ConfigPayload(null, null, null, null, grokConfigTomlForSave(payload, state.agent, grokFreshToml))
-                        } else {
-                            makeConfigBody(state.agentType, payload, state.agent).let {
-                                if (binding.providerId == null) it
-                                else it.copy(configJson = configWithBindingModel(it.configJson, state.agentType, modelValue))
-                            }
-                        }
-                        try {
-                            c.acpUpdateAgentConfig(
-                                state.agentType, cfg.configJson, cfg.opencodeAuthJson, cfg.codexAuthJson,
-                                cfg.codexConfigToml, cfg.grokConfigToml,
-                                cfg.cursorCliConfigJson, cfg.cursorStructured,
-                            )
-                        } catch (e: Exception) {
-                            // The two writes are not one transaction. For an agent whose env
-                            // and native config are two halves of ONE permission decision, a
-                            // half-applied save is worse than a failed one: Cursor's "Run
-                            // Everything" rides the env while its deny rules live in
-                            // cli-config.json, so a rejected config write (e.g. hand-edited
-                            // invalid JSON under Advanced) would otherwise leave commands
-                            // auto-approved with the new rules never applied. Put the env back
-                            // exactly as it was, then report the original failure.
-                            if (state.agentType == AgentType.CURSOR) {
-                                runCatching {
-                                    // With the binding as it is now (the row re-read again).
-                                    val now = c.latestRow(state.agentType)
-                                    c.acpUpdateAgentEnv(state.agentType, now.enabled, state.agent.env, ProviderBindingArgs.of(now))
-                                }
-                            }
-                            throw e
                         }
                     }
                     reload()
@@ -585,64 +515,6 @@ class AgentsViewModel @Inject constructor(
     private fun agentSupportsProviders(agent: AgentType): Boolean =
         agent == AgentType.CLAUDE_CODE || agent == AgentType.CODEX || agent == AgentType.GEMINI
 
-    private data class ConfigPayload(
-        val configJson: String?,
-        val opencodeAuthJson: String?,
-        val codexAuthJson: String?,
-        val codexConfigToml: String?,
-        val grokConfigToml: String? = null,
-        val cursorCliConfigJson: String? = null,
-        val cursorStructured: CursorStructuredConfig? = null,
-    )
-
-    /** Port of iOS `makeConfigBody` — per-agent native-file payload for `acp_update_agent_config`. */
-    private fun makeConfigBody(agentType: AgentType, draft: AgentDraft, original: AcpAgentInfo): ConfigPayload =
-        when (agentType) {
-            AgentType.CODEX -> ConfigPayload(
-                configJson = JsonConfig.normalize(draft.configText).takeIf { it.isNotEmpty() },
-                opencodeAuthJson = null,
-                codexAuthJson = draft.codexAuthJsonText,
-                // Enforce the disable_response_storage invariant even if edited out in the raw TOML.
-                codexConfigToml = AgentToml.setRootBool(draft.codexConfigTomlText, "disable_response_storage", true),
-            )
-            AgentType.OPEN_CODE -> {
-                val normalized = JsonConfig.normalize(AgentConfig.ensureOpenCodeProviderNpm(draft.configText))
-                ConfigPayload(
-                    configJson = normalized.ifEmpty { "{}" },
-                    // Empty auth → "{}" so cleared provider secrets are actually removed.
-                    opencodeAuthJson = draft.openCodeAuthJsonText.ifEmpty { "{}" },
-                    codexAuthJson = null,
-                    codexConfigToml = null,
-                )
-            }
-            // Cursor has no config.json. Normally only the structured patch goes and the
-            // backend merges it onto the FRESH on-disk cli-config.json, so a concurrent
-            // edit from the Cursor CLI's own `/config` UI survives. Once the user edited
-            // the raw file under Advanced, that text is sent instead and the patch is
-            // suppressed — see [cursorStructuredForSave].
-            AgentType.CURSOR -> ConfigPayload(
-                configJson = null,
-                opencodeAuthJson = null,
-                codexAuthJson = null,
-                codexConfigToml = null,
-                cursorCliConfigJson = cursorCliConfigForSave(draft, original),
-                cursorStructured = cursorStructuredForSave(draft, original),
-            )
-            // Grok is handled separately in save() via grokConfigTomlForSave() (it needs a
-            // fresh re-read of the live config.toml as the patch base), so it never
-            // reaches makeConfigBody. The else-branch below would mis-handle it.
-            else -> {
-                var configForPersist = JsonConfig.normalize(draft.configText)
-                if (AgentConfig.usesMerge(agentType)) {
-                    val originalConfig = original.configJson?.let { JsonConfig.parse(it).config } ?: emptyMap()
-                    if (originalConfig.isNotEmpty()) {
-                        val current = JsonConfig.parse(draft.configText).config
-                        configForPersist = JsonConfig.serialize(JsonConfig.markRemovedKeysNull(originalConfig, current))
-                    }
-                }
-                ConfigPayload(configForPersist.takeIf { it.isNotEmpty() }, null, null, null)
-            }
-        }
 
     private data class HermesBody(val provider: String, val model: String?, val apiKey: FieldEdit, val baseUrl: FieldEdit)
 
@@ -659,6 +531,160 @@ class AgentsViewModel @Inject constructor(
     }
 
     // endregion
+}
+
+/** Port of iOS `makeConfigBody` — per-agent native-file payload for `acp_update_agent_config`. */
+internal fun makeConfigBody(agentType: AgentType, draft: AgentDraft, original: AcpAgentInfo): ConfigPayload =
+    when (agentType) {
+        AgentType.CODEX -> ConfigPayload(
+            configJson = JsonConfig.normalize(draft.configText).takeIf { it.isNotEmpty() },
+            opencodeAuthJson = null,
+            codexAuthJson = draft.codexAuthJsonText,
+            // Enforce the disable_response_storage invariant even if edited out in the raw TOML.
+            codexConfigToml = AgentToml.setRootBool(draft.codexConfigTomlText, "disable_response_storage", true),
+        )
+        AgentType.OPEN_CODE -> {
+            val normalized = JsonConfig.normalize(AgentConfig.ensureOpenCodeProviderNpm(draft.configText))
+            ConfigPayload(
+                configJson = normalized.ifEmpty { "{}" },
+                // Empty auth → "{}" so cleared provider secrets are actually removed.
+                opencodeAuthJson = draft.openCodeAuthJsonText.ifEmpty { "{}" },
+                codexAuthJson = null,
+                codexConfigToml = null,
+            )
+        }
+        // Cursor has no config.json. Normally only the structured patch goes and the
+        // backend merges it onto the FRESH on-disk cli-config.json, so a concurrent
+        // edit from the Cursor CLI's own `/config` UI survives. Once the user edited
+        // the raw file under Advanced, that text is sent instead and the patch is
+        // suppressed — see [cursorStructuredForSave].
+        AgentType.CURSOR -> ConfigPayload(
+            configJson = null,
+            opencodeAuthJson = null,
+            codexAuthJson = null,
+            codexConfigToml = null,
+            cursorCliConfigJson = cursorCliConfigForSave(draft, original),
+            cursorStructured = cursorStructuredForSave(draft, original),
+        )
+        // Grok is handled separately in save() via grokConfigTomlForSave() (it needs a
+        // fresh re-read of the live config.toml as the patch base), so it never
+        // reaches makeConfigBody. The else-branch below would mis-handle it.
+        else -> {
+            var configForPersist = JsonConfig.normalize(draft.configText)
+            if (AgentConfig.usesMerge(agentType)) {
+                val originalConfig = original.configJson?.let { JsonConfig.parse(it).config } ?: emptyMap()
+                if (originalConfig.isNotEmpty()) {
+                    val current = JsonConfig.parse(draft.configText).config
+                    configForPersist = JsonConfig.serialize(JsonConfig.markRemovedKeysNull(originalConfig, current))
+                }
+            }
+            ConfigPayload(configForPersist.takeIf { it.isNotEmpty() }, null, null, null)
+        }
+    }
+
+/** The native-file payload of `acp_update_agent_config` for a detail save. */
+internal data class ConfigPayload(
+    val configJson: String?,
+    val opencodeAuthJson: String?,
+    val codexAuthJson: String?,
+    val codexConfigToml: String?,
+    val grokConfigToml: String? = null,
+    val cursorCliConfigJson: String? = null,
+    val cursorStructured: CursorStructuredConfig? = null,
+)
+
+internal enum class DetailSaveOutcome { SAVED, BINDING_CONFLICT }
+
+/** A bound save could not tell which model the server will bind with (its provider is gone
+ *  or the list did not say): nothing was written. */
+class BindingUnresolvedException(message: String) : IllegalStateException(message)
+
+/**
+ * A detail save's writes for every agent but Hermes: `acp_update_agent_env`, then
+ * `acp_update_agent_config`, both from ONE final binding (sync plan §3.6).
+ *
+ * Everything that decides them is read BEFORE either write, so a read failure aborts with
+ * nothing persisted: the row as it is now (its binding may have changed on the desktop since
+ * the panel opened, its enabled flag, Grok's live config.toml) and — whenever a binding is
+ * involved — the provider list, fresh. The final binding is resolved against its provider
+ * row there: its shape says where the model the server binds with comes from (V2: the
+ * binding; V1: that row's `model`), and when the row is not there the save stops rather than
+ * write model keys from nothing.
+ */
+internal suspend fun saveDetail(
+    c: CodegClient,
+    state: AgentDetailState,
+    overwriteBinding: Boolean,
+    configFor: (AgentType, AgentDraft, AcpAgentInfo) -> ConfigPayload,
+): DetailSaveOutcome {
+    val type = state.agentType
+    val latest = c.latestRow(type)
+    val involvesBinding = latest.modelProviderId != null || state.agent.modelProviderId != null ||
+        state.draft.modelProviderId != null
+    val providers = if (involvesBinding) c.listModelProviders() else state.allProviders
+    val schema = detailSchema(providers, latest) ?: state.providerSchema
+    val decision = decideBinding(
+        opened = ProviderBindingArgs.of(state.agent),
+        latest = ProviderBindingArgs.of(latest),
+        original = draftBinding(type, state.original, providers, schema),
+        draft = draftBinding(type, state.draft, providers, schema),
+        overwrite = overwriteBinding,
+    )
+    val binding = when (decision) {
+        is BindingDecision.Write -> decision.binding
+        BindingDecision.Conflict -> return DetailSaveOutcome.BINDING_CONFLICT
+    }
+    // The model the server binds with, and so the model keys both writes carry — never the
+    // draft's, which holds what was there when the panel opened.
+    val modelValue = binding.providerId?.let { id ->
+        val row = providers.firstOrNull { it.id == id }
+            ?: throw BindingUnresolvedException("Model provider $id is not on the server's list; reopen this agent and try again.")
+        boundModelValue(binding, row.schema, providers)
+    }
+    // Enforce the linked-provider scrub at SAVE time too — for the binding actually written,
+    // which may be the desktop's rather than the draft's.
+    val payload = if (binding.providerId != null) {
+        state.draft.copy(modelProviderId = binding.providerId).reapplied(type)
+    } else {
+        state.draft
+    }
+    // A structured Grok save patches the LIVE config.toml (never the possibly-stale panel
+    // snapshot). `""` (no config file yet) is a valid empty base, distinct from `null` = "not Grok".
+    val grokFreshToml = if (type == AgentType.GROK) latest.grokConfigToml ?: "" else null
+    val envMap = EnvText.parse(payload.envText).let {
+        if (binding.providerId != null) envWithBindingModel(it, type, modelValue) else it
+    }
+    c.acpUpdateAgentEnv(type, latest.enabled, envMap, binding)
+    val cfg = if (grokFreshToml != null) {
+        ConfigPayload(null, null, null, null, grokConfigTomlForSave(payload, state.agent, grokFreshToml))
+    } else {
+        configFor(type, payload, state.agent).let {
+            if (binding.providerId == null) it
+            else it.copy(configJson = configWithBindingModel(it.configJson, type, modelValue))
+        }
+    }
+    try {
+        c.acpUpdateAgentConfig(
+            type, cfg.configJson, cfg.opencodeAuthJson, cfg.codexAuthJson,
+            cfg.codexConfigToml, cfg.grokConfigToml,
+            cfg.cursorCliConfigJson, cfg.cursorStructured,
+        )
+    } catch (e: Exception) {
+        // The two writes are not one transaction. For an agent whose env and native config
+        // are two halves of ONE permission decision, a half-applied save is worse than a
+        // failed one: Cursor's "Run Everything" rides the env while its deny rules live in
+        // cli-config.json, so a rejected config write would otherwise leave commands
+        // auto-approved with the new rules never applied. Put the env back exactly as it was
+        // (with the binding as it is now, the row re-read again), then report the failure.
+        if (type == AgentType.CURSOR) {
+            runCatching {
+                val now = c.latestRow(type)
+                c.acpUpdateAgentEnv(type, now.enabled, state.agent.env, ProviderBindingArgs.of(now))
+            }
+        }
+        throw e
+    }
+    return DetailSaveOutcome.SAVED
 }
 
 /**
