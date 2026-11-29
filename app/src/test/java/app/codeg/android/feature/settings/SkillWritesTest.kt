@@ -462,4 +462,32 @@ class SkillWritesTest {
         assertEquals(1, preflights().size)
         assertTrue(realDeletes().isEmpty())
     }
+
+    @Test
+    fun `a link replaced by a same-id private skill is confirmed once more, then deleted`() = runTest {
+        // The shared link (owner linked_elsewhere) is replaced by a private folder with the same
+        // id (owner agent). The first confirm stops on the change; the second, answering the
+        // plan and owner it was shown, deletes — it must not stop on the old owner forever.
+        val swapped = """{"deleted":false,"path":"/home/u/.codex/skills/s","kind":"folder","shared_with":[],"ack":null}"""
+        answer("acp_delete_agent_skill", sharedPlan.replace("\"folder\"", "\"link\""), swapped, swapped, swapped.replace("\"deleted\":false", "\"deleted\":true"))
+        answer("acp_list_agent_skills", listJson(owner = "agent", path = "/home/u/.codex/skills/s"))
+        val a = conn()
+        val h = Harness(this, a)
+        h.health.answer(a, "0.50.1")
+        runCurrent()
+        val link = SkillDeleteTarget(AgentType.CODEX, skill.copy(owner = "linked_elsewhere"))
+        h.writes.requestDelete(link)
+        val first = h.writes.dialog.first { it is SkillDeleteDialog.Confirm } as SkillDeleteDialog.Confirm
+        h.writes.confirm(first)
+        val again = h.writes.dialog.first { it is SkillDeleteDialog.Confirm && it.changedElsewhere } as SkillDeleteDialog.Confirm
+        // The plan and the owner it is checked against move together.
+        assertEquals("agent", again.target.skill.owner)
+        assertEquals("/home/u/.codex/skills/s", again.plan.path)
+        assertTrue(realDeletes().isEmpty())
+
+        h.writes.confirm(again)
+        h.writes.dialog.first { it == null }
+        assertEquals(1, realDeletes().size)
+        assertEquals("""{"agentType":"codex","scope":"global","skillId":"s","preflight":false}""", realDeletes().single().body)
+    }
 }

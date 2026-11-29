@@ -138,4 +138,38 @@ class EchoedFailureTest {
         b.seedFrom(snapshot)
         assertNull(b.snapshot().error)
     }
+
+    private fun snapshot(json: String) = LiveSessionSnapshot.fromWire(
+        CodegJson.response.parseToJsonElement(json).jsonObject,
+        CodegJson.response,
+    )
+
+    @Test
+    fun `a reconnect reseed from a snapshot with only turn_error keeps the turn and its failure`() {
+        // Replay fell back to a snapshot: the echo was stripped, so the content is empty.
+        val snap = snapshot("""{"connection_id":"c1","status":"prompting","live_message":{"content":[],"turn_error":"Quota."}}""")
+        assertEquals(ReconnectRecovery.RESEED, reconnectRecovery(snap, turnRunning = true, ownTurnStarted = true, missedEvents = true))
+        val b = LiveTurnBuilder("t")
+        b.appendText("Quota.")
+        b.reseedFrom(snap)
+        val live = b.snapshot()
+        assertTrue(live.segments.isEmpty())
+        assertEquals(LiveTurnError("Quota.", null, fromAgent = true), live.error)
+        assertFalse(b.isEmpty)
+        // A turn this client was not yet showing is observed from it too.
+        assertEquals(ReconnectRecovery.OBSERVE, reconnectRecovery(snap, turnRunning = false, ownTurnStarted = false))
+        assertTrue(snapshotShowsTurn(snap))
+    }
+
+    @Test
+    fun `a reconnect reseed with content copies the content and keeps the failure`() {
+        val snap = snapshot(
+            """{"connection_id":"c1","status":"prompting",
+                "live_message":{"content":[{"kind":"text","text":"Working on it."}],"turn_error":"Quota."}}""",
+        )
+        val b = LiveTurnBuilder("t")
+        b.reseedFrom(snap)
+        assertEquals(listOf("Working on it."), texts(b))
+        assertEquals(LiveTurnError("Quota.", null, fromAgent = true), b.snapshot().error)
+    }
 }
