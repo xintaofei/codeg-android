@@ -70,7 +70,12 @@ import app.codeg.android.core.model.ProviderView
 fun ModelProvidersContent(viewModel: ModelProvidersViewModel = hiltViewModel()) {
     val ui by viewModel.ui.collectAsStateWithLifecycle()
     val colors = CodegTheme.colors
-    var editor by remember { mutableStateOf<ProviderEditorSession?>(null) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    // Rows, editor and messages are one server session's: switching servers clears them.
+    val generation = ui.generation
+    val notice = ui.affectedSessions.takeIf { it > 0 }?.let {
+        context.resources.getQuantityString(R.plurals.providers_affected_sessions, it, it)
+    }
     val v2 = ui.providers.filter { it.schema == ProviderSchema.V2 }.sortedBy { it.name.lowercase() }
     val v1 = ui.providers.filter { it.schema == ProviderSchema.V1 }
 
@@ -78,7 +83,7 @@ fun ModelProvidersContent(viewModel: ModelProvidersViewModel = hiltViewModel()) 
         when {
             ui.loading && ui.providers.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { LoadingView(stringResource(R.string.common_loading)) }
             else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 88.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                (ui.error ?: ui.notice)?.let { message ->
+                (ui.error?.let(viewModel::messageOf) ?: notice)?.let { message ->
                     item("banner") {
                         val isError = ui.error != null
                         Row(
@@ -99,22 +104,22 @@ fun ModelProvidersContent(viewModel: ModelProvidersViewModel = hiltViewModel()) 
                     item("empty") { Box(Modifier.fillMaxWidth().padding(40.dp), contentAlignment = Alignment.Center) { EmptyState(Icons.Rounded.Memory, stringResource(R.string.providers_empty_title), stringResource(R.string.providers_empty_subtitle)) } }
                 }
                 // V2: one flat list — a provider is for whichever agents talk its formats.
-                items(v2, key = { "v2-${it.id}" }) { p -> ProviderRow(p, onEdit = { editor = viewModel.openEditor(p) }, onDelete = { viewModel.delete(p) }) }
+                items(v2, key = { "v2-${it.id}" }) { p -> ProviderRow(p, onEdit = { viewModel.openEditor(p) }, onDelete = { viewModel.delete(generation, p) }) }
                 // V1: one provider per agent type, grouped by it.
-                for (agent in ui.supportedAgents) {
+                for (agent in viewModel.supportedAgents) {
                     val group = v1.filter { it.legacyAgentType == agent }
                     if (group.isNotEmpty()) {
                         item("h-${agent.wire}") {
                             Text(agent.displayName, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = colors.textTertiary, modifier = Modifier.padding(start = 8.dp, top = 8.dp))
                         }
-                        items(group, key = { "v1-${it.id}" }) { p -> ProviderRow(p, onEdit = { editor = viewModel.openEditor(p) }, onDelete = { viewModel.delete(p) }) }
+                        items(group, key = { "v1-${it.id}" }) { p -> ProviderRow(p, onEdit = { viewModel.openEditor(p) }, onDelete = { viewModel.delete(generation, p) }) }
                     }
                 }
             }
         }
         if (!(ui.loading && ui.providers.isEmpty())) {
             FloatingActionButton(
-                onClick = { editor = viewModel.openEditor(null) },
+                onClick = { viewModel.openEditor(null) },
                 modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
                 containerColor = colors.accent,
                 contentColor = colors.onAccent,
@@ -124,20 +129,22 @@ fun ModelProvidersContent(viewModel: ModelProvidersViewModel = hiltViewModel()) 
 
     // The editor's shape is the one it opened in: a shape learned while it is open (a 422)
     // keeps it as it is — draft and error shown — and applies to the next one opened.
-    editor?.let { target ->
-        when (target.schema) {
+    // The editor closes with its session (another server, a new version) and on success.
+    ui.editor?.let { target ->
+        // One draft per editor opened: a new one never inherits another's typed fields.
+        androidx.compose.runtime.key(target) { when (target.schema) {
             ProviderSchema.V2 -> ProviderEditorV2(
                 existing = target.provider,
-                onDismiss = { editor = null },
-                onSave = { form, onErr -> viewModel.saveV2(target.provider, form) { err -> if (err == null) editor = null else onErr(err) } },
+                onDismiss = { viewModel.closeEditor() },
+                onSave = { form, onErr -> viewModel.saveV2(target, form) { err -> if (err != null) onErr(err) } },
             )
             ProviderSchema.V1 -> ProviderEditorV1(
                 existing = target.provider,
-                supportedAgents = ui.supportedAgents,
-                onDismiss = { editor = null },
-                onSave = { form, onErr -> viewModel.saveV1(target.provider, form) { err -> if (err == null) editor = null else onErr(err) } },
+                supportedAgents = viewModel.supportedAgents,
+                onDismiss = { viewModel.closeEditor() },
+                onSave = { form, onErr -> viewModel.saveV1(target, form) { err -> if (err != null) onErr(err) } },
             )
-        }
+        } }
     }
 }
 

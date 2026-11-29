@@ -1,10 +1,5 @@
 package app.codeg.android.feature.settings
 
-import app.codeg.android.core.data.CapabilityState
-import app.codeg.android.core.data.Capabilities
-import app.codeg.android.core.data.ConnectionIdentity
-import app.codeg.android.core.data.ServerFeature
-import app.codeg.android.core.data.ServerVersion
 import app.codeg.android.core.model.AgentType
 import app.codeg.android.core.model.CreateModelProviderBody
 import app.codeg.android.core.model.ModelProviderInputV2
@@ -17,11 +12,6 @@ import app.codeg.android.core.model.ProviderProtocol
 import app.codeg.android.core.model.ProviderUpdate
 import app.codeg.android.core.model.ProviderView
 import app.codeg.android.core.model.UpdateModelProviderBody
-import app.codeg.android.core.model.ProviderSchema
-import app.codeg.android.core.model.ProviderShapeChangedException
-import app.codeg.android.core.model.ProviderWriteResult
-import app.codeg.android.core.model.sniffedSchema
-import app.codeg.android.core.network.CodegClient
 
 /** A display name for a message format (not translated, as on the desktop). */
 fun providerProtocolLabel(protocol: ProviderProtocol): String = when (protocol) {
@@ -181,77 +171,5 @@ object ProviderForms {
             )
         }
         return ProviderUpdate(v2, v1)
-    }
-}
-
-/**
- * The shape provider writes go in, and the writes themselves: the list's shape when it shows
- * one, else what the last write learned (a write that went through, or a 422 showing the
- * server has the other shape), else the version's — so after a rollback to an empty V1
- * server the next editor opens as V1 instead of failing the same way again.
- *
- * Every list and write takes a [Ticket] — the connection and the confirmed version — when it
- * starts, and its result teaches a shape only while both are still the same: a slow answer
- * from the server selected before, or from before a same-address upgrade, says nothing about
- * the server there now. What was learned is forgotten when either changes.
- */
-class ProviderWrites(private val capabilities: () -> Capabilities) {
-    /** What a provider read or write was started against. */
-    data class Ticket(val identity: ConnectionIdentity?, val version: ServerVersion?)
-
-    private var learnedFor: Ticket? = null
-    private var learned: ProviderSchema? = null
-
-    /** The ticket for a read or write starting now. */
-    fun ticket(): Ticket = capabilities().let { Ticket(it.identity, it.version) }
-
-    /** Whether a result started on [ticket] is about the server there now. */
-    fun isCurrent(ticket: Ticket): Boolean = ticket == ticket()
-
-    /** The shape learned for the server there now (null: nothing yet). */
-    val schema: ProviderSchema?
-        get() = learned.takeIf { learnedFor == ticket() }
-
-    private fun learn(ticket: Ticket, shape: ProviderSchema?) {
-        if (!isCurrent(ticket)) return
-        if (learnedFor != ticket) learned = null
-        learnedFor = ticket
-        if (shape != null) learned = shape
-    }
-
-    /** A list read on [ticket]: its shape, when it shows one (an empty list says nothing). */
-    fun adopt(list: List<ProviderView>, ticket: Ticket) = learn(ticket, list.sniffedSchema())
-
-    fun writeSchema(): ProviderSchema = schema
-        ?: if (capabilities().state(ServerFeature.MODEL_PROVIDER_V2) == CapabilityState.SUPPORTED) ProviderSchema.V2
-        else ProviderSchema.V1
-
-    suspend fun create(c: CodegClient, write: ProviderCreate): ProviderWriteResult =
-        learning { c.createModelProvider(write, writeSchema()) }
-
-    suspend fun update(c: CodegClient, write: ProviderUpdate): ProviderWriteResult =
-        learning { c.updateModelProvider(write, writeSchema()) }
-
-    private suspend fun learning(send: suspend () -> ProviderWriteResult): ProviderWriteResult {
-        val ticket = ticket()
-        return try {
-            send().also { learn(ticket, it.schema) }
-        } catch (e: ProviderShapeChangedException) {
-            learn(ticket, e.detected)
-            throw e
-        }
-    }
-}
-
-/**
- * One open provider editor: the provider (null for a new one) and the shape it edits in,
- * fixed when it opened. Whatever the page learns meanwhile — a 422 showing the server has the
- * other shape — the open editor keeps its draft and shows why the save failed; the learned
- * shape is for the next editor opened.
- */
-data class ProviderEditorSession(val provider: ProviderView?, val schema: ProviderSchema) {
-    companion object {
-        fun open(existing: ProviderView?, writes: ProviderWrites): ProviderEditorSession =
-            ProviderEditorSession(existing, existing?.schema ?: writes.writeSchema())
     }
 }
