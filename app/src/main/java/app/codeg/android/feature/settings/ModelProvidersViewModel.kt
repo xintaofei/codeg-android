@@ -21,6 +21,9 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -44,11 +47,20 @@ class ModelProvidersViewModel @Inject constructor(
 
     private var client: CodegClient? = null
 
-    private val writes = ProviderWrites {
-        capabilities.state(ServerFeature.MODEL_PROVIDER_V2) == CapabilityState.SUPPORTED
-    }
+    private val writes = ProviderWrites { capabilities.current.value }
 
-    init { load() }
+    init {
+        load()
+        // Another server, or a confirmed new version behind the same one: read the list again
+        // (what was learned about the old one no longer applies).
+        viewModelScope.launch {
+            capabilities.current
+                .map { ProviderWrites.Ticket(it.identity, it.version) }
+                .distinctUntilChanged()
+                .drop(1)
+                .collect { load() }
+        }
+    }
 
     fun load() {
         _ui.update { it.copy(loading = true, error = null) }
@@ -57,10 +69,14 @@ class ModelProvidersViewModel @Inject constructor(
                 val profile = repository.selectedProfile.first() ?: throw IllegalStateException("No server selected")
                 val c = repository.client(profile) ?: throw IllegalStateException("Missing token")
                 client = c
+                val ticket = writes.ticket()
                 val providers = c.listModelProviders()
+                // Started against a server (or version) that is no longer there: the reload the
+                // change triggered says what is there now.
+                if (!writes.isCurrent(ticket)) return@launch
                 // A list that shows a shape settles it; an empty one keeps what a write last
                 // learned (a 422 included).
-                writes.adopt(providers)
+                writes.adopt(providers, ticket)
                 _ui.update { it.copy(loading = false, providers = providers, schema = writes.schema, error = null) }
             } catch (e: Exception) {
                 _ui.update { it.copy(loading = false, error = e.userMessage(appContext)) }

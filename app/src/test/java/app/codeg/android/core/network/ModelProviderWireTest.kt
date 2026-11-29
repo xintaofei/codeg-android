@@ -1,5 +1,11 @@
 package app.codeg.android.core.network
 
+import app.codeg.android.core.data.Capabilities
+import app.codeg.android.core.data.ConnectionIdentity
+import app.codeg.android.core.data.ServerVersion
+import app.codeg.android.core.data.VersionStatus
+import app.codeg.android.feature.settings.ProviderEditorSession
+import app.codeg.android.feature.settings.ProviderWrites
 import app.codeg.android.core.model.AgentType
 import app.codeg.android.core.model.ModelProviderInfo
 import app.codeg.android.core.model.ProviderBindingArgs
@@ -330,11 +336,12 @@ class ModelProviderWireTest {
             HttpStatusCode.UnprocessableEntity to "${prefix}missing field `name` at line 1 column 150",
             HttpStatusCode.OK to """{"id":1,"name":"GW","api_url":"https://a","api_key_masked":"","agent_type":"claude_code"}""",
         )
-        val writes = app.codeg.android.feature.settings.ProviderWrites { true }
-        writes.adopt(decode(v2Json))
+        val caps = known("https://a", "0.50.1")
+        val writes = ProviderWrites { caps }
+        writes.adopt(decode(v2Json), writes.ticket())
         assertEquals(ProviderSchema.V2, writes.writeSchema())
         // The create editor opens as V2, and stays V2 while it is open.
-        val open = app.codeg.android.feature.settings.ProviderEditorSession.open(null, writes)
+        val open = ProviderEditorSession.open(null, writes)
         assertEquals(ProviderSchema.V2, open.schema)
         val two = ProviderForms.create(ProviderFormV2("GW", "sk", listOf(
             ProviderEndpoint(ProviderProtocol.AnthropicMessages, "https://a"), ProviderEndpoint(ProviderProtocol.Gemini, "https://g"),
@@ -349,18 +356,93 @@ class ModelProviderWireTest {
         assertEquals(1, sent.size)
         // The list read again is empty; the shape the 422 showed is kept, even though the
         // version still says V2. Counterfactual: keeping the cached V2 reopens the V2 editor.
-        writes.adopt(emptyList())
+        writes.adopt(emptyList(), writes.ticket())
         assertEquals(ProviderSchema.V1, writes.writeSchema())
         // Counterfactual: deriving the open editor's shape from what the page learned swaps
         // the two-endpoint draft for a blank V1 form. The open one keeps its shape (and so its
         // draft and the error); the next one opens as V1.
         assertEquals(ProviderSchema.V2, open.schema)
-        assertEquals(ProviderSchema.V1, app.codeg.android.feature.settings.ProviderEditorSession.open(null, writes).schema)
+        assertEquals(ProviderSchema.V1, ProviderEditorSession.open(null, writes).schema)
         // An existing provider's editor is in that provider's own shape.
-        assertEquals(ProviderSchema.V2, app.codeg.android.feature.settings.ProviderEditorSession.open(existing, writes).schema)
+        assertEquals(ProviderSchema.V2, ProviderEditorSession.open(existing, writes).schema)
         val result = writes.create(c, ProviderForms.create(ProviderFormV1("GW", "https://a", "sk", AgentType.CLAUDE_CODE, null)))
         assertEquals(ProviderSchema.V1, result.schema)
         assertEquals("""{"name":"GW","apiUrl":"https://a","apiKey":"sk","agentType":"claude_code"}""", sent[1].body)
+    }
+
+    // --- what a provider answer may teach -------------------------------------------------
+
+    private fun known(url: String, version: String) = Capabilities(
+        ConnectionIdentity.of("p1", url, "tok"),
+        VersionStatus.Known(ServerVersion.of(version), version),
+    )
+
+    private val v1One = """[{"id":1,"name":"GW","api_url":"https://gw","api_key_masked":"","agent_type":"claude_code"}]"""
+
+    @Test
+    fun `a list read on the server selected before teaches nothing about the one there now`() {
+        var caps = known("https://a", "0.50.0")
+        val writes = ProviderWrites { caps }
+        val ticket = writes.ticket() // A's list goes out…
+        caps = known("https://b", "0.50.1") // …the user switches to an empty 0.50.1 server…
+        writes.adopt(decode(v1One), ticket) // …and A's V1 list arrives late.
+        // Counterfactual: learning from it opens B's Add as V1.
+        assertNull(writes.schema)
+        assertEquals(ProviderSchema.V2, ProviderEditorSession.open(null, writes).schema)
+        // B's own (empty) list says nothing either: still the version's V2.
+        writes.adopt(emptyList(), writes.ticket())
+        assertEquals(ProviderSchema.V2, ProviderEditorSession.open(null, writes).schema)
+    }
+
+    @Test
+    fun `a 422 answered by the server selected before teaches nothing`() = runTest {
+        var caps = known("https://a", "0.50.0")
+        val writes = ProviderWrites { caps }
+        writes.adopt(decode(v2Json), writes.ticket())
+        val sent = mutableListOf<Sent>()
+        val c = CodegClient(
+            "https://a", "tok",
+            HttpClient(MockEngine { req ->
+                sent += Sent(req.url.encodedPath, (req.body as io.ktor.http.content.TextContent).text)
+                // While A answers, the user switches to an empty 0.50.1 server.
+                caps = known("https://b", "0.50.1")
+                respond(
+                    ByteReadChannel("${prefix}missing field `name` at line 1 column 150"),
+                    HttpStatusCode.UnprocessableEntity, headersOf(HttpHeaders.ContentType, "text/plain"),
+                )
+            }),
+        )
+        val two = ProviderForms.create(ProviderFormV2("GW", "sk", listOf(
+            ProviderEndpoint(ProviderProtocol.AnthropicMessages, "https://a"), ProviderEndpoint(ProviderProtocol.Gemini, "https://g"),
+        ), emptyList()))
+        try {
+            writes.create(c, two)
+            fail("expected the shape change")
+        } catch (_: app.codeg.android.core.model.ProviderShapeChangedException) {
+        }
+        assertEquals(1, sent.size)
+        assertNull(writes.schema)
+        writes.adopt(emptyList(), writes.ticket())
+        assertEquals(ProviderSchema.V2, ProviderEditorSession.open(null, writes).schema)
+    }
+
+    @Test
+    fun `a confirmed new version forgets what the old one taught, and its late answers`() {
+        var caps = known("https://a", "0.50.0")
+        val writes = ProviderWrites { caps }
+        writes.adopt(decode(v1One), writes.ticket())
+        assertEquals(ProviderSchema.V1, writes.writeSchema())
+        val before = writes.ticket() // a list goes out before the upgrade…
+        caps = known("https://a", "0.50.1") // …the same address is upgraded and confirmed…
+        // What 0.50.0 taught is gone; the version decides until the new server says otherwise.
+        assertNull(writes.schema)
+        assertEquals(ProviderSchema.V2, writes.writeSchema())
+        writes.adopt(decode(v1One), before) // …and the old list arrives late: ignored.
+        assertEquals(ProviderSchema.V2, ProviderEditorSession.open(null, writes).schema)
+        // A re-check of the same version keeps what was learned.
+        writes.adopt(decode(v2Json), writes.ticket())
+        caps = caps.copy(reconfirming = true)
+        assertEquals(ProviderSchema.V2, writes.schema)
     }
 
     @Suppress("unused")
