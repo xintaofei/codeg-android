@@ -21,7 +21,6 @@ import app.codeg.android.core.model.ContentBlock
 import app.codeg.android.core.model.ConversationConnectionInfo
 import app.codeg.android.core.model.ConversationDetail
 import app.codeg.android.core.model.ConversationStatus
-import app.codeg.android.core.model.ExpertListItem
 import app.codeg.android.core.model.FolderDetail
 import app.codeg.android.core.model.FolderVisibility
 import app.codeg.android.feature.sessions.moveOutcomeText
@@ -61,6 +60,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -2785,10 +2786,21 @@ class SessionDetailViewModel @Inject constructor(
     suspend fun loadQuickMessages(): List<QuickMessage> =
         client?.let { runCatching { it.quickMessagesList() }.getOrDefault(emptyList()) } ?: emptyList()
 
-    /** Experts linked to this session's agent (the insertable set). */
-    suspend fun loadExpertsForInsert(): List<ExpertListItem> {
-        val c = client ?: return emptyList()
-        return runCatching { c.expertsListForAgent(agent) }.getOrDefault(emptyList())
+    /**
+     * The experts linked to this session's agent (the insertable set) and every catalog id
+     * (to recognise a leading mention to replace) — the catalog and the link matrix, read
+     * together (the iOS `experts(agentType:)`; `experts_list_for_agent` is gone since 0.18).
+     * A failure is returned, not swallowed: the sheet says so and offers a retry.
+     */
+    suspend fun loadExpertsForInsert(): Result<ExpertsForInsert> {
+        val c = client ?: return Result.success(ExpertsForInsert(emptyList(), emptySet()))
+        return runCatching {
+            coroutineScope {
+                val catalog = async { c.expertsList() }
+                val statuses = async { c.expertsAllInstallStatuses() }
+                ComposeInsert.expertsFor(agent, catalog.await(), statuses.await())
+            }
+        }
     }
 
     /** The commands the agent advertises, all of them, as the web lists them — the same list
@@ -2813,9 +2825,6 @@ class SessionDetailViewModel @Inject constructor(
         if (!allowProbe) return null
         return orNull { c.describeAgentOptions(agent, folder?.path) }?.availableCommands
     }
-
-    suspend fun knownExpertIds(): Set<String> =
-        client?.let { runCatching { it.expertsList().map { e -> e.id }.toSet() }.getOrDefault(emptySet()) } ?: emptySet()
 
     // endregion
 

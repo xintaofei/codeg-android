@@ -106,7 +106,10 @@ fun ExpertsContent(viewModel: ExpertsViewModel = hiltViewModel()) {
         ExpertDetailDialog(
             detail = detail,
             agents = ui.agents,
+            statuses = ui.statuses[detail.expert.id].orEmpty(),
+            statusesError = ui.statusesError,
             onToggle = { agent, on -> viewModel.toggleLink(agent, on) },
+            onDismissOpError = { viewModel.dismissOpError(it) },
             onDismiss = { viewModel.closeDetail() },
             onDismissError = { viewModel.dismissDetailError() },
         )
@@ -122,7 +125,10 @@ private fun ExpertRow(expert: ExpertListItem, onClick: () -> Unit) {
     ) {
         ExpertIconTile(40.dp)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(expert.metadata.title(), fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(expert.metadata.title(), fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                if (expert.nameTaken) NameTakenBadge()
+            }
             expert.metadata.desc().takeIf { it.isNotEmpty() }?.let {
                 Text(it, fontSize = 13.sp, color = colors.textSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
@@ -161,7 +167,10 @@ private fun ExpertsRefreshBanner(message: String, onRetry: () -> Unit, onDismiss
 private fun ExpertDetailDialog(
     detail: DetailState,
     agents: List<AgentType>,
+    statuses: Map<AgentType, ExpertInstallStatus>,
+    statusesError: String?,
     onToggle: (AgentType, Boolean) -> Unit,
+    onDismissOpError: (AgentType) -> Unit,
     onDismiss: () -> Unit,
     onDismissError: () -> Unit,
 ) {
@@ -201,15 +210,23 @@ private fun ExpertDetailDialog(
                     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(colors.bgElevated.copy(alpha = 0.5f))) {
                         when {
                             agents.isEmpty() -> Text(stringResource(R.string.experts_no_agents_available), fontSize = 13.sp, color = colors.textTertiary, modifier = Modifier.padding(16.dp))
-                            detail.loading -> Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                CircularProgressIndicator(color = colors.accent, modifier = Modifier.size(18.dp))
-                                Text(stringResource(R.string.experts_loading_status), fontSize = 13.sp, color = colors.textSecondary)
-                            }
+                            statusesError != null && statuses.isEmpty() ->
+                                Text(statusesError, fontSize = 13.sp, color = colors.danger, modifier = Modifier.padding(16.dp))
                             else -> agents.forEachIndexed { index, agent ->
                                 if (index > 0) HorizontalDivider(modifier = Modifier.padding(start = 62.dp), thickness = Dp.Hairline, color = colors.textPrimary.copy(alpha = 0.06f))
-                                AgentLinkRow(agent, detail.statusByAgent[agent], detail.toggling.contains(agent)) { on -> onToggle(agent, on) }
+                                AgentLinkRow(
+                                    agent = agent,
+                                    status = statuses[agent],
+                                    toggling = detail.toggling.contains(agent),
+                                    nameTaken = expert.nameTaken,
+                                    opError = detail.opErrors[agent],
+                                    onDismissOpError = { onDismissOpError(agent) },
+                                ) { on -> onToggle(agent, on) }
                             }
                         }
+                    }
+                    if (expert.nameTaken) {
+                        Text(stringResource(R.string.experts_name_taken_hint), fontSize = 11.sp, color = colors.textSecondary)
                     }
                     Text(stringResource(R.string.experts_link_hint), fontSize = 11.sp, color = colors.textTertiary)
                 }
@@ -236,29 +253,77 @@ private fun ExpertDetailDialog(
 }
 
 @Composable
-private fun AgentLinkRow(agent: AgentType, status: ExpertInstallStatus?, toggling: Boolean, onToggle: (Boolean) -> Unit) {
+private fun AgentLinkRow(
+    agent: AgentType,
+    status: ExpertInstallStatus?,
+    toggling: Boolean,
+    nameTaken: Boolean,
+    opError: ExpertOpError?,
+    onDismissOpError: () -> Unit,
+    onToggle: (Boolean) -> Unit,
+) {
     val colors = CodegTheme.colors
     val state = status?.state
     val isLinked = state?.isLinked ?: false
-    val blocked = state == ExpertLinkState.LINKED_ELSEWHERE || state == ExpertLinkState.BLOCKED_BY_REAL_DIRECTORY || state == ExpertLinkState.BROKEN
-    val caption = linkCaption(state, status?.copyMode ?: false)
+    val blocked = state == ExpertLinkState.LINKED_ELSEWHERE || state == ExpertLinkState.BLOCKED_BY_REAL_DIRECTORY ||
+        state == ExpertLinkState.BROKEN || state == ExpertLinkState.UNKNOWN
+    // An agent the matrix does not list has no skills folder; an expert whose name a skill of
+    // the user's took cannot be linked anywhere.
+    val noSkillDir = status == null
+    val caption = if (noSkillDir) stringResource(R.string.experts_no_skill_dir) to colors.textTertiary
+    else linkCaption(state, status.copyMode)
 
-    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Box(Modifier.size(34.dp).clip(RoundedCornerShape(9.dp)).background(colors.textPrimary.copy(alpha = 0.06f)), contentAlignment = Alignment.Center) {
-            AgentIcon(agent, size = 20.dp)
+    Column(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Box(Modifier.size(34.dp).clip(RoundedCornerShape(9.dp)).background(colors.textPrimary.copy(alpha = 0.06f)), contentAlignment = Alignment.Center) {
+                AgentIcon(agent, size = 20.dp)
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(agent.displayName, fontSize = 15.sp, color = colors.textPrimary)
+                caption?.let { (text, color) -> Text(text, fontSize = 11.sp, color = color) }
+            }
+            if (toggling) CircularProgressIndicator(color = colors.accent, modifier = Modifier.size(18.dp))
+            Switch(
+                checked = isLinked,
+                onCheckedChange = onToggle,
+                enabled = !toggling && !noSkillDir && !(nameTaken && !isLinked) && !(blocked && !isLinked),
+                colors = SwitchDefaults.colors(checkedTrackColor = colors.accent, checkedThumbColor = colors.onAccent),
+            )
         }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(agent.displayName, fontSize = 15.sp, color = colors.textPrimary)
-            caption?.let { (text, color) -> Text(text, fontSize = 11.sp, color = color) }
+        opError?.let { err ->
+            Row(
+                Modifier.fillMaxWidth().padding(start = 62.dp, end = 16.dp, bottom = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top,
+            ) {
+                Text(expertOpErrorText(err), fontSize = 12.sp, color = colors.danger, modifier = Modifier.weight(1f))
+                Icon(Icons.Rounded.Close, stringResource(R.string.common_dismiss), tint = colors.textTertiary, modifier = Modifier.size(16.dp).clickable { onDismissOpError() })
+            }
         }
-        if (toggling) CircularProgressIndicator(color = colors.accent, modifier = Modifier.size(18.dp))
-        Switch(
-            checked = isLinked,
-            onCheckedChange = onToggle,
-            enabled = !toggling && !(blocked && !isLinked),
-            colors = SwitchDefaults.colors(checkedTrackColor = colors.accent, checkedThumbColor = colors.onAccent),
-        )
     }
+}
+
+@Composable
+private fun expertOpErrorText(error: ExpertOpError): String = when (error) {
+    ExpertOpError.AckRequired -> stringResource(R.string.experts_err_ack_required)
+    ExpertOpError.NameTaken -> stringResource(R.string.experts_name_taken_hint)
+    ExpertOpError.Busy -> stringResource(R.string.experts_err_busy)
+    ExpertOpError.TargetOccupied -> stringResource(R.string.experts_err_target_occupied)
+    ExpertOpError.LinkedElsewhere -> stringResource(R.string.experts_err_linked_elsewhere)
+    ExpertOpError.Broken -> stringResource(R.string.experts_err_broken)
+    ExpertOpError.NotInStore -> stringResource(R.string.experts_err_not_in_store)
+    ExpertOpError.Unsupported -> stringResource(R.string.experts_err_unsupported)
+    ExpertOpError.PluginOwned -> stringResource(R.string.experts_err_plugin_owned)
+    is ExpertOpError.Raw -> error.text
+}
+
+@Composable
+private fun NameTakenBadge() {
+    val colors = CodegTheme.colors
+    Text(
+        stringResource(R.string.experts_name_taken_badge),
+        fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = colors.textSecondary,
+        modifier = Modifier.clip(RoundedCornerShape(50)).background(colors.textPrimary.copy(alpha = 0.08f)).padding(horizontal = 6.dp, vertical = 2.dp),
+    )
 }
 
 /** Sub-label under an agent row: positive accent when linked, the copy-mode note, or the block/broken reason. */
@@ -270,7 +335,7 @@ private fun linkCaption(state: ExpertLinkState?, copyMode: Boolean): Pair<String
         ExpertLinkState.LINKED_ELSEWHERE -> stringResource(R.string.experts_link_elsewhere) to colors.textTertiary
         ExpertLinkState.BLOCKED_BY_REAL_DIRECTORY -> stringResource(R.string.experts_link_blocked) to colors.textTertiary
         ExpertLinkState.BROKEN -> stringResource(R.string.experts_link_broken) to colors.danger
-        ExpertLinkState.NOT_LINKED, null -> null
+        ExpertLinkState.UNKNOWN, ExpertLinkState.NOT_LINKED, null -> null
     }
 }
 

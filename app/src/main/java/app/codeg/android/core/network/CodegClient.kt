@@ -127,8 +127,9 @@ import app.codeg.android.core.model.SkillSaveBody
 import app.codeg.android.core.model.SkillDeleteBody
 import app.codeg.android.core.model.ExpertListItem
 import app.codeg.android.core.model.ExpertInstallStatus
-import app.codeg.android.core.model.ExpertAgentBody
-import app.codeg.android.core.model.ExpertLinkBody
+import app.codeg.android.core.model.ExpertApplyLinksBody
+import app.codeg.android.core.model.ExpertLinkOp
+import app.codeg.android.core.model.ExpertLinkOpResult
 import app.codeg.android.core.model.ExpertIdBody
 import app.codeg.android.core.model.ChatChannelInfo
 import app.codeg.android.core.model.ChannelStatusInfo
@@ -1005,25 +1006,26 @@ class CodegClient(
     suspend fun expertsList(): List<ExpertListItem> =
         decode(send("experts_list", encode(EmptyBody)), ListSerializer(ExpertListItem.serializer()))
 
-    /** Experts linked to one agent — used by the compose "+" Expert Skills menu (M10). */
-    suspend fun expertsListForAgent(agentType: AgentType): List<ExpertListItem> =
-        decode(send("experts_list_for_agent", encode(ExpertAgentBody(agentType))), ListSerializer(ExpertListItem.serializer()))
-
     /** An expert's markdown content (`experts_read_content`, bare string). */
     suspend fun expertReadContent(expertId: String): String =
         decode(send("experts_read_content", encode(ExpertIdBody(expertId))), String.serializer())
 
-    /** Per-agent link state of an expert (camelCase wire). */
-    suspend fun expertInstallStatus(expertId: String): List<ExpertInstallStatus> =
-        decodeCamel(send("experts_get_install_status", encode(ExpertIdBody(expertId))), ListSerializer(ExpertInstallStatus.serializer()))
+    /**
+     * Every expert's link state on every agent with a skills folder, in one call
+     * (`experts_list_all_install_statuses`, camelCase; ≥ 0.44 — the per-expert
+     * `experts_get_install_status` it replaces was removed in 0.46).
+     */
+    suspend fun expertsAllInstallStatuses(): List<ExpertInstallStatus> =
+        decodeCamel(send("experts_list_all_install_statuses", encode(EmptyBody)), ListSerializer(ExpertInstallStatus.serializer()))
 
-    /** Link an expert into an agent's skills; returns the resulting status. */
-    suspend fun expertLink(expertId: String, agentType: AgentType): ExpertInstallStatus =
-        decodeCamel(send("experts_link_to_agent", encode(ExpertLinkBody(expertId, agentType))), ExpertInstallStatus.serializer())
-
-    suspend fun expertUnlink(expertId: String, agentType: AgentType) {
-        send("experts_unlink_from_agent", encode(ExpertLinkBody(expertId, agentType)))
-    }
+    /**
+     * Turn experts on or off for agents (`experts_apply_links`, camelCase both ways). One
+     * result per op, in order; a failed op does not stop the rest. Re-read
+     * [expertsAllInstallStatuses] afterwards: an op on a shared folder changes other agents'
+     * cells too.
+     */
+    suspend fun expertsApplyLinks(ops: List<ExpertLinkOp>): List<ExpertLinkOpResult> =
+        decodeCamel(send("experts_apply_links", encode(ExpertApplyLinksBody(ops))), ListSerializer(ExpertLinkOpResult.serializer()))
 
     // region Chat channels
 

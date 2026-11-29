@@ -217,6 +217,17 @@
     <string name="experts_link_elsewhere">已链接到别处</string>
     <string name="experts_link_blocked">被已有目录阻挡</string>
     <string name="experts_link_broken">链接已失效</string>
+    <string name="experts_name_taken_badge">名称被占用</string>
+    <string name="experts_name_taken_hint">Codeg 技能仓库里有一个你自己的技能用了这个名字，所以无法启用这个专家。在 Codeg 中给那个技能改名后即可使用内置专家。</string>
+    <string name="experts_no_skill_dir">没有技能目录</string>
+    <string name="experts_err_ack_required">这个智能体和其他智能体共用技能目录，在这里修改会连带影响它们。请到 Codeg 桌面端或网页端的「驾驭工程 → 技能包」中操作，那里会先征求确认。</string>
+    <string name="experts_err_busy">Codeg 正在修改技能，请稍后再试。</string>
+    <string name="experts_err_not_in_store">这个专家不在 Codeg 技能仓库中。</string>
+    <string name="experts_err_target_occupied">智能体的技能目录里已经有同名文件夹，请先删除或改名。</string>
+    <string name="experts_err_linked_elsewhere">智能体的技能目录里已经有一个指向别处的同名链接。</string>
+    <string name="experts_err_broken">智能体的技能目录里有一个同名的断链，请先修复或删除。</string>
+    <string name="experts_err_unsupported">这个智能体没有技能目录。</string>
+    <string name="experts_err_plugin_owned">这个技能由 Harness 插件提供，随插件一起变化。</string>
 
     <!-- ===== Settings · About / Appearance ===== -->
     <string name="settings_theme">主题</string>
@@ -1172,6 +1183,7 @@
     <string name="insert_commands">命令</string>
     <string name="insert_empty_quick">暂无快捷消息。</string>
     <string name="insert_empty_experts">没有与该智能体关联的专家。</string>
+    <string name="compose_experts_load_failed">无法加载专家</string>
     <string name="insert_empty_commands">暂无可用的斜杠命令。</string>
 
     <!-- ===== Session Detail · Composer inline / menu and @ panel ===== -->

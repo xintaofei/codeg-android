@@ -354,10 +354,10 @@ data class SkillSaveBody(
 data class SkillDeleteBody(val agentType: AgentType, val scope: String, val skillId: String, val workspacePath: String? = null)
 
 @Serializable
-data class ExpertAgentBody(val agentType: AgentType)
+data class ExpertLinkOp(val expertId: String, val agentType: AgentType, val enable: Boolean)
 
 @Serializable
-data class ExpertLinkBody(val expertId: String, val agentType: AgentType)
+data class ExpertApplyLinksBody(val ops: List<ExpertLinkOp>)
 
 @Serializable
 data class ExpertIdBody(val expertId: String)

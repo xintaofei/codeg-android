@@ -38,6 +38,8 @@ import app.codeg.android.core.designsystem.component.CodegSegmented
 import app.codeg.android.core.designsystem.theme.CodegTheme
 import app.codeg.android.core.model.AgentType
 import app.codeg.android.core.model.AvailableCommandInfo
+import app.codeg.android.core.model.ExpertInstallStatus
+import app.codeg.android.core.model.ExpertLinkState
 import app.codeg.android.core.model.ExpertListItem
 import app.codeg.android.core.model.QuickMessage
 
@@ -65,7 +67,26 @@ object ComposeInsert {
         val rest = regex.find(draft)?.let { m -> if (knownIds.contains(m.groupValues[1])) m.groupValues[2] else null } ?: draft
         return if (rest.isBlank()) "$prefix$id " else "$prefix$id ${rest.trimStart()}"
     }
+
+    /**
+     * The catalog's experts linked to [agent] through Codeg (`linked_to_codeg`), in catalog
+     * order, and every catalog id. An expert whose name a skill of the user's took is linked
+     * elsewhere, so it drops out on its own.
+     */
+    fun expertsFor(
+        agent: AgentType,
+        catalog: List<ExpertListItem>,
+        statuses: List<ExpertInstallStatus>,
+    ): ExpertsForInsert {
+        val linked = statuses
+            .filter { it.agentType == agent && it.state == ExpertLinkState.LINKED_TO_CODEG }
+            .mapTo(HashSet()) { it.expertId }
+        return ExpertsForInsert(catalog.filter { it.id in linked }, catalog.mapTo(HashSet()) { it.id })
+    }
 }
+
+/** The compose "+" expert list: what can be inserted, and every id a mention may name. */
+data class ExpertsForInsert(val items: List<ExpertListItem>, val knownIds: Set<String>)
 
 private enum class InsertSource { QUICK, EXPERTS, COMMANDS }
 
@@ -82,14 +103,18 @@ fun ComposeInsertSheet(
     var loading by remember { mutableStateOf(true) }
     var quick by remember { mutableStateOf<List<QuickMessage>>(emptyList()) }
     var experts by remember { mutableStateOf<List<ExpertListItem>>(emptyList()) }
+    var expertsFailed by remember { mutableStateOf(false) }
+    var reloadExperts by remember { mutableStateOf(0) }
     var commands by remember { mutableStateOf<List<AvailableCommandInfo>>(emptyList()) }
     var knownIds by remember { mutableStateOf<Set<String>>(emptySet()) }
 
-    LaunchedEffect(source) {
+    LaunchedEffect(source, reloadExperts) {
         loading = true
         when (source) {
             InsertSource.QUICK -> quick = viewModel.loadQuickMessages()
-            InsertSource.EXPERTS -> { experts = viewModel.loadExpertsForInsert(); knownIds = viewModel.knownExpertIds() }
+            InsertSource.EXPERTS -> viewModel.loadExpertsForInsert()
+                .onSuccess { experts = it.items; knownIds = it.knownIds; expertsFailed = false }
+                .onFailure { experts = emptyList(); expertsFailed = true }
             InsertSource.COMMANDS -> commands = viewModel.loadSlashCommands()
         }
         loading = false
@@ -119,6 +144,17 @@ fun ComposeInsertSheet(
                                 onInsert { draft -> ComposeInsert.appendMessage(qm.content, draft) }; onDismiss()
                             }
                         }
+                    }
+                    source == InsertSource.EXPERTS && expertsFailed -> Column(
+                        Modifier.fillMaxWidth().padding(40.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(stringResource(R.string.compose_experts_load_failed), fontSize = 13.sp, color = colors.danger)
+                        Text(
+                            stringResource(R.string.common_retry), fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                            color = colors.accent, modifier = Modifier.clickable { reloadExperts++ },
+                        )
                     }
                     source == InsertSource.EXPERTS -> InsertList(experts.isEmpty(), stringResource(R.string.insert_empty_experts)) {
                         items(experts, key = { it.id }) { ex ->

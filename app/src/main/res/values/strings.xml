@@ -220,6 +220,17 @@
     <string name="experts_link_elsewhere">Linked elsewhere</string>
     <string name="experts_link_blocked">Blocked by an existing directory</string>
     <string name="experts_link_broken">Broken link</string>
+    <string name="experts_name_taken_badge">Name taken</string>
+    <string name="experts_name_taken_hint">A skill of your own in Codeg\'s skill store uses this name, so this expert can\'t be turned on. Rename that skill in Codeg to use the built-in one.</string>
+    <string name="experts_no_skill_dir">No skills folder</string>
+    <string name="experts_err_ack_required">This agent shares its skills folder with other agents, so changing it here would change them too. Do it from Harness Engineering → Skill Packs in Codeg (desktop or web), which asks first.</string>
+    <string name="experts_err_busy">Codeg is busy changing skills. Try again in a moment.</string>
+    <string name="experts_err_not_in_store">This expert isn\'t in Codeg\'s skill store.</string>
+    <string name="experts_err_target_occupied">A folder with this name is already in the agent\'s skills folder. Remove or rename it first.</string>
+    <string name="experts_err_linked_elsewhere">A different link with this name is already in the agent\'s skills folder.</string>
+    <string name="experts_err_broken">A broken link with this name is in the agent\'s skills folder. Repair or remove it first.</string>
+    <string name="experts_err_unsupported">This agent has no skills folder.</string>
+    <string name="experts_err_plugin_owned">A Harness plugin provides this skill; it changes with the plugin.</string>
 
     <!-- ===== Settings · About / Appearance ===== -->
     <string name="settings_theme">Theme</string>
@@ -1211,6 +1222,7 @@
     <string name="insert_commands">Commands</string>
     <string name="insert_empty_quick">No quick messages.</string>
     <string name="insert_empty_experts">No experts linked to this agent.</string>
+    <string name="compose_experts_load_failed">Couldn\'t load experts</string>
     <string name="insert_empty_commands">No slash commands available.</string>
 
     <!-- ===== Session Detail · Composer inline / menu and @ panel ===== -->

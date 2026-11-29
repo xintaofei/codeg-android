@@ -89,9 +89,15 @@ data class AgentSkillContent(
     val content: String = "",
 )
 
-/** One catalog expert (`experts_list`). */
+/** One catalog expert (`experts_list`, snake_case). */
 @Serializable
-data class ExpertListItem(val metadata: ExpertMetadata) {
+data class ExpertListItem(
+    val metadata: ExpertMetadata,
+    /** The store holds a skill of the user's own under this id (server ≥ 0.46), so this
+     *  expert is neither installed nor linkable. False on an older server. */
+    val nameTaken: Boolean = false,
+    val userModified: Boolean = false,
+) {
     val id: String get() = metadata.id
 }
 
@@ -109,22 +115,37 @@ data class ExpertMetadata(
     fun desc(): String = description["en"] ?: description.values.firstOrNull() ?: ""
 }
 
-/** Per-agent link state of a built-in expert (`experts_get_install_status`).
- *  String enum *value* — unaffected by the snake_case key decoder. */
-@Serializable
-enum class ExpertLinkState {
-    @kotlinx.serialization.SerialName("not_linked") NOT_LINKED,
-    @kotlinx.serialization.SerialName("linked_to_codeg") LINKED_TO_CODEG,
-    @kotlinx.serialization.SerialName("linked_elsewhere") LINKED_ELSEWHERE,
-    @kotlinx.serialization.SerialName("blocked_by_real_directory") BLOCKED_BY_REAL_DIRECTORY,
-    @kotlinx.serialization.SerialName("broken") BROKEN;
+/** Per-agent link state of a built-in expert (`ExpertInstallStatus.state`). A state this
+ *  build does not know reads as [UNKNOWN] — its switch is disabled — instead of failing the
+ *  whole list or passing for "not linked". */
+@Serializable(with = ExpertLinkState.Serializer::class)
+enum class ExpertLinkState(val wire: String) {
+    NOT_LINKED("not_linked"),
+    LINKED_TO_CODEG("linked_to_codeg"),
+    LINKED_ELSEWHERE("linked_elsewhere"),
+    BLOCKED_BY_REAL_DIRECTORY("blocked_by_real_directory"),
+    BROKEN("broken"),
+    UNKNOWN("unknown");
 
     /** Whether the expert is currently linked to this agent (toggle "on" state). */
     val isLinked: Boolean get() = this == LINKED_TO_CODEG
+
+    object Serializer : kotlinx.serialization.KSerializer<ExpertLinkState> {
+        override val descriptor = kotlinx.serialization.descriptors.PrimitiveSerialDescriptor(
+            "ExpertLinkState", kotlinx.serialization.descriptors.PrimitiveKind.STRING,
+        )
+        override fun serialize(encoder: kotlinx.serialization.encoding.Encoder, value: ExpertLinkState) =
+            encoder.encodeString(value.wire)
+        override fun deserialize(decoder: kotlinx.serialization.encoding.Decoder): ExpertLinkState {
+            val raw = decoder.decodeString()
+            return entries.firstOrNull { it.wire == raw && it != UNKNOWN } ?: UNKNOWN
+        }
+    }
 }
 
-/** `experts_get_install_status` / `experts_link_to_agent` result.
- *  The server emits these fields in camelCase — decode with the camelCase codec. */
+/** One (expert, agent) cell of `experts_list_all_install_statuses` — only agents with a
+ *  skills folder appear. The server emits these fields in camelCase — decode with the
+ *  camelCase codec. */
 @Serializable
 data class ExpertInstallStatus(
     val expertId: String = "",
@@ -134,6 +155,19 @@ data class ExpertInstallStatus(
     val targetPath: String? = null,
     val expectedTargetPath: String = "",
     val copyMode: Boolean = false,
+)
+
+/** One op's outcome in `experts_apply_links` (camelCase). A failed op never aborts the
+ *  batch; [code] is the failure's stable code (server ≥ 0.46), [error] its English text. */
+@Serializable
+data class ExpertLinkOpResult(
+    val expertId: String = "",
+    val agentType: AgentType? = null,
+    val ok: Boolean = false,
+    /** Present on a successful enable only. */
+    val status: ExpertInstallStatus? = null,
+    val error: String? = null,
+    val code: String? = null,
 )
 
 /** `detect_git` / `test_git_path` result. */
