@@ -63,6 +63,8 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -849,6 +851,7 @@ private fun ChoiceValueRow(
         busy = applying && selected,
         enabled = !applying && !locked,
         recommended = option.value == choice.recommendedValue,
+        aside = choice.effortRanges[option.value],
         modifier = modifier,
     ) { onPick(option.value) }
 }
@@ -1043,10 +1046,13 @@ private fun OptionRow(
     busy: Boolean,
     enabled: Boolean,
     recommended: Boolean = false,
+    /** A short note at the row's end: a model's reasoning-effort range ("Low–High"). */
+    aside: String? = null,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     val colors = CodegTheme.colors
+    val asideDescription = aside?.let { stringResource(R.string.agentopts_effort_range, it) }
     Row(
         modifier
             .fillMaxWidth()
@@ -1070,6 +1076,12 @@ private fun OptionRow(
                 }
             }
             description?.takeIf { it.isNotEmpty() }?.let { Text(it, fontSize = 12.sp, lineHeight = 16.sp, color = colors.textTertiary) }
+        }
+        if (aside != null && asideDescription != null) {
+            Text(
+                aside, fontSize = 12.sp, color = colors.textTertiary, maxLines = 1, softWrap = false,
+                modifier = Modifier.semantics { contentDescription = asideDescription },
+            )
         }
         if (busy) CircularProgressIndicator(color = colors.accent, modifier = Modifier.size(16.dp))
         else if (selected) Icon(Icons.Rounded.Check, null, tint = colors.accent, modifier = Modifier.size(18.dp))

@@ -1325,6 +1325,7 @@
     <string name="ask_fold">Collapse</string>
     <string name="ask_unfold">Expand</string>
 
+    <string name="agentopts_effort_range">Reasoning effort: %1$s</string>
     <!-- Server version / capabilities -->
     <string name="server_version_below_minimum">This server\'s version %1$s is below the minimum Codeg Mobile requires (%2$s). Please upgrade the server.</string>
     <string name="server_version_checking">Checking the server version…</string>

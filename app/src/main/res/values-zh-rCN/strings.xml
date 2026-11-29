@@ -1283,6 +1283,7 @@
     <string name="ask_fold">收起</string>
     <string name="ask_unfold">展开</string>
 
+    <string name="agentopts_effort_range">推理级别：%1$s</string>
     <!-- Server version / capabilities -->
     <string name="server_version_below_minimum">该服务器版本 %1$s 低于 Codeg 移动端的最低要求 %2$s，请升级服务器</string>
     <string name="server_version_checking">正在确认服务器版本…</string>

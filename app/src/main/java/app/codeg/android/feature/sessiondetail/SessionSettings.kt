@@ -176,6 +176,9 @@ internal data class SessionChoice(
     val recommendedValue: String?,
     /** A list past [SessionSettings.SEARCH_THRESHOLD] values: a searchable page of its own. */
     val searchable: Boolean,
+    /** The model list only: each model's reasoning-effort range ("Low–High") by value, shown
+     *  at the row's end ([SessionSettings.modelEffortRanges]); empty when nothing to show. */
+    val effortRanges: Map<String, String> = emptyMap(),
 )
 
 internal sealed interface SettingControl {
@@ -260,9 +263,46 @@ internal object SessionSettings {
 
     private fun title(option: SessionConfigOption) = option.name.ifEmpty { option.id }
 
+    /**
+     * Each model's reasoning-effort range for the model list, keyed by the model's value — the
+     * web's `modelEffortRanges` (`src/lib/model-effort-range.ts`). The effort option lists only
+     * the CURRENT model's levels; an entry of the model option may name its own
+     * (`reasoning_efforts`, server ≥ 0.48.0), and models do differ.
+     *
+     * A level is named as [effortOption] names it when that lists it, else by its id with the
+     * first letter raised (`xhigh` → "Xhigh"). One level shows alone; more show the first and
+     * the last. Empty — nothing to show — when no entry names its efforts (an older server, an
+     * agent that does not), or when every entry names the same range: then it tells the models
+     * apart no better than their names do. An entry that names nothing gets no range.
+     */
+    fun modelEffortRanges(modelOption: SessionConfigOption, effortOption: SessionConfigOption?): Map<String, String> {
+        if (!modelOption.kind.isSelect) return emptyMap()
+        val levelNames = HashMap<String, String>()
+        if (effortOption != null && effortOption.kind.isSelect) {
+            for (level in effortOption.kind.options + effortOption.kind.groups.flatMap { it.options }) {
+                if (level.name.isNotEmpty()) levelNames.putIfAbsent(level.value, level.name)
+            }
+        }
+        fun nameOf(level: String) = levelNames[level] ?: level.replaceFirstChar { it.uppercaseChar() }
+        val ranges = LinkedHashMap<String, String>()
+        var unnamed = 0
+        for (entry in modelOption.kind.options + modelOption.kind.groups.flatMap { it.options }) {
+            val values = entry.reasoningEfforts?.values.orEmpty()
+            if (values.isEmpty()) {
+                unnamed += 1
+                continue
+            }
+            val low = nameOf(values.first())
+            ranges[entry.value] = if (values.size == 1) low else "$low–${nameOf(values.last())}"
+        }
+        if (ranges.isEmpty()) return emptyMap()
+        if (unnamed == 0 && ranges.values.toSet().size == 1) return emptyMap()
+        return ranges
+    }
+
     /** [selected] overrides the catalog's own current value: the sheet's (possibly optimistic)
-     *  pick, or a pushed value. */
-    private fun setting(option: SessionConfigOption, selected: String?): SessionSetting {
+     *  pick, or a pushed value. [effortOption] names the levels of the model list's ranges. */
+    private fun setting(option: SessionConfigOption, selected: String?, effortOption: SessionConfigOption? = null): SessionSetting {
         val key = "config:${option.id}"
         val target = SelectorKey.Config(option.id)
         val title = title(option)
@@ -312,6 +352,7 @@ internal object SessionSettings {
             groups = groups,
             recommendedValue = option.recommendedValue,
             searchable = isList && count > SEARCH_THRESHOLD,
+            effortRanges = if (ModelOptionGroups.isModelOption(option)) modelEffortRanges(option, effortOption) else emptyMap(),
         )
         return SessionSetting(key, target, title, description, summary, SettingControl.Choice(choice))
     }
@@ -355,8 +396,10 @@ internal object SessionSettings {
     ): List<SessionSetting> {
         data class Ranked(val setting: SessionSetting, val rank: Int, val index: Int)
         val ranked = mutableListOf<Ranked>()
+        // Names the levels in the model list's effort ranges.
+        val effortOption = configOptions.firstOrNull { it.category == "thought_level" }
         configOptions.forEach { option ->
-            val setting = setting(option, selectedConfig[option.id])
+            val setting = setting(option, selectedConfig[option.id], effortOption)
             ranked += Ranked(setting, rank(setting, option), ranked.size)
         }
         // The web needs a current mode to offer the list at all; the sheet always offered it,

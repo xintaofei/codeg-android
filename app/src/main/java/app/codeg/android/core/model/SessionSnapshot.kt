@@ -157,6 +157,21 @@ data class SessionConfigSelectOption(
     val value: String,
     val name: String = "",
     val description: String? = null,
+    /**
+     * The reasoning efforts this entry's model takes (`reasoning_efforts`, server ≥ 0.48.0 —
+     * only on an entry of the model option, and only where the agent names them). Lets the
+     * model list say what picking another model does to the effort levels, which the effort
+     * option itself lists only for the current model. Absent on older servers.
+     */
+    val reasoningEfforts: ModelReasoningEfforts? = null,
+)
+
+/** One model's reasoning efforts (`ModelReasoningEffortsInfo`): the effort ids in the order
+ *  the effort option lists them, and the one the agent recommends (may be absent). */
+@Serializable
+data class ModelReasoningEfforts(
+    val values: List<String> = emptyList(),
+    val recommended: String? = null,
 )
 
 @Serializable
