@@ -86,6 +86,8 @@ class ServerEventHub internal constructor(
     target: Flow<ServerConnection?>,
     private val open: (ServerConnection) -> Flow<StreamFrame>,
     private val backoffMs: (failures: Int) -> Long = ::hubBackoffMs,
+    /** Milliseconds, for how long a connection stayed up. */
+    private val now: () -> Long = System::currentTimeMillis,
 ) {
     @Inject constructor(
         repository: ServerRepository,
@@ -112,6 +114,12 @@ class ServerEventHub internal constructor(
 
     /** Each successful (re)connect. */
     val reconnects: Flow<Unit> = events.filterIsInstance<HubEvent.Refresh>().map { }
+
+    private val _drops = MutableSharedFlow<Unit>(extraBufferCapacity = 8, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+
+    /** Each time a connection that got ready goes down. Unlike [connected], which conflates,
+     *  never misses one — however soon after `__ready__` it came. */
+    val drops: Flow<Unit> = _drops.asSharedFlow()
 
     init {
         scope.launch {
@@ -153,13 +161,12 @@ class ServerEventHub internal constructor(
     private suspend fun run(conn: ServerConnection) {
         var failures = 0
         while (true) {
-            var ready = false
+            var readyAt: Long? = null
             try {
                 open(conn).collect { frame ->
                     when (frame) {
                         StreamFrame.Ready -> {
-                            ready = true
-                            failures = 0
+                            readyAt = now()
                             _connected.value = true
                             _events.emit(HubEvent.Refresh)
                         }
@@ -173,12 +180,22 @@ class ServerEventHub internal constructor(
                 // A failed connect or a broken socket: retry below.
             }
             _connected.value = false
-            if (!ready) failures += 1
-            delay(backoffMs(failures.coerceAtLeast(1)))
+            if (readyAt != null) _drops.emit(Unit)
+            // Only a connection that stayed up starts the backoff over. One that drops right
+            // after `__ready__` (a flapping proxy) counts as a failure like a refused connect:
+            // otherwise it would retry every second, and every drop and reconnect re-checks the
+            // server's version — a `/health` slower than the cycle would never be answered in
+            // time and version-gated writes would stay paused for good.
+            val upFor = readyAt?.let { now() - it }
+            failures = if (upFor != null && upFor >= STABLE_CONNECTION_MS) 1 else failures + 1
+            delay(backoffMs(failures))
         }
     }
 
     companion object {
+        /** How long a connection must stay up past `__ready__` to start the backoff over. */
+        const val STABLE_CONNECTION_MS = 10_000L
+
         /** Polling while the socket is down, for a page that is visible. */
         const val POLL_WHILE_DOWN_MS = 30_000L
 

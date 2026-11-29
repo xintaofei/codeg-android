@@ -14,9 +14,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChangedBy
-import kotlinx.coroutines.flow.drop
-import kotlinx.coroutines.flow.filter
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -247,14 +244,20 @@ class ServerCapabilities internal constructor(
     ) : this(
         scope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
         connections = repository.selectedConnection,
-        recheckTriggers = merge(
-            hub.reconnects,
-            foreground.returns,
-            // The socket going down: whatever comes back may be another server version.
-            hub.connected.drop(1).filter { up -> !up }.map { },
-        ),
+        recheckTriggers = recheckTriggersOf(hub, foreground.returns),
         fetchVersion = { c -> factory.client(c.profile.baseUrl, c.token).health().version },
     )
+
+    internal companion object {
+        /** When the known version may have gone stale: the hub reconnecting or dropping, and
+         *  the app coming back to the foreground. */
+        fun recheckTriggersOf(hub: ServerEventHub, foregroundReturns: Flow<Unit>): Flow<Unit> = merge(
+            hub.reconnects,
+            foregroundReturns,
+            // The socket going down: whatever comes back may be another server version.
+            hub.drops,
+        )
+    }
 
     private val lock = Any()
     private val _current = MutableStateFlow(Capabilities(null, VersionStatus.NoServer))

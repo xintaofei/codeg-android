@@ -58,6 +58,7 @@ class ServerEventHubTest {
                 if (failOpens) flow { throw IOException("refused") }
                 else FakeSocket(c).also { sockets += it }.frames
             },
+            now = { testScheduler.currentTime },
         )
         runCurrent()
         return hub
@@ -163,9 +164,10 @@ class ServerEventHubTest {
         sockets[1].close()
         advanceTimeBy(2_000); runCurrent()
         assertEquals(3, sockets.size)
-        // This one gets ready, then drops: back to 1 s.
+        // This one gets ready, stays up, then drops: back to 1 s.
         sockets[2].push(StreamFrame.Ready)
         runCurrent()
+        advanceTimeBy(ServerEventHub.STABLE_CONNECTION_MS)
         sockets[2].close()
         runCurrent()
         assertFalse(hub.connected.value)
@@ -175,6 +177,26 @@ class ServerEventHubTest {
         runCurrent()
         // Each successful (re)connect refreshes.
         assertEquals(listOf<HubEvent>(HubEvent.Refresh, HubEvent.Refresh), seen)
+    }
+
+    @Test
+    fun `a connection that drops right after ready backs off like a failure, and reports each drop`() = runTest {
+        val hub = hub(MutableStateFlow(conn()))
+        var drops = 0
+        backgroundScope.launch { hub.drops.collect { drops++ } }
+        runCurrent()
+        // Ready, then down at once — each time: 1 s, 2 s, 5 s, 10 s, not 1 s forever.
+        for ((i, wait) in listOf(1_000L, 2_000L, 5_000L, 10_000L).withIndex()) {
+            sockets[i].push(StreamFrame.Ready)
+            runCurrent()
+            sockets[i].close()
+            runCurrent()
+            advanceTimeBy(wait - 1); runCurrent()
+            assertEquals("before ${wait}ms", i + 1, sockets.size)
+            advanceTimeBy(1); runCurrent()
+            assertEquals("after ${wait}ms", i + 2, sockets.size)
+        }
+        assertEquals(4, drops)
     }
 
     @Test
