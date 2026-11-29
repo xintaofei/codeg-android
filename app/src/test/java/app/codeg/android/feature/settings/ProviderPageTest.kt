@@ -85,9 +85,12 @@ class ProviderPageTest {
 
     private val versions = ConcurrentHashMap<ConnectionIdentity, String>()
 
+    @Volatile private var healthDown = false
+
     private inner class Harness(scope: TestScope, initial: ServerConnection, pageScope: CoroutineScope? = null) {
         val connections = MutableStateFlow<ServerConnection?>(initial)
         val caps = ServerCapabilities(scope.backgroundScope, connections, MutableSharedFlow()) { c ->
+            if (healthDown) throw app.codeg.android.core.network.ApiError.Transport("refused")
             versions[c.identity] ?: error("no version for ${c.profile.baseUrl}")
         }
         val page = ProviderPage(pageScope ?: scope.backgroundScope, caps, ::clientFor)
@@ -414,5 +417,81 @@ class ProviderPageTest {
         assertEquals(onB.providers, h.page.state.value.providers)
         assertTrue(h.page.state.value.deleting.isEmpty())
         assertNull(h.page.state.value.error)
+    }
+
+    @Test
+    fun `a failed version check retires the shown rows, so a replacement server's same-id provider is safe`() = runTest {
+        answer(a, "list_model_providers", ok(v1Rows))
+        answer(a, "delete_model_provider", ok("null"))
+        versions[conn(a).identity] = "0.50.0"
+        val h = Harness(this, conn(a))
+        runCurrent()
+        val shown = h.page.state.first { it.providers.isNotEmpty() && it.generation == h.caps.current.value.session }
+        val row = shown.providers.single()
+        // Behind the same address and token another server now answers; its /health fails.
+        healthDown = true
+        h.caps.recheck()
+        runCurrent()
+        h.page.state.first { it.generation != shown.generation }
+        // Counterfactual: with the session kept, this deletes the replacement's provider 1.
+        try {
+            h.page.delete(shown.generation, row)
+            fail("acted on a row of a server no longer confirmed")
+        } catch (_: ConnectionChangedException) {
+        }
+        assertNull(h.page.openEditor(shown.generation, row))
+        assertTrue(sent.none { it.route == "delete_model_provider" })
+    }
+
+    @Test
+    fun `a deleted row is gone at once, even when the refresh fails or an older list arrives late`() = runTest {
+        val rows = """[{"id":1,"name":"One","api_key_masked":"","endpoints":[],"models":[],"bound_agents":[]},
+            {"id":2,"name":"Two","api_key_masked":"","endpoints":[],"models":[],"bound_agents":[]}]"""
+        val older = CompletableDeferred<Pair<HttpStatusCode, String>>()
+        val failed = CompletableDeferred<Pair<HttpStatusCode, String>>()
+        var phase = 0
+        answer(a, "list_model_providers", {
+            when (phase) {
+                0 -> HttpStatusCode.OK to rows
+                1 -> older.await() // requested before the delete completes
+                else -> failed.await() // the refresh after it
+            }
+        })
+        val deleteGate = CompletableDeferred<Pair<HttpStatusCode, String>>()
+        answer(a, "delete_model_provider", held(deleteGate))
+        versions[conn(a).identity] = "0.50.1"
+        val h = Harness(this, conn(a))
+        runCurrent()
+        val shown = h.page.state.first { it.providers.size == 2 && it.generation == h.caps.current.value.session && !it.loading }
+        val one = shown.providers.first { it.id == 1 }
+
+        val del = backgroundScope.async { runCatching { h.page.delete(shown.generation, one) } }
+        until("the delete to go out") { sent.any { it.route == "delete_model_provider" } }
+        // A list read goes out before the server acknowledges the delete.
+        val listsBefore = sent.count { it.route == "list_model_providers" }
+        phase = 1
+        h.page.reload()
+        until("the older list to go out") { sent.count { it.route == "list_model_providers" } > listsBefore }
+        phase = 2
+        deleteGate.complete(HttpStatusCode.OK to "null")
+        assertTrue(del.await().isSuccess)
+        // Gone at once, before any refresh.
+        assertEquals(listOf(2), h.page.state.value.providers.map { it.id })
+        // The refresh fails: the row stays gone, and is not actionable.
+        failed.complete(HttpStatusCode.InternalServerError to """{"code":"database_error","message":"x"}""")
+        h.page.state.first { it.error != null }
+        assertEquals(listOf(2), h.page.state.value.providers.map { it.id })
+        // The older read answers last, from before the delete: it must not bring row 1 back.
+        older.complete(HttpStatusCode.OK to rows)
+        // Its answer is applied (a successful read clears the refresh's error)…
+        until("the older list to be applied") { h.page.state.value.error == null }
+        assertEquals(listOf(2), h.page.state.value.providers.map { it.id })
+        assertNull(h.page.openEditor(shown.generation, one))
+        try {
+            h.page.delete(shown.generation, one)
+            fail("deleted a deleted row again")
+        } catch (_: ConnectionChangedException) {
+        }
+        assertEquals(1, sent.count { it.route == "delete_model_provider" })
     }
 }

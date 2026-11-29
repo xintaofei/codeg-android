@@ -434,14 +434,23 @@ class ServerCapabilities internal constructor(
             } else {
                 cur.unsupportedRoutes
             }
-            // A newly confirmed version is a new server session; the same one re-confirmed is not
-            // (nor is an answer that confirms nothing).
-            val session = if (known != null && known != confirmedVersion) {
-                confirmedVersion = known
-                sessions += 1
-                sessions
-            } else {
-                cur.session
+            // A newly confirmed version is a new server session; the same one re-confirmed is not.
+            // Losing a confirmed version (the check failed, or answered something that is not a
+            // version) is one too: whatever sits behind the address now may be another server,
+            // and what was shown for the old one must not stay actionable — so confirming any
+            // version after that is a new session again.
+            val session = when {
+                known != null && known != confirmedVersion -> {
+                    confirmedVersion = known
+                    sessions += 1
+                    sessions
+                }
+                known == null && confirmedVersion != null -> {
+                    confirmedVersion = null
+                    sessions += 1
+                    sessions
+                }
+                else -> cur.session
             }
             _current.value = Capabilities(identity, status, marks, session = session)
         }

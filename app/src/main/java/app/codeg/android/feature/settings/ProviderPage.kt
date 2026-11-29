@@ -67,6 +67,13 @@ class ProviderPage(
 ) {
     private class Session(val snapshot: CapabilitySnapshot, val client: CodegClient) {
         val generation: Long get() = snapshot.capabilities.session
+
+        /** List reads requested so far in this session (guarded by the page's lock). */
+        var listRequests = 0L
+
+        /** Providers whose delete the server acknowledged → the list reads requested by then:
+         *  an answer to one of those may predate the delete and must not bring the row back. */
+        val deleted = mutableMapOf<Int, Long>()
     }
 
     private val lock = Any()
@@ -102,10 +109,15 @@ class ProviderPage(
     }
 
     private fun load(s: Session) {
+        val request = synchronized(lock) { ++s.listRequests }
         apply(s) { it.copy(loading = true, error = null) }
         scope.launch {
             try {
-                val list = s.client.listModelProviders()
+                val fetched = s.client.listModelProviders()
+                // A provider deleted after this read went out is gone whatever the read says.
+                val list = synchronized(lock) {
+                    fetched.filterNot { p -> s.deleted[p.id]?.let { by -> request <= by } == true }
+                }
                 // A list that shows a shape settles it; an empty one keeps what was learned.
                 apply(s) { it.copy(loading = false, providers = list, schema = list.sniffedSchema() ?: it.schema, error = null) }
             } catch (e: CancellationException) {
@@ -194,9 +206,9 @@ class ProviderPage(
     /**
      * Delete [provider], a row shown under session [generation]: only on that session's
      * server, and only if the row is one it listed — never a same-id provider of another. The
-     * row stays listed, marked pending, while the delete is out; the list read afterwards (on
-     * success) is what removes it, and a failure only says so — nothing is put back from
-     * before, which a newer list may have replaced meanwhile.
+     * row stays listed, marked pending, while the delete is out; on success it is removed at
+     * once (and kept out of any list read requested before), and a failure only says so —
+     * nothing is put back from before, which a newer list may have replaced meanwhile.
      */
     suspend fun delete(generation: Long, provider: ProviderView) {
         val s = sessionFor(generation)
@@ -211,7 +223,11 @@ class ProviderPage(
             apply(s) { it.copy(deleting = it.deleting - provider.id, error = e) }
             throw e
         }
-        apply(s) { it.copy(deleting = it.deleting - provider.id) }
+        // Acknowledged: the row goes now — not with the next list, which may fail and would
+        // leave a deleted row on screen, editable and deletable again — and no list read
+        // requested before this moment may bring it back.
+        synchronized(lock) { s.deleted[provider.id] = s.listRequests }
+        apply(s) { st -> st.copy(deleting = st.deleting - provider.id, providers = st.providers.filterNot { it.id == provider.id }) }
         load(s)
     }
 

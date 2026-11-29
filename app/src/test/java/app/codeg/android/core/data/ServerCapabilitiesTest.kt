@@ -463,4 +463,32 @@ class ServerCapabilitiesTest {
         runCurrent()
         assertTrue(h.caps.current.value.session > before)
     }
+
+    @Test
+    fun `losing a confirmed version is a new session, and so is confirming one after it`() = runTest {
+        val h = harness(conn())
+        h.health.answerLast("0.50.1")
+        runCurrent()
+        val confirmed = h.caps.current.value.session
+        // The re-check fails: whatever is behind the address now is not known to be that server.
+        h.caps.recheck()
+        runCurrent()
+        h.health.fail(h.health.pending.lastIndex, ApiError.Transport("refused"))
+        runCurrent()
+        assertTrue(h.caps.current.value.status is VersionStatus.Unknown)
+        val lost = h.caps.current.value.session
+        // Counterfactual: keeping the stamp leaves the old server's rows actionable.
+        assertTrue(lost > confirmed)
+        // Failing again changes nothing more; confirming any version — even the same — is new.
+        h.caps.retry()
+        runCurrent()
+        h.health.fail(h.health.pending.lastIndex, ApiError.Transport("refused"))
+        runCurrent()
+        assertEquals(lost, h.caps.current.value.session)
+        h.caps.retry()
+        runCurrent()
+        h.health.answerLast("0.50.1")
+        runCurrent()
+        assertTrue(h.caps.current.value.session > lost)
+    }
 }
