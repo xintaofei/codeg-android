@@ -1258,6 +1258,8 @@
     <string name="cc_test_message_sent">Test message sent.</string>
     <string name="cc_token_removed">Token removed.</string>
     <string name="mcp_spec_invalid_json">Spec is not valid JSON</string>
+    <string name="mcp_legacy_warning">Couldn\'t read the MCP config for %1$s, so its servers are hidden: %2$s</string>
+    <string name="mcp_legacy_save_blocked">Fix or remove that file and refresh before saving: assignments are computed from the agents this page could read, so saving now could drop this server from one it could not.</string>
 
     <!-- ===== Options-button summary, searchable option lists, question-card fold ===== -->
     <string name="agentopts_mode_name">Mode</string>

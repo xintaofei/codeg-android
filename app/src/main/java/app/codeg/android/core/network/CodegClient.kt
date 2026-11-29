@@ -112,7 +112,7 @@ import app.codeg.android.core.model.GitHubAccountList
 import app.codeg.android.core.model.GitHubTokenValidation
 import app.codeg.android.core.model.GitSettings
 import app.codeg.android.core.model.ValidateGitHubTokenBody
-import app.codeg.android.core.model.LocalMcpServer
+import app.codeg.android.core.model.LocalMcpScan
 import app.codeg.android.core.model.SystemProxySettings
 import app.codeg.android.core.model.UpdateAgentEnvBody
 import app.codeg.android.core.model.AgentSkillContent
@@ -684,9 +684,13 @@ class CodegClient(
     suspend fun checkAppUpdate(): AppUpdateCheckResult =
         decodeCamel(send("check_app_update", encode(EmptyBody)), AppUpdateCheckResult.serializer())
 
-    /** Locally-configured MCP servers. */
-    suspend fun mcpScanLocal(): List<LocalMcpServer> =
-        decode(send("mcp_scan_local", encode(EmptyBody)), ListSerializer(LocalMcpServer.serializer()))
+    /** Locally-configured MCP servers, and the agent configs that could not be read
+     *  (interim legacy page, see [LocalMcpScan]). */
+    suspend fun mcpScanLocal(): LocalMcpScan {
+        val tree = decode(send("mcp_scan_local", encode(EmptyBody)), JsonElement.serializer())
+        return runCatching { LocalMcpScan.decode(tree) }
+            .getOrElse { throw ApiError.Decoding(it.message ?: "Failed to decode response") }
+    }
 
     suspend fun mcpUpsertLocalServer(serverId: String, spec: JsonElement, apps: List<String>) {
         val body = buildJsonObject {

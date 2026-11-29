@@ -9,6 +9,7 @@ import app.codeg.android.core.data.ServerEventHub
 import app.codeg.android.core.data.ServerRepository
 import app.codeg.android.core.data.whileVisible
 import app.codeg.android.core.model.LocalMcpServer
+import app.codeg.android.core.model.LocalMcpSourceWarning
 import app.codeg.android.core.network.CodegClient
 import app.codeg.android.core.network.displayMessage
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -57,7 +58,10 @@ class McpViewModel @Inject constructor(
                 val profile = repository.selectedProfile.first() ?: throw IllegalStateException("No server selected")
                 val c = repository.client(profile) ?: throw IllegalStateException("Missing token")
                 client = c
-                _ui.update { it.copy(loading = false, servers = c.mcpScanLocal().sortedBy { s -> s.id.lowercase() }, error = null) }
+                val scan = c.mcpScanLocal()
+                _ui.update {
+                    it.copy(loading = false, servers = scan.servers.sortedBy { s -> s.id.lowercase() }, warnings = scan.warnings, error = null)
+                }
             } catch (e: Exception) {
                 _ui.update { it.copy(loading = false, error = e.displayMessage()) }
             }
@@ -67,6 +71,7 @@ class McpViewModel @Inject constructor(
     /** Returns an error string (e.g. invalid JSON) or null on success. */
     fun save(originalId: String?, serverId: String, specText: String, apps: List<String>, onResult: (String?) -> Unit) {
         val c = client ?: return onResult(appContext.getString(R.string.server_none_selected))
+        if (!_ui.value.canSave) return onResult(appContext.getString(R.string.mcp_legacy_save_blocked))
         val spec = runCatching { lenient.parseToJsonElement(specText) }.getOrNull()
             ?: return onResult(appContext.getString(R.string.mcp_spec_invalid_json))
         viewModelScope.launch {
@@ -93,6 +98,11 @@ class McpViewModel @Inject constructor(
 
 data class McpUiState(
     val servers: List<LocalMcpServer> = emptyList(),
+    /** Agent configs the last scan could not read (interim legacy page, see `LocalMcpScan`). */
+    val warnings: List<LocalMcpSourceWarning> = emptyList(),
     val loading: Boolean = false,
     val error: String? = null,
-)
+) {
+    /** See `LocalMcpScan.canSave`. */
+    val canSave: Boolean get() = warnings.isEmpty()
+}

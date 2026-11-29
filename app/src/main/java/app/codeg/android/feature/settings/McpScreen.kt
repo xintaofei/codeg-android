@@ -64,6 +64,7 @@ import app.codeg.android.core.designsystem.component.LoadingView
 import app.codeg.android.core.designsystem.theme.CodegTheme
 import app.codeg.android.core.model.AgentType
 import app.codeg.android.core.model.LocalMcpServer
+import app.codeg.android.core.model.LocalMcpSourceWarning
 
 private const val SPEC_TEMPLATE = "{\n  \"type\": \"stdio\",\n  \"command\": \"\",\n  \"args\": []\n}"
 
@@ -83,6 +84,7 @@ fun McpContent(viewModel: McpViewModel = hiltViewModel()) {
         when {
             ui.loading && ui.servers.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { LoadingView(stringResource(R.string.common_loading)) }
             else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 88.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(ui.warnings, key = { "warning-${it.app}" }) { w -> McpWarningRow(w) }
                 if (ui.servers.isEmpty() && !ui.loading) {
                     item("empty") { Box(Modifier.fillMaxWidth().padding(40.dp), contentAlignment = Alignment.Center) { EmptyState(Icons.Rounded.Memory, stringResource(R.string.mcp_empty_title), stringResource(R.string.mcp_empty_subtitle)) } }
                 }
@@ -102,6 +104,7 @@ fun McpContent(viewModel: McpViewModel = hiltViewModel()) {
     editor?.let { target ->
         McpEditor(
             existing = target.server,
+            canSave = ui.canSave,
             onDismiss = { editor = null },
             onSave = { id, spec, apps, onErr -> viewModel.save(target.server?.id, id, spec, apps) { err -> if (err == null) editor = null else onErr(err) } },
         )
@@ -109,6 +112,17 @@ fun McpContent(viewModel: McpViewModel = hiltViewModel()) {
 }
 
 private data class McpEditorTarget(val server: LocalMcpServer?)
+
+/** An agent config the scan could not read (interim legacy page). */
+@Composable
+private fun McpWarningRow(w: LocalMcpSourceWarning) {
+    val colors = CodegTheme.colors
+    Text(
+        stringResource(R.string.mcp_legacy_warning, w.agentName, w.message),
+        fontSize = 12.sp, color = colors.danger,
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(colors.danger.copy(alpha = 0.10f)).padding(12.dp),
+    )
+}
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -135,6 +149,7 @@ private fun McpRow(s: LocalMcpServer, onEdit: () -> Unit, onDelete: () -> Unit) 
 @Composable
 private fun McpEditor(
     existing: LocalMcpServer?,
+    canSave: Boolean,
     onDismiss: () -> Unit,
     onSave: (String, String, List<String>, (String) -> Unit) -> Unit,
 ) {
@@ -152,13 +167,20 @@ private fun McpEditor(
                     IconButton(onClick = onDismiss) { Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.mcp_close_cd), tint = colors.textPrimary) }
                 },
                 actions = {
-                    TextButton(onClick = { onSave(id, spec, apps.toList()) { error = it } }, enabled = id.isNotBlank()) {
-                        Text(stringResource(R.string.common_save), fontWeight = FontWeight.SemiBold, color = if (id.isNotBlank()) colors.accent else colors.textTertiary)
+                    val enabled = id.isNotBlank() && canSave
+                    TextButton(onClick = { onSave(id, spec, apps.toList()) { error = it } }, enabled = enabled) {
+                        Text(stringResource(R.string.common_save), fontWeight = FontWeight.SemiBold, color = if (enabled) colors.accent else colors.textTertiary)
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent, titleContentColor = colors.textPrimary),
             )
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (!canSave) {
+                    Text(
+                        stringResource(R.string.mcp_legacy_save_blocked), fontSize = 12.sp, color = colors.danger,
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(colors.danger.copy(alpha = 0.08f)).padding(12.dp),
+                    )
+                }
                 CodegTextField(id, { id = it }, label = stringResource(R.string.mcp_server_id), mono = true)
                 CodegTextField(spec, { spec = it }, label = stringResource(R.string.mcp_spec_json), mono = true, singleLine = false)
                 Text(stringResource(R.string.mcp_enabled_for), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = colors.textSecondary)

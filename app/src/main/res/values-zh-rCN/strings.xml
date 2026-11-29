@@ -1217,6 +1217,8 @@
     <string name="cc_test_message_sent">测试消息已发送。</string>
     <string name="cc_token_removed">令牌已移除。</string>
     <string name="mcp_spec_invalid_json">规格不是有效的 JSON</string>
+    <string name="mcp_legacy_warning">无法读取 %1$s 的 MCP 配置，其中的服务器已隐藏：%2$s</string>
+    <string name="mcp_legacy_save_blocked">保存前请先修复或删除该文件并刷新：分配结果按本页能读到的智能体计算，现在保存可能会把该服务器从读不到的智能体中移除。</string>
 
     <!-- ===== Options-button summary, searchable option lists, question-card fold ===== -->
     <string name="agentopts_mode_name">模式</string>
