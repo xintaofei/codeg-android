@@ -352,13 +352,42 @@ object AgentToml {
         return join(ls)
     }
 
-    fun setRootBool(tomlText: String, key: String, value: Boolean): String {
+    /**
+     * Set root-table boolean [key] — or, for a null [value], delete its line (a key whose
+     * default is false is switched off by removing it, never by writing `= false`). A new key
+     * goes at the top of the root table, before the first `[section]`; a same-named key inside a
+     * section is not the root's and is never touched. Like every writer here the text comes back
+     * with LF line endings and no surrounding blank lines (a documented difference from the
+     * desktop, which keeps CRLF).
+     */
+    fun setRootBool(tomlText: String, key: String, value: Boolean?): String {
         val ls = lines(tomlText).toMutableList()
         val idx = rootAssignmentIndex(ls, key)
+        if (value == null) {
+            if (idx >= 0) ls.removeAt(idx)
+            return join(ls)
+        }
         val lineText = "$key = ${if (value) "true" else "false"}"
         if (idx >= 0) ls[idx] = lineText else ls.add(0, lineText)
         return join(ls)
     }
+
+    /** Codex's root `suppress_unstable_features_warning` (server ≥ 0.49.0): silences the
+     *  "Under-development features enabled" notice codex prints on connect. */
+    const val CODEX_SUPPRESS_UNSTABLE_WARNING_KEY = "suppress_unstable_features_warning"
+
+    /** Whether the root table sets it to `true` (one under a `[section]` is not it). */
+    fun codexSuppressUnstableWarning(tomlText: String): Boolean {
+        val ls = lines(tomlText)
+        val idx = rootAssignmentIndex(ls, CODEX_SUPPRESS_UNSTABLE_WARNING_KEY)
+        return idx >= 0 && parseBooleanAssignment(ls[idx])?.second == true
+    }
+
+    /** On writes `= true`; off deletes the line (upstream's default is false) — never `= false`,
+     *  and no other line's content changes. Not part of [patchCodex], which re-serializes the root
+     *  `model` on every call. */
+    fun patchCodexSuppressUnstableWarning(tomlText: String, on: Boolean): String =
+        setRootBool(tomlText, CODEX_SUPPRESS_UNSTABLE_WARNING_KEY, if (on) true else null)
 
     // endregion
 

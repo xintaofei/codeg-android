@@ -448,6 +448,13 @@
     <string name="agents_codex_enable_websocket">Enable WebSocket</string>
     <string name="agents_codex_enable_skills">Enable Skills</string>
     <string name="agents_codex_enable_fast">Enable Fast</string>
+    <string name="agents_codex_suppress_warning">Suppress under-development warning</string>
+    <string name="agents_codex_suppress_warning_hint">Hides codex\'s "Under-development features enabled" notice.</string>
+    <string name="agents_claude_cache_title">Cache mode</string>
+    <string name="agents_claude_cache_main">1-hour cache for the main agent</string>
+    <string name="agents_claude_cache_subagent">1-hour cache for subagents</string>
+    <string name="agents_claude_cache_hint">1-hour cache survives long breaks, but cache writes cost more than with the 5-minute cache.</string>
+    <string name="agents_config_json_invalid_locked">Fix the JSON in the raw editor first.</string>
     <!-- Detail · Gemini -->
     <string name="agents_gemini_auth_oauth">Google Login (OAuth)</string>
     <string name="agents_gemini_api_key">Gemini API Key</string>
@@ -1318,6 +1325,7 @@
     <string name="agentopts_value_on">On</string>
     <string name="agentopts_value_off">Off</string>
     <string name="agentopts_recommended">Recommended</string>
+    <string name="agentopts_effort_range">Reasoning effort: %1$s</string>
     <string name="agentopts_search_models">Search models</string>
     <string name="agentopts_search_options">Search options</string>
     <string name="agentopts_no_models_found">No models found</string>
@@ -1325,7 +1333,6 @@
     <string name="ask_fold">Collapse</string>
     <string name="ask_unfold">Expand</string>
 
-    <string name="agentopts_effort_range">Reasoning effort: %1$s</string>
     <!-- Server version / capabilities -->
     <string name="server_version_below_minimum">This server\'s version %1$s is below the minimum Codeg Mobile requires (%2$s). Please upgrade the server.</string>
     <string name="server_version_checking">Checking the server version…</string>

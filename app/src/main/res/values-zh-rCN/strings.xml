@@ -442,6 +442,13 @@
     <string name="agents_codex_enable_websocket">启用 WebSocket</string>
     <string name="agents_codex_enable_skills">启用 Skills</string>
     <string name="agents_codex_enable_fast">启用 Fast</string>
+    <string name="agents_codex_suppress_warning">屏蔽开发中功能警告</string>
+    <string name="agents_codex_suppress_warning_hint">隐藏 codex 连接时的「Under-development features enabled」提示。</string>
+    <string name="agents_claude_cache_title">缓存模式</string>
+    <string name="agents_claude_cache_main">主智能体使用 1 小时缓存</string>
+    <string name="agents_claude_cache_subagent">子智能体使用 1 小时缓存</string>
+    <string name="agents_claude_cache_hint">1 小时缓存在较长停顿后依然有效，但写入缓存的计费高于 5 分钟缓存。</string>
+    <string name="agents_config_json_invalid_locked">请先在原始编辑器里修正 JSON。</string>
     <!-- Detail · Gemini -->
     <string name="agents_gemini_auth_oauth">Google 登录 (OAuth)</string>
     <string name="agents_gemini_api_key">Gemini API 密钥</string>
@@ -1276,6 +1283,7 @@
     <string name="agentopts_value_on">开</string>
     <string name="agentopts_value_off">关</string>
     <string name="agentopts_recommended">推荐</string>
+    <string name="agentopts_effort_range">推理级别：%1$s</string>
     <string name="agentopts_search_models">搜索模型</string>
     <string name="agentopts_search_options">搜索选项</string>
     <string name="agentopts_no_models_found">没有找到模型</string>
@@ -1283,7 +1291,6 @@
     <string name="ask_fold">收起</string>
     <string name="ask_unfold">展开</string>
 
-    <string name="agentopts_effort_range">推理级别：%1$s</string>
     <!-- Server version / capabilities -->
     <string name="server_version_below_minimum">该服务器版本 %1$s 低于 Codeg 移动端的最低要求 %2$s，请升级服务器</string>
     <string name="server_version_checking">正在确认服务器版本…</string>

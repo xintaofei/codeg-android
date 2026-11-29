@@ -633,6 +633,42 @@ data class AgentDraft(
 
 object AgentConfig {
 
+    /** Claude Code's prompt-cache lifetime keys at settings.json's top level (`"5m"` | `"1h"`,
+     *  Claude Code 2.1.242+): the main conversation, and subagents / workflows / background
+     *  helpers. Unset is Claude's default lifetime. */
+    const val CLAUDE_PROMPT_CACHE_TTL_KEY = "promptCacheTtl"
+    const val CLAUDE_SUBAGENT_PROMPT_CACHE_TTL_KEY = "subagentPromptCacheTtl"
+    private const val CLAUDE_PROMPT_CACHE_ONE_HOUR = "1h"
+
+    /**
+     * Whether the config asks for the one-hour cache under [key] — read off the config text on
+     * every render, so the switch follows the raw editor. Only exactly `"1h"` is on (Claude
+     * rejects anything but `"5m"` / `"1h"`, so `" 1h"` must not read as on); invalid JSON is off.
+     */
+    fun claudePromptCacheOneHour(configText: String, key: String): Boolean {
+        val parsed = JsonConfig.parse(configText)
+        if (parsed.error != null) return false
+        return (parsed.config[key] as? JsonPrimitive)?.takeIf { it.isString }?.content == CLAUDE_PROMPT_CACHE_ONE_HOUR
+    }
+
+    /** Whether the cache switches can be used: the config is valid JSON. Locked otherwise —
+     *  a switch must never rebuild it from `{}`. */
+    fun claudePromptCacheEditable(configText: String): Boolean = JsonConfig.parse(configText).error == null
+
+    /**
+     * On writes `"1h"` under [key]; off removes the key (never writes `"5m"`); every other key
+     * is kept. Null for invalid JSON: rebuilding from `{}` would make the save's merge delete
+     * every other key on disk. Merge-mode saves send the removed key as null, so the server
+     * deletes it.
+     */
+    fun setClaudePromptCacheTtl(configText: String, key: String, on: Boolean): String? {
+        val parsed = JsonConfig.parse(configText)
+        if (parsed.error != null) return null
+        val config = LinkedHashMap(parsed.config)
+        if (on) config[key] = JsonPrimitive(CLAUDE_PROMPT_CACHE_ONE_HOUR) else config.remove(key)
+        return JsonConfig.serialize(config)
+    }
+
     /**
      * Agents whose config.json is merged on save (removed keys → null so the
      * backend deletes them). Everyone else replaces wholesale.

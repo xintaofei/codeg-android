@@ -2,6 +2,8 @@ package app.codeg.android.feature.settings
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import app.codeg.android.core.data.ServerCapabilities
+import app.codeg.android.core.data.ServerFeature
 import app.codeg.android.core.data.ServerRepository
 import app.codeg.android.core.model.AcpAgentInfo
 import app.codeg.android.core.model.AdapterInfo
@@ -37,6 +39,9 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
@@ -55,10 +60,21 @@ import javax.inject.Inject
 @HiltViewModel
 class AgentsViewModel @Inject constructor(
     private val repository: ServerRepository,
+    capabilities: ServerCapabilities,
 ) : ViewModel() {
 
     private val _ui = MutableStateFlow(AgentsUiState())
     val ui: StateFlow<AgentsUiState> = _ui.asStateFlow()
+
+    /**
+     * Whether the selected server takes Codex's under-development warning switch (≥ 0.49.0).
+     * Below it — or while the version is unknown — the switch is not shown; the key itself
+     * still round-trips in the raw config as it is. Not a gated write: the save that carries it
+     * is the ordinary config save.
+     */
+    val codexSuppressWarningShown: StateFlow<Boolean> = capabilities.current
+        .map { it.isSupported(ServerFeature.CODEX_SUPPRESS_WARNING) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, capabilities.current.value.isSupported(ServerFeature.CODEX_SUPPRESS_WARNING))
 
     private var client: CodegClient? = null
 

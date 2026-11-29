@@ -75,6 +75,7 @@ import app.codeg.android.core.designsystem.theme.CodegColors
 import app.codeg.android.core.designsystem.theme.CodegTheme
 import app.codeg.android.core.model.AdapterInfo
 import app.codeg.android.core.model.AgentConfig
+import app.codeg.android.core.model.AgentToml
 import app.codeg.android.core.model.AgentType
 import app.codeg.android.core.model.ClaudeAuthMode
 import app.codeg.android.core.model.CodeBuddyEnvironment
@@ -429,6 +430,29 @@ private fun ClaudeSection(state: AgentDetailState, vm: AgentsViewModel) {
             onSelect = { level -> vm.editDraft { it.copy(claudeEffortLevel = level) } },
         )
     }
+    ClaudePromptCacheSection(d.configText, vm)
+}
+
+/**
+ * Claude Code's cache mode (server ≥ 0.45.0, so on every supported server): two top-level
+ * settings.json keys, on = `"1h"`, off = the key removed. Read off the config text on every
+ * render (the switches follow the raw editor) and locked while that text is not valid JSON.
+ */
+@Composable
+private fun ClaudePromptCacheSection(configText: String, vm: AgentsViewModel) {
+    val colors = CodegTheme.colors
+    val editable = AgentConfig.claudePromptCacheEditable(configText)
+    FormSection(stringResource(R.string.agents_claude_cache_title), footer = stringResource(R.string.agents_claude_cache_hint)) {
+        for ((key, label) in listOf(
+            AgentConfig.CLAUDE_PROMPT_CACHE_TTL_KEY to R.string.agents_claude_cache_main,
+            AgentConfig.CLAUDE_SUBAGENT_PROMPT_CACHE_TTL_KEY to R.string.agents_claude_cache_subagent,
+        )) {
+            ToggleRow(stringResource(label), AgentConfig.claudePromptCacheOneHour(configText, key), enabled = editable) { on ->
+                vm.editDraft { d -> AgentConfig.setClaudePromptCacheTtl(d.configText, key, on)?.let { d.copy(configText = it) } ?: d }
+            }
+        }
+        if (!editable) Text(stringResource(R.string.agents_config_json_invalid_locked), fontSize = 12.sp, color = colors.danger)
+    }
 }
 
 @StringRes
@@ -491,6 +515,16 @@ private fun CodexSection(state: AgentDetailState, vm: AgentsViewModel) {
         ToggleRow(stringResource(R.string.agents_codex_enable_websocket), d.codexSupportsWebsockets) { v -> vm.editDraft { it.copy(codexSupportsWebsockets = v) } }
         ToggleRow(stringResource(R.string.agents_codex_enable_skills), d.codexSkills) { v -> vm.editDraft { it.copy(codexSkills = v) } }
         ToggleRow(stringResource(R.string.agents_codex_enable_fast), d.codexServiceTierFast) { v -> vm.editDraft { it.copy(codexServiceTierFast = v) } }
+        // Server ≥ 0.49.0 only; the key round-trips in the raw config either way. The switch
+        // edits that one root line of the draft's config.toml.
+        val suppressShown by vm.codexSuppressWarningShown.collectAsStateWithLifecycle()
+        if (suppressShown) {
+            ToggleRow(
+                stringResource(R.string.agents_codex_suppress_warning),
+                AgentToml.codexSuppressUnstableWarning(d.codexConfigTomlText),
+            ) { on -> vm.editDraft { it.copy(codexConfigTomlText = AgentToml.patchCodexSuppressUnstableWarning(it.codexConfigTomlText, on)) } }
+            Text(stringResource(R.string.agents_codex_suppress_warning_hint), fontSize = 12.sp, color = colors.textTertiary)
+        }
     }
 }
 
@@ -1122,10 +1156,10 @@ private fun kindLabelRes(kind: HermesProviderKind): Int = when (kind) {
 }
 
 @Composable
-private fun ToggleRow(title: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+private fun ToggleRow(title: String, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
     val colors = CodegTheme.colors
     Row(
-        Modifier.fillMaxWidth().clickable { onChange(!checked) },
+        Modifier.fillMaxWidth().clickable(enabled = enabled) { onChange(!checked) },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
@@ -1133,6 +1167,7 @@ private fun ToggleRow(title: String, checked: Boolean, onChange: (Boolean) -> Un
         Switch(
             checked = checked,
             onCheckedChange = onChange,
+            enabled = enabled,
             colors = SwitchDefaults.colors(checkedTrackColor = colors.accent, checkedThumbColor = colors.onAccent),
         )
     }
