@@ -329,6 +329,7 @@
     <string name="providers_endpoint_required">At least one endpoint with a base URL is required.</string>
     <string name="providers_endpoint_url_invalid">A base URL must start with http:// or https:// and have no query, fragment or credentials.</string>
     <string name="providers_load_failed">Couldn\'t load model providers: %1$s</string>
+    <string name="providers_shape_changed">The server\'s model provider format changed while this editor was open, so nothing was saved. Close the editor and open it again.</string>
     <plurals name="providers_affected_sessions">
         <item quantity="one">%d running session needs to reconnect to apply the change</item>
         <item quantity="other">%d running sessions need to reconnect to apply the change</item>

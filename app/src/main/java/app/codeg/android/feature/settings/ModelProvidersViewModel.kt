@@ -10,6 +10,7 @@ import app.codeg.android.core.data.ServerFeature
 import app.codeg.android.core.data.ServerRepository
 import app.codeg.android.core.model.AgentType
 import app.codeg.android.core.model.ProviderSchema
+import app.codeg.android.core.model.ProviderShapeChangedException
 import app.codeg.android.core.model.ProviderView
 import app.codeg.android.core.model.ProviderWriteResult
 import app.codeg.android.core.model.sniffedSchema
@@ -107,6 +108,10 @@ class ModelProvidersViewModel @Inject constructor(
                 }
                 load()
                 onResult(null)
+            } catch (e: ProviderShapeChangedException) {
+                // Read the list again so the editor reopens on the server's shape.
+                load()
+                onResult(appContext.getString(R.string.providers_shape_changed))
             } catch (e: Exception) {
                 onResult(e.userMessage(appContext))
             }

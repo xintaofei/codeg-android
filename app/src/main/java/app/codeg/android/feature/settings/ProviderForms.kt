@@ -89,10 +89,16 @@ object ProviderForms {
             endpoints = endpoints,
             models = cleanModels(form.modelIds).map { ProviderModelEntry(it) },
         )
-        // The same provider as a V1 server would have it, for a 422 retry: only when one of
-        // its formats is one a V1 agent type talks.
-        val legacy = endpoints.firstNotNullOfOrNull { e -> ProviderBinding.legacyAgentFor(e.protocol)?.let { it to e.baseUrl } }
-        val v1 = legacy?.let { (agent, url) -> CreateModelProviderBody(form.name.trim(), url, form.apiKey, agent, null) }
+        // The same provider as a V1 server would have it, for a 422 retry — only when nothing
+        // is lost saying it that way: one endpoint, in a format a V1 agent type talks, and no
+        // model list (V1 has none).
+        val only = endpoints.singleOrNull()
+        val agent = only?.let { ProviderBinding.legacyAgentFor(it.protocol) }
+        val v1 = if (only != null && agent != null && v2.models.isEmpty()) {
+            CreateModelProviderBody(form.name.trim(), only.baseUrl, form.apiKey, agent, null)
+        } else {
+            null
+        }
         return ProviderCreate(v2, v1)
     }
 
@@ -126,8 +132,15 @@ object ProviderForms {
                 existing.models.firstOrNull { it.id == id } ?: ProviderModelEntry(id)
             },
         )
-        val legacy = endpoints.firstNotNullOfOrNull { e -> e.baseUrl.takeIf { ProviderBinding.legacyAgentFor(e.protocol) != null } }
-        val v1 = UpdateModelProviderBody(existing.id, name = name, apiUrl = legacy, apiKey = form.apiKey.ifEmpty { null })
+        // The other shape only for an edit it can say without loss — what did not change is
+        // left out, never restated from this form. An edit of the endpoints or the models has
+        // no lossless V1 form: no retry (the user reopens the editor on the shape the server
+        // now has).
+        val v1 = if (v2.endpoints == null && v2.models == null) {
+            UpdateModelProviderBody(existing.id, name = v2.name, apiKey = v2.apiKey)
+        } else {
+            null
+        }
         return ProviderUpdate(v2, v1)
     }
 
@@ -141,12 +154,22 @@ object ProviderForms {
             agentType = form.agentType,
             model = form.model?.trim(),
         )
-        val v2 = ModelProviderUpdateV2(
-            id = existing.id,
-            name = form.name.trim(),
-            apiKey = form.apiKey.ifEmpty { null },
-            endpoints = ProviderBinding.legacyProtocol(form.agentType)?.let { listOf(ProviderEndpoint(it, form.apiUrl.trim())) },
-        )
+        // The V2 retry (the server was upgraded while the editor was open) says only what
+        // changed: a V2 update replaces `endpoints` wholesale, so restating this form's one URL
+        // would drop every endpoint the provider has gained since. An edit of the URL, the agent
+        // type or the model has no lossless V2 form: no retry — the user reopens the editor.
+        val urlChanged = form.apiUrl.trim() != existing.legacyApiUrl.orEmpty()
+        val agentChanged = form.agentType != existing.legacyAgentType
+        val modelChanged = form.model?.trim().orEmpty() != existing.legacyModel.orEmpty()
+        val v2 = if (urlChanged || agentChanged || modelChanged) {
+            null
+        } else {
+            ModelProviderUpdateV2(
+                id = existing.id,
+                name = form.name.trim().takeIf { it != existing.name },
+                apiKey = form.apiKey.ifEmpty { null },
+            )
+        }
         return ProviderUpdate(v2, v1)
     }
 }

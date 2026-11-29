@@ -100,6 +100,7 @@ import app.codeg.android.core.model.ProviderCreate
 import app.codeg.android.core.model.ProviderUpdate
 import app.codeg.android.core.model.ProviderSchema
 import app.codeg.android.core.model.ProviderShapeFlip
+import app.codeg.android.core.model.ProviderShapeChangedException
 import app.codeg.android.core.model.ProviderView
 import app.codeg.android.core.model.ProviderWriteResult
 import app.codeg.android.core.model.QuickMessage
@@ -700,8 +701,9 @@ class CodegClient(
         } catch (e: ApiError.Server) {
             if (!ProviderShapeFlip.shouldFlip(schema, op, e.status, e.rawBody)) throw e
             val other = if (schema == ProviderSchema.V1) ProviderSchema.V2 else ProviderSchema.V1
-            // Refused while deserializing: nothing happened, so the other shape is safe to try.
-            val retry = bodyFor(other) ?: throw e
+            // Refused while deserializing: nothing happened, so the other shape is safe to try —
+            // when this edit can be said in it without loss.
+            val retry = bodyFor(other) ?: throw ProviderShapeChangedException(e)
             other to send(route, retry)
         }
         return ProviderWriteResult(shape, affectedRunningSessionsOf(text))

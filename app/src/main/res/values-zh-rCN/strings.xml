@@ -326,6 +326,7 @@
     <string name="providers_endpoint_required">至少需要一个填写了 Base URL 的端点。</string>
     <string name="providers_endpoint_url_invalid">Base URL 必须以 http:// 或 https:// 开头，且不能带查询参数、片段或账号密码。</string>
     <string name="providers_load_failed">加载模型供应商失败：%1$s</string>
+    <string name="providers_shape_changed">编辑期间服务器的模型供应商格式已变化，因此没有保存。请关闭编辑器后重新打开。</string>
     <plurals name="providers_affected_sessions">
         <item quantity="other">%d 个进行中的会话需重连以应用更改</item>
     </plurals>

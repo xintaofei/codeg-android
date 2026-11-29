@@ -277,6 +277,49 @@ class ModelProviderWireTest {
         }
     }
 
+    @Test
+    fun `a rename in a V1 editor retried as V2 sends only the name, never a one-endpoint list`() = runTest {
+        // The editor opened on a V1 server, which was upgraded meanwhile; the desktop then gave
+        // the provider a second endpoint. A V2 update replaces `endpoints` wholesale.
+        val sent = mutableListOf<Sent>()
+        val c = client(
+            sent,
+            HttpStatusCode.UnprocessableEntity to "${prefix}missing field `input` at line 1 column 90",
+            HttpStatusCode.OK to """{"provider":{"id":1,"name":"GW 2","endpoints":[]},"affectedRunningSessions":0}""",
+        )
+        val v1 = decode(v1Json)[0]
+        val rename = ProviderForms.update(v1, ProviderFormV1("GW 2", "https://gw/v1", "", AgentType.CLAUDE_CODE, v1.legacyModel))
+        val result = c.updateModelProvider(rename, ProviderSchema.V1)
+        assertEquals(ProviderSchema.V2, result.schema)
+        assertEquals(2, sent.size)
+        // Counterfactual: the old conversion sent `"endpoints":[{…"https://gw/v1"}]` here.
+        assertEquals("""{"input":{"id":1,"name":"GW 2"}}""", sent[1].body)
+    }
+
+    @Test
+    fun `an endpoint edit that has no lossless form in the other shape is not retried`() = runTest {
+        val sent = mutableListOf<Sent>()
+        val c = client(sent, HttpStatusCode.UnprocessableEntity to "${prefix}missing field `input` at line 1 column 90")
+        val v1 = decode(v1Json)[0]
+        val moved = ProviderForms.update(v1, ProviderFormV1("GW", "https://gw/v2", "", AgentType.CLAUDE_CODE, v1.legacyModel))
+        try {
+            c.updateModelProvider(moved, ProviderSchema.V1)
+            fail("retried a lossy conversion")
+        } catch (_: app.codeg.android.core.model.ProviderShapeChangedException) {
+        }
+        assertEquals(1, sent.size)
+        // And the other way: a V2 endpoint edit is not restated as a V1 apiUrl.
+        val v2Edit = ProviderForms.update(existing, ProviderFormV2("GW", "", existing.endpoints.take(1), existing.models.map { it.id }))
+        assertNull(v2Edit.v1)
+        val v2Rename = ProviderForms.update(existing, ProviderFormV2("GW 3", "", existing.endpoints, existing.models.map { it.id }))
+        assertEquals("""{"id":7,"name":"GW 3"}""", json.encodeToString(v2Rename.v1!!))
+        // A V2 create with more than V1 can hold has no V1 retry either.
+        val two = ProviderForms.create(ProviderFormV2("GW", "sk", listOf(
+            ProviderEndpoint(ProviderProtocol.AnthropicMessages, "https://a"), ProviderEndpoint(ProviderProtocol.Gemini, "https://g"),
+        ), emptyList()))
+        assertNull(two.v1)
+    }
+
     @Suppress("unused")
     private fun view(): ProviderView = existing
 }

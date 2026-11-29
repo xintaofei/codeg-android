@@ -345,3 +345,9 @@ object ProviderShapeFlip {
         return err.startsWith("missing field `$field`")
     }
 }
+
+/** A provider write was refused for being in the other shape (the server was upgraded or
+ *  rolled back while the editor was open) and this edit has no lossless form in that shape:
+ *  nothing was written; the editor must be reopened on the shape the server has now. */
+class ProviderShapeChangedException(cause: Throwable) :
+    IllegalStateException("The server's model provider format changed; reopen the editor", cause)
