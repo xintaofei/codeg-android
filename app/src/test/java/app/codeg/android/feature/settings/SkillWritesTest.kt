@@ -96,7 +96,9 @@ class SkillWritesTest {
         val health = Health()
         val caps = ServerCapabilities(scope.backgroundScope, connections, refreshes, health::fetch)
         val changed = CopyOnWriteArrayList<AgentType>()
-        val writes = SkillWrites(scope.backgroundScope, caps, ::clientFor) { changed += it }
+        /** What the page lists now. */
+        var listed: List<AgentType> = listOf(AgentType.CODEX, AgentType.CLINE)
+        val writes = SkillWrites(scope.backgroundScope, caps, ::clientFor, { listed }) { changed += it }
     }
 
     private val skill = AgentSkillItem(id = "s", name = "s", scope = "global", path = "/home/u/.agents/skills/s", owner = "agent")
@@ -365,5 +367,62 @@ class SkillWritesTest {
         h.caps.current.first { !it.reconfirming }
         assertEquals(CapabilityState.SUPPORTED, h.writes.state())
         assertEquals(2, h.health.asks)
+    }
+
+    @Test
+    fun `an editor opened for one agent never saves to another the page selects later`() = runTest {
+        answer("acp_read_agent_skill", """{"skill":{"id":"review","name":"review","scope":"global"},"content":"# A's review"}""")
+        answer("acp_save_agent_skill", "null")
+        val a = conn()
+        val h = Harness(this, a)
+        h.health.answer(a, "0.50.1")
+        runCurrent()
+        val review = AgentSkillItem(id = "review", name = "review", scope = "global", owner = "agent")
+        val session = h.writes.openEditor(AgentType.CODEX, review)!!
+        assertEquals("# A's review", h.writes.read(session))
+
+        // The desktop disables Codex; the phone reconnects and the refresh selects Cline. The
+        // open editor is still Codex's: saving now must not land on Cline's `review`.
+        h.listed = listOf(AgentType.CLINE)
+        try {
+            h.writes.save(session, "review", "global", "# A's review, edited", "skill_directory")
+            fail("saved for an agent that is gone")
+        } catch (e: SkillAgentGoneException) {
+            assertEquals(AgentType.CODEX, e.agent)
+        }
+        assertTrue(sent.none { it.path == "acp_save_agent_skill" })
+
+        // Codex is back: the save goes to Codex, never to the agent the page shows.
+        h.listed = listOf(AgentType.CLINE, AgentType.CODEX)
+        h.writes.save(session, "review", "global", "# A's review, edited", "skill_directory")
+        val save = sent.single { it.path == "acp_save_agent_skill" }
+        assertEquals(
+            """{"agentType":"codex","scope":"global","skillId":"review","content":"# A's review, edited","layout":"skill_directory"}""",
+            save.body,
+        )
+        assertTrue(sent.all { "\"agentType\":\"cline\"" !in it.body })
+    }
+
+    @Test
+    fun `an editor opened on one server neither reads nor saves on another`() = runTest {
+        val a = conn()
+        val h = Harness(this, a)
+        h.health.answer(a, "0.50.1")
+        runCurrent()
+        val session = h.writes.openEditor(AgentType.CODEX, AgentSkillItem(id = "s", scope = "global", owner = "agent"))!!
+        val b = conn(id = "p2", url = "https://b")
+        h.connections.value = b
+        h.caps.current.first { it.identity == b.identity }
+        try {
+            h.writes.save(session, "s", "global", "x", null)
+            fail("saved across a server switch")
+        } catch (_: ConnectionChangedException) {
+        }
+        try {
+            h.writes.read(session)
+            fail("read across a server switch")
+        } catch (_: ConnectionChangedException) {
+        }
+        assertTrue(sent.isEmpty())
     }
 }

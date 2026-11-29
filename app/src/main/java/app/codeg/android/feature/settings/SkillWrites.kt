@@ -6,6 +6,7 @@ import app.codeg.android.core.data.IdentityBoundSlot
 import app.codeg.android.core.data.ServerCapabilities
 import app.codeg.android.core.data.ServerConnection
 import app.codeg.android.core.data.ServerFeature
+import app.codeg.android.core.model.AgentSkillItem
 import app.codeg.android.core.model.AgentType
 import app.codeg.android.core.model.SkillDeletePlan
 import app.codeg.android.core.network.ApiError
@@ -33,6 +34,8 @@ class SkillWrites(
     private val scope: CoroutineScope,
     private val capabilities: ServerCapabilities,
     private val clientFor: (ServerConnection) -> CodegClient,
+    /** The agents the page lists now (a refresh can drop one). */
+    private val listedAgents: () -> List<AgentType> = { emptyList() },
     /** A write for this agent finished or failed: its list should be read again. */
     private val onChanged: (AgentType) -> Unit,
 ) {
@@ -66,6 +69,42 @@ class SkillWrites(
             clientFor(snapshot.connection).saveAgentSkill(agent, scope, skillId, content, layout, create = true)
         }
         onChanged(agent)
+    }
+
+    /**
+     * Open an editor for [agent] — [skill] to edit it, null for a new one — bound to that
+     * agent and to the connection selected now, whatever the page selects later: a refresh
+     * that drops the agent and selects another must never turn this editor's save into a
+     * write to that other agent. Null when it cannot be opened (no server; a new skill while
+     * creating is not possible).
+     */
+    fun openEditor(agent: AgentType, skill: AgentSkillItem?): SkillEditorSession? {
+        val snapshot = if (skill == null) beginCreate() else capabilities.snapshot()
+        return snapshot?.let { SkillEditorSession(agent, it, skill) }
+    }
+
+    /** The edited skill's markdown, read from the editor's own agent and connection. */
+    suspend fun read(session: SkillEditorSession): String {
+        val skill = session.skill ?: return ""
+        capabilities.ensureCurrent(session.snapshot)
+        return clientFor(session.snapshot.connection).readAgentSkill(session.agent, skill.scope, skill.id).content
+    }
+
+    /**
+     * Save from [session]'s editor — to its agent on its connection only. Throws without
+     * sending when the agent is no longer listed ([SkillAgentGoneException]), the connection
+     * changed ([app.codeg.android.core.data.ConnectionChangedException]), or — for a new
+     * skill — creating is no longer known to be possible.
+     */
+    suspend fun save(session: SkillEditorSession, skillId: String, scope: String, content: String, layout: String?) {
+        if (session.agent !in listedAgents()) throw SkillAgentGoneException(session.agent)
+        if (session.skill == null) {
+            create(session.snapshot, session.agent, skillId, scope, content, layout)
+            return
+        }
+        capabilities.ensureCurrent(session.snapshot)
+        clientFor(session.snapshot.connection).saveAgentSkill(session.agent, scope, skillId, content, layout)
+        onChanged(session.agent)
     }
 
     /** Open the delete dialog for [target] and ask what the delete would do. False — nothing
@@ -153,6 +192,13 @@ class SkillWrites(
         val FEATURE = ServerFeature.SKILL_CREATE_AND_SAFE_DELETE
     }
 }
+
+/** One open skill editor: the agent and connection it was opened for, and the skill (null
+ *  for a new one). */
+data class SkillEditorSession(val agent: AgentType, val snapshot: CapabilitySnapshot, val skill: AgentSkillItem?)
+
+/** The editor's agent left the page's list (disabled elsewhere, a refresh): nothing was saved. */
+class SkillAgentGoneException(val agent: AgentType) : IllegalStateException("${agent.displayName} is no longer available")
 
 /** The skill changed elsewhere between the confirmation and the delete, into one this page
  *  no longer offers to delete (or it is gone). Nothing was deleted. */

@@ -85,22 +85,18 @@ import app.codeg.android.core.model.AgentType
 import kotlinx.coroutines.launch
 
 /** Editor target: a new skill, or an existing one to edit/view. */
-private sealed interface SkillEditTarget {
-    /** A new skill, written to the connection [snapshot] was taken for. */
-    data class Add(val snapshot: CapabilitySnapshot) : SkillEditTarget
-    data class Edit(val skill: AgentSkillItem) : SkillEditTarget
-}
+
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun SkillsContent(viewModel: SkillsViewModel = hiltViewModel()) {
     val ui by viewModel.ui.collectAsStateWithLifecycle()
-    var editor by remember { mutableStateOf<SkillEditTarget?>(null) }
+    var editor by remember { mutableStateOf<SkillEditorSession?>(null) }
     val writeState by viewModel.writeState.collectAsStateWithLifecycle()
     val deleteDialog by viewModel.deleteDialog.collectAsStateWithLifecycle()
     val canWrite = writeState == CapabilityState.SUPPORTED
     // Creating is offered only when the server is known to refuse a taken id (≥ 0.46).
-    val onAdd: () -> Unit = { viewModel.beginCreate()?.let { editor = SkillEditTarget.Add(it) } }
+    val onAdd: () -> Unit = { viewModel.openEditor(null)?.let { editor = it } }
     // Server-side changes refetch the page only while it is on screen.
     LifecycleStartEffect(viewModel) {
         viewModel.setVisible(true)
@@ -126,7 +122,7 @@ fun SkillsContent(viewModel: SkillsViewModel = hiltViewModel()) {
                     ui = ui,
                     writeState = writeState,
                     onAdd = onAdd,
-                    onOpen = { editor = SkillEditTarget.Edit(it) },
+                    onOpen = { skill -> viewModel.openEditor(skill)?.let { editor = it } },
                     onDelete = { skill -> ui.resultAgent?.let { viewModel.requestDelete(skill, it) } },
                     onRetry = { viewModel.reloadCurrent() },
                     onDismissError = { viewModel.dismissRefreshError() },
@@ -145,22 +141,15 @@ fun SkillsContent(viewModel: SkillsViewModel = hiltViewModel()) {
         }
     }
 
-    editor?.let { target ->
-        val agent = ui.resultAgent ?: ui.selectedAgent
-        if (agent != null) {
-            SkillEditorDialog(
-                target = target,
-                agent = agent,
-                loadContent = { viewModel.content(it, agent) },
-                onSave = { id, scope, content, layout ->
-                    when (target) {
-                        is SkillEditTarget.Add -> viewModel.create(target.snapshot, id, scope, content, layout, agent)
-                        is SkillEditTarget.Edit -> viewModel.save(id, scope, content, layout, agent)
-                    }
-                },
-                onDismiss = { editor = null },
-            )
-        }
+    // The editor's agent and connection are its own, fixed when it opened: a refresh that
+    // selects another agent does not retarget it.
+    editor?.let { session ->
+        SkillEditorDialog(
+            session = session,
+            loadContent = { viewModel.content(session) },
+            onSave = { id, scope, content, layout -> viewModel.save(session, id, scope, content, layout) },
+            onDismiss = { editor = null },
+        )
     }
 
     deleteDialog?.let { dialog ->
@@ -430,15 +419,15 @@ private fun RefreshErrorBanner(message: String, onRetry: () -> Unit, onDismiss: 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SkillEditorDialog(
-    target: SkillEditTarget,
-    agent: AgentType,
-    loadContent: suspend (AgentSkillItem) -> String,
+    session: SkillEditorSession,
+    loadContent: suspend () -> String,
     onSave: suspend (id: String, scope: String, content: String, layout: String?) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val colors = CodegTheme.colors
     val scope = rememberCoroutineScope()
-    val existing = (target as? SkillEditTarget.Edit)?.skill
+    val agent = session.agent
+    val existing = session.skill
     val context = LocalContext.current
     val isReadOnly = existing?.editable == false
     val skillScope = existing?.scope ?: "global"
@@ -452,9 +441,9 @@ private fun SkillEditorDialog(
 
     LaunchedEffect(existing?.id) {
         if (existing != null) {
-            runCatching { loadContent(existing) }
+            runCatching { loadContent() }
                 .onSuccess { content = it }
-                .onFailure { error = it.message }
+                .onFailure { error = it.userMessage(context) }
             loadingContent = false
         }
     }
@@ -533,6 +522,7 @@ private fun SkillEditorDialog(
 /** A failed save in the app's own words: a taken id (`id_taken`), an agent with no folder
  *  of its own (`no_own_directory`), the rest as [userMessage] says. */
 private fun skillSaveError(e: Throwable, context: Context, agent: AgentType): String {
+    if (e is SkillAgentGoneException) return context.getString(R.string.skills_agent_gone, e.agent.displayName)
     val server = e as? ApiError.Server
     if (server?.reason == "no_own_directory") {
         return context.getString(R.string.skills_no_own_directory, agent.displayName, server.reasonDetail.orEmpty())

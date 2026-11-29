@@ -189,6 +189,7 @@
     <string name="skills_edit_skill">编辑技能</string>
     <string name="skills_close">关闭</string>
     <string name="skills_writes_unsupported">新建和删除技能需要服务器上的 codeg 0.46 或更高版本。</string>
+    <string name="skills_agent_gone">%1$s 已不在此服务器上可用，因此没有保存任何内容。</string>
     <string name="skills_owner_pack">技能包 · %1$s</string>
     <string name="skills_owner_harness">来自 SRN Harness</string>
     <string name="skills_owner_custom">自定义</string>

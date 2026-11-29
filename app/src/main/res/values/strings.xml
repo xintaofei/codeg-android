@@ -192,6 +192,7 @@
     <string name="skills_edit_skill">Edit Skill</string>
     <string name="skills_close">Close</string>
     <string name="skills_writes_unsupported">Creating and deleting skills needs codeg 0.46 or newer on the server.</string>
+    <string name="skills_agent_gone">%1$s is no longer available on this server, so nothing was saved.</string>
     <string name="skills_owner_pack">Skill pack · %1$s</string>
     <string name="skills_owner_harness">From SRN Harness</string>
     <string name="skills_owner_custom">Custom</string>

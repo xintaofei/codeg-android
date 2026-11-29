@@ -45,7 +45,7 @@ class SkillsViewModel @Inject constructor(
     val ui: StateFlow<SkillsUiState> = _ui.asStateFlow()
 
     /** Creating and the two-step delete: version-gated, bound to their connection. */
-    private val writes = SkillWrites(viewModelScope, capabilities, repository::client) { agent ->
+    private val writes = SkillWrites(viewModelScope, capabilities, repository::client, { _ui.value.agents }) { agent ->
         if (agent == _ui.value.selectedAgent) loadSkills(agent)
     }
 
@@ -127,28 +127,23 @@ class SkillsViewModel @Inject constructor(
         }
     }
 
-    /** Read a skill's markdown for the editor. */
-    suspend fun content(skill: AgentSkillItem, agent: AgentType): String {
-        val c = client ?: return ""
-        return c.readAgentSkill(agent, skill.scope, skill.id).content
+    /**
+     * Open an editor for the agent whose list is shown — [skill] to edit, null for a new one
+     * (only while creating is possible, see [writeState]). The editor stays bound to that
+     * agent and connection whatever the page selects later. Null when it cannot open.
+     */
+    fun openEditor(skill: AgentSkillItem?): SkillEditorSession? {
+        val agent = _ui.value.resultAgent ?: _ui.value.selectedAgent ?: return null
+        return writes.openEditor(agent, skill)
     }
 
-    /** Save an existing skill (overwrite in place), then refresh if its agent is still selected. */
-    suspend fun save(skillId: String, scope: String, content: String, layout: String?, agent: AgentType) {
-        val c = client ?: return
-        c.saveAgentSkill(agent, scope, skillId, content, layout)
-        if (agent == _ui.value.selectedAgent) loadSkills(agent)
-    }
+    /** Read the edited skill's markdown (the editor's own agent and connection). */
+    suspend fun content(session: SkillEditorSession): String = writes.read(session)
 
-    /** The connection a new-skill editor writes to, or null when creating is not possible
-     *  now (see [writeState]). Taken when the editor opens. */
-    fun beginCreate(): CapabilitySnapshot? = writes.beginCreate()
-
-    /** Create a skill on [snapshot]'s connection: a taken id is refused (`id_taken`), never
-     *  overwritten. Throws without sending when the connection changed since the editor
-     *  opened, or creating is no longer known to be possible. */
-    suspend fun create(snapshot: CapabilitySnapshot, skillId: String, scope: String, content: String, layout: String?, agent: AgentType) =
-        writes.create(snapshot, agent, skillId, scope, content, layout)
+    /** Save from an editor: to its own agent and connection only (a taken id is refused for a
+     *  new skill, never overwritten). */
+    suspend fun save(session: SkillEditorSession, skillId: String, scope: String, content: String, layout: String?) =
+        writes.save(session, skillId, scope, content, layout)
 
     /** Start the two-step delete of [skill]: preflight, then the dialog. */
     fun requestDelete(skill: AgentSkillItem, agent: AgentType) {
