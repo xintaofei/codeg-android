@@ -1259,7 +1259,16 @@
     <string name="ask_fold">Collapse</string>
     <string name="ask_unfold">Expand</string>
 
+    <!-- Server version / capabilities -->
+    <string name="server_version_below_minimum">This server\'s version %1$s is below the minimum Codeg Mobile requires (%2$s). Please upgrade the server.</string>
+    <string name="server_version_checking">Checking the server version…</string>
+    <string name="server_version_unknown_title">Couldn\'t confirm the server version</string>
+    <string name="server_version_unknown_body">Some actions stay off until it is confirmed. Reason: %1$s. This clears once /health answers again; if a reverse proxy sits in front of the server, check that it lets /api/health through.</string>
+
     <!-- Errors with words of their own -->
+    <string name="error_server_changed">The server connection changed. Please try again.</string>
+    <string name="error_server_version_unconfirmed">The server version isn\'t confirmed yet. Try again in a moment.</string>
+    <string name="error_feature_unsupported">This server doesn\'t support this action.</string>
     <string name="error_not_implemented">This server doesn\'t have this feature. Upgrading the server may help.</string>
     <string name="error_provider_in_use">%1$s is currently using this provider. Please unlink before deleting.</string>
     <string name="error_provider_endpoint_in_use">After this change %1$s would have no message format it can use on this provider. Bind it to another provider in its settings first.</string>

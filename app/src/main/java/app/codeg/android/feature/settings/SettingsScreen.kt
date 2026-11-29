@@ -45,6 +45,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -69,6 +70,8 @@ import app.codeg.android.core.designsystem.component.CodegSegmented
 import app.codeg.android.core.designsystem.component.SettingsIconBadge
 import app.codeg.android.core.designsystem.theme.AccentPalette
 import app.codeg.android.core.designsystem.theme.CodegTheme
+import app.codeg.android.core.data.ServerVersion
+import app.codeg.android.core.data.VersionStatus
 import app.codeg.android.core.datastore.ThemeMode
 import app.codeg.android.core.model.AgentType
 
@@ -254,6 +257,22 @@ private fun AboutScreen(viewModel: SettingsViewModel) {
         Text(stringResource(R.string.settings_version, appVersion), fontSize = 13.sp, color = colors.textSecondary)
         about.serverName?.let { Text(stringResource(R.string.settings_server, it), fontSize = 13.sp, color = colors.textSecondary) }
         about.serverVersion?.let { Text(stringResource(R.string.settings_codeg_version, it), fontSize = 13.sp, color = colors.textTertiary) }
+        when (val status = about.versionStatus) {
+            VersionStatus.Checking -> Text(stringResource(R.string.server_version_checking), fontSize = 13.sp, color = colors.textTertiary)
+            is VersionStatus.Unknown -> {
+                Text(stringResource(R.string.server_version_unknown_title), fontSize = 13.sp, color = colors.danger)
+                Text(status.reason, fontSize = 12.sp, color = colors.textTertiary)
+                TextButton(onClick = viewModel::retryServerVersion) { Text(stringResource(R.string.common_retry), color = colors.accent) }
+            }
+            is VersionStatus.Known -> if (about.belowMinimum) {
+                Text(
+                    stringResource(R.string.server_version_below_minimum, status.version.toString(), ServerVersion.MINIMUM.toString()),
+                    fontSize = 12.sp,
+                    color = colors.danger,
+                )
+            }
+            VersionStatus.NoServer -> Unit
+        }
         Text(
             stringResource(R.string.settings_about_description),
             fontSize = 13.sp, color = colors.textTertiary, modifier = Modifier.padding(top = 8.dp),

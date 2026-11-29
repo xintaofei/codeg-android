@@ -2,6 +2,9 @@ package app.codeg.android.core.network
 
 import android.content.Context
 import app.codeg.android.R
+import app.codeg.android.core.data.CapabilityState
+import app.codeg.android.core.data.ConnectionChangedException
+import app.codeg.android.core.data.FeatureUnavailableException
 
 /** Maps a thrown error (typically an [ApiError]) to a short user-facing message. */
 fun Throwable.displayMessage(): String = when (this) {
@@ -18,6 +21,12 @@ fun Throwable.displayMessage(): String = when (this) {
  * ([knownError]) so every screen says the same thing for the same refusal.
  */
 sealed interface KnownError {
+    /** A gated write abandoned because the selected server changed under it. */
+    data object ConnectionChanged : KnownError
+
+    /** A gated write refused before sending: unsupported, or the version not known yet. */
+    data class FeatureUnavailable(val versionUnknown: Boolean) : KnownError
+
     /** codeg's own 501: the server lacks the route. */
     data object NotImplemented : KnownError
 
@@ -43,6 +52,10 @@ sealed interface KnownError {
 
 /** The [KnownError] this is, or null for an error with no words of its own. */
 fun Throwable.knownError(): KnownError? {
+    when (this) {
+        is ConnectionChangedException -> return KnownError.ConnectionChanged
+        is FeatureUnavailableException -> return KnownError.FeatureUnavailable(state == CapabilityState.UNKNOWN)
+    }
     val e = this as? ApiError.Server ?: return null
     if (e.isNotImplemented) return KnownError.NotImplemented
     e.agentsAfter(PROVIDER_ENDPOINT_IN_USE)?.let { return KnownError.ProviderEndpointInUse(it) }
@@ -59,6 +72,10 @@ fun Throwable.knownError(): KnownError? {
 /** [displayMessage], in the app's own words where it has them. */
 fun Throwable.userMessage(context: Context): String = when (val k = knownError()) {
     null -> displayMessage()
+    KnownError.ConnectionChanged -> context.getString(R.string.error_server_changed)
+    is KnownError.FeatureUnavailable -> context.getString(
+        if (k.versionUnknown) R.string.error_server_version_unconfirmed else R.string.error_feature_unsupported,
+    )
     KnownError.NotImplemented -> context.getString(R.string.error_not_implemented)
     is KnownError.ProviderInUse -> context.getString(R.string.error_provider_in_use, k.agents)
     is KnownError.ProviderEndpointInUse -> context.getString(R.string.error_provider_endpoint_in_use, k.agents)

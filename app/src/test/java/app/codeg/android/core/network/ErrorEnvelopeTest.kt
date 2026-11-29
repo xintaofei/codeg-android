@@ -1,5 +1,9 @@
 package app.codeg.android.core.network
 
+import app.codeg.android.core.data.CapabilityState
+import app.codeg.android.core.data.ConnectionChangedException
+import app.codeg.android.core.data.FeatureUnavailableException
+import app.codeg.android.core.data.ServerFeature
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -180,8 +184,17 @@ class ErrorEnvelopeTest {
     }
 
     @Test
-    fun `codeg's 501 has words of its own, a bare 501 does not`() {
+    fun `capability refusals and codeg's 501 have words of their own`() {
         assertEquals(KnownError.NotImplemented, server(501, """{"code":"not_implemented","message":"x"}""").knownError())
         assertNull(server(501, "").knownError())
+        assertEquals(KnownError.ConnectionChanged, ConnectionChangedException().knownError())
+        assertEquals(
+            KnownError.FeatureUnavailable(versionUnknown = true),
+            FeatureUnavailableException(ServerFeature.SKILL_CREATE_AND_SAFE_DELETE, CapabilityState.UNKNOWN).knownError(),
+        )
+        assertEquals(
+            KnownError.FeatureUnavailable(versionUnknown = false),
+            FeatureUnavailableException(ServerFeature.SKILL_CREATE_AND_SAFE_DELETE, CapabilityState.UNSUPPORTED).knownError(),
+        )
     }
 }

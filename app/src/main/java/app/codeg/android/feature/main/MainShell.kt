@@ -9,6 +9,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -208,124 +210,140 @@ fun MainShell(appViewModel: AppViewModel, servers: List<ServerProfile>) {
     val frame: @Composable (HomeTab, @Composable () -> Unit) -> Unit = { tab, content ->
         TabFrame(tab, wide, { barProgress }, barConnection, onTab, content)
     }
-    NavHost(
-        navController = nav,
-        startDestination = HomeTab.CHATS.route,
-        modifier = Modifier.fillMaxSize(),
-        // Material motion: lateral tab switches fade through; pushing a
-        // detail/editor slides in along the X axis (and back reverses it).
-        enterTransition = {
-            val lateral = initialState.destination.route in tabRoutes &&
-                targetState.destination.route in tabRoutes
-            if (lateral) fadeIn(tween(190))
-            else slideIntoContainer(AnimatedContentTransitionScope.SlideDirection.Left, tween(300)) +
-                fadeIn(tween(300))
-        },
-        exitTransition = {
-            val lateral = initialState.destination.route in tabRoutes &&
-                targetState.destination.route in tabRoutes
-            if (lateral) fadeOut(tween(190))
-            else slideOutOfContainer(AnimatedContentTransitionScope.SlideDirection.Left, tween(300)) +
-                fadeOut(tween(300))
-        },
-        popEnterTransition = {
-            slideIntoContainer(AnimatedContentTransitionScope.SlideDirection.Right, tween(300)) +
-                fadeIn(tween(300))
-        },
-        popExitTransition = {
-            slideOutOfContainer(AnimatedContentTransitionScope.SlideDirection.Right, tween(300)) +
-                fadeOut(tween(300))
-        },
-    ) {
-        composable(HomeTab.CHATS.route) {
-            frame(HomeTab.CHATS) {
-                CompositionLocalProvider(LocalBarsVisible provides barsVisible) {
-                    SessionListScreen(
-                        servers = servers,
-                        selectedId = selectedProfile?.id,
-                        onSelectServer = appViewModel::selectServer,
-                        onManageServers = { nav.navigate(ROUTE_SERVERS) },
-                        onOpenConversation = { id -> nav.navigate("conversation/$id") },
-                        onNewTask = { nav.navigate(ROUTE_NEW_TASK) },
-                        onManageTags = { nav.navigate(ROUTE_TAGS) },
-                    )
+    // A server too old for this app, or whose version can't be confirmed, gets a notice above
+    // every screen. It takes the status-bar inset itself and consumes it for the screens below.
+    val capabilities by appViewModel.capabilities.collectAsStateWithLifecycle()
+    val versionNotice = ServerVersionNotice.of(capabilities)
+    androidx.compose.foundation.layout.Column(Modifier.fillMaxSize()) {
+        if (versionNotice != null) {
+            ServerVersionBanner(
+                versionNotice,
+                onRetry = appViewModel::retryServerVersion,
+                modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars),
+            )
+        }
+        NavHost(
+            navController = nav,
+            startDestination = HomeTab.CHATS.route,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .then(if (versionNotice != null) Modifier.consumeWindowInsets(WindowInsets.statusBars) else Modifier),
+            // Material motion: lateral tab switches fade through; pushing a
+            // detail/editor slides in along the X axis (and back reverses it).
+            enterTransition = {
+                val lateral = initialState.destination.route in tabRoutes &&
+                    targetState.destination.route in tabRoutes
+                if (lateral) fadeIn(tween(190))
+                else slideIntoContainer(AnimatedContentTransitionScope.SlideDirection.Left, tween(300)) +
+                    fadeIn(tween(300))
+            },
+            exitTransition = {
+                val lateral = initialState.destination.route in tabRoutes &&
+                    targetState.destination.route in tabRoutes
+                if (lateral) fadeOut(tween(190))
+                else slideOutOfContainer(AnimatedContentTransitionScope.SlideDirection.Left, tween(300)) +
+                    fadeOut(tween(300))
+            },
+            popEnterTransition = {
+                slideIntoContainer(AnimatedContentTransitionScope.SlideDirection.Right, tween(300)) +
+                    fadeIn(tween(300))
+            },
+            popExitTransition = {
+                slideOutOfContainer(AnimatedContentTransitionScope.SlideDirection.Right, tween(300)) +
+                    fadeOut(tween(300))
+            },
+        ) {
+            composable(HomeTab.CHATS.route) {
+                frame(HomeTab.CHATS) {
+                    CompositionLocalProvider(LocalBarsVisible provides barsVisible) {
+                        SessionListScreen(
+                            servers = servers,
+                            selectedId = selectedProfile?.id,
+                            onSelectServer = appViewModel::selectServer,
+                            onManageServers = { nav.navigate(ROUTE_SERVERS) },
+                            onOpenConversation = { id -> nav.navigate("conversation/$id") },
+                            onNewTask = { nav.navigate(ROUTE_NEW_TASK) },
+                            onManageTags = { nav.navigate(ROUTE_TAGS) },
+                        )
+                    }
                 }
             }
-        }
-        composable(HomeTab.FOLDERS.route) {
-            frame(HomeTab.FOLDERS) { ProjectListScreen(onOpenFolder = { id -> nav.navigate("project/$id") }) }
-        }
-        composable(HomeTab.ACTIVITY.route) {
-            frame(HomeTab.ACTIVITY) { ActivityScreen(onOpenConversation = { id -> nav.navigate("conversation/$id") }) }
-        }
-        composable(HomeTab.SEARCH.route) {
-            frame(HomeTab.SEARCH) { SearchScreen(onOpenConversation = { id -> nav.navigate("conversation/$id") }) }
-        }
-        composable(HomeTab.SETTINGS.route) {
-            frame(HomeTab.SETTINGS) { SettingsScreen() }
-        }
+            composable(HomeTab.FOLDERS.route) {
+                frame(HomeTab.FOLDERS) { ProjectListScreen(onOpenFolder = { id -> nav.navigate("project/$id") }) }
+            }
+            composable(HomeTab.ACTIVITY.route) {
+                frame(HomeTab.ACTIVITY) { ActivityScreen(onOpenConversation = { id -> nav.navigate("conversation/$id") }) }
+            }
+            composable(HomeTab.SEARCH.route) {
+                frame(HomeTab.SEARCH) { SearchScreen(onOpenConversation = { id -> nav.navigate("conversation/$id") }) }
+            }
+            composable(HomeTab.SETTINGS.route) {
+                frame(HomeTab.SETTINGS) { SettingsScreen() }
+            }
 
-        composable(
-            route = "conversation/{id}",
-            arguments = listOf(navArgument("id") { type = NavType.IntType }),
-        ) {
-            SessionDetailScreen(
-                onBack = { nav.popBackStack() },
-                onOpenSession = { folderId -> nav.navigate("$ROUTE_NEW_TASK?folderId=$folderId") },
-                onOpenConversation = { id -> nav.navigate("conversation/$id") },
-                onManageTags = { nav.navigate(ROUTE_TAGS) },
-            )
-        }
-        composable(
-            route = "$ROUTE_NEW_TASK?folderId={folderId}",
-            arguments = listOf(
-                navArgument("folderId") {
-                    type = NavType.IntType
-                    defaultValue = -1
-                },
-            ),
-        ) {
-            SessionDetailScreen(
-                onBack = { nav.popBackStack() },
-                onOpenSession = { folderId -> nav.navigate("$ROUTE_NEW_TASK?folderId=$folderId") },
-                onOpenConversation = { id -> nav.navigate("conversation/$id") },
-                onManageTags = { nav.navigate(ROUTE_TAGS) },
-            )
-        }
+            composable(
+                route = "conversation/{id}",
+                arguments = listOf(navArgument("id") { type = NavType.IntType }),
+            ) {
+                SessionDetailScreen(
+                    onBack = { nav.popBackStack() },
+                    onOpenSession = { folderId -> nav.navigate("$ROUTE_NEW_TASK?folderId=$folderId") },
+                    onOpenConversation = { id -> nav.navigate("conversation/$id") },
+                    onManageTags = { nav.navigate(ROUTE_TAGS) },
+                )
+            }
+            composable(
+                route = "$ROUTE_NEW_TASK?folderId={folderId}",
+                arguments = listOf(
+                    navArgument("folderId") {
+                        type = NavType.IntType
+                        defaultValue = -1
+                    },
+                ),
+            ) {
+                SessionDetailScreen(
+                    onBack = { nav.popBackStack() },
+                    onOpenSession = { folderId -> nav.navigate("$ROUTE_NEW_TASK?folderId=$folderId") },
+                    onOpenConversation = { id -> nav.navigate("conversation/$id") },
+                    onManageTags = { nav.navigate(ROUTE_TAGS) },
+                )
+            }
 
-        composable(
-            route = "project/{folderId}",
-            arguments = listOf(navArgument("folderId") { type = NavType.IntType }),
-        ) {
-            ProjectDetailScreen(onBack = { nav.popBackStack() })
-        }
+            composable(
+                route = "project/{folderId}",
+                arguments = listOf(navArgument("folderId") { type = NavType.IntType }),
+            ) {
+                ProjectDetailScreen(onBack = { nav.popBackStack() })
+            }
 
-        composable(ROUTE_TAGS) {
-            TagsManagerScreen(onBack = { nav.popBackStack() })
-        }
+            composable(ROUTE_TAGS) {
+                TagsManagerScreen(onBack = { nav.popBackStack() })
+            }
 
-        composable(ROUTE_SERVERS) {
-            ServerListScreen(
-                servers = servers,
-                selectedId = selectedProfile?.id,
-                onSelect = appViewModel::selectServer,
-                onDelete = appViewModel::deleteServer,
-                onAdd = { nav.navigate(ROUTE_EDITOR) },
-                onEdit = { id -> nav.navigate("$ROUTE_EDITOR?serverId=$id") },
-                onBack = { nav.popBackStack() },
-            )
-        }
-        composable(
-            route = "$ROUTE_EDITOR?serverId={serverId}",
-            arguments = listOf(
-                navArgument("serverId") {
-                    type = NavType.StringType
-                    nullable = true
-                    defaultValue = null
-                },
-            ),
-        ) {
-            ServerEditorScreen(onDone = { nav.popBackStack() })
+            composable(ROUTE_SERVERS) {
+                ServerListScreen(
+                    servers = servers,
+                    selectedId = selectedProfile?.id,
+                    onSelect = appViewModel::selectServer,
+                    onDelete = appViewModel::deleteServer,
+                    onAdd = { nav.navigate(ROUTE_EDITOR) },
+                    onEdit = { id -> nav.navigate("$ROUTE_EDITOR?serverId=$id") },
+                    onBack = { nav.popBackStack() },
+                )
+            }
+            composable(
+                route = "$ROUTE_EDITOR?serverId={serverId}",
+                arguments = listOf(
+                    navArgument("serverId") {
+                        type = NavType.StringType
+                        nullable = true
+                        defaultValue = null
+                    },
+                ),
+            ) {
+                ServerEditorScreen(onDone = { nav.popBackStack() })
+            }
         }
     }
 }

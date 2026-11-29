@@ -2,6 +2,8 @@ package app.codeg.android.app
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import app.codeg.android.core.data.Capabilities
+import app.codeg.android.core.data.ServerCapabilities
 import app.codeg.android.core.data.ServerRepository
 import app.codeg.android.core.datastore.AppSettings
 import app.codeg.android.core.datastore.AppSettingsStore
@@ -15,13 +17,22 @@ import javax.inject.Inject
 
 /**
  * App-level state: appearance settings (drives the theme) and the saved servers
- * + selection. Owns server-selection / deletion actions.
+ * + selection. Owns server-selection / deletion actions, and surfaces what is known about
+ * the selected server's version (the upgrade / unconfirmed-version banner).
  */
 @HiltViewModel
 class AppViewModel @Inject constructor(
     private val serverRepository: ServerRepository,
     appSettingsStore: AppSettingsStore,
+    private val serverCapabilities: ServerCapabilities,
 ) : ViewModel() {
+
+    /** The selected server's capabilities. Injecting [ServerCapabilities] here also starts
+     *  it — and the event hub it listens to — with the app. */
+    val capabilities: StateFlow<Capabilities> = serverCapabilities.current
+
+    /** Ask `/health` again (the banner's retry). */
+    fun retryServerVersion() = serverCapabilities.retry()
 
     val settings: StateFlow<AppSettings> = appSettingsStore.settings
         .stateIn(viewModelScope, SharingStarted.Eagerly, AppSettings())
