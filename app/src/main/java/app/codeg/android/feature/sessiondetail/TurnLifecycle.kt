@@ -110,6 +110,9 @@ internal fun snapshotTurnRunning(snap: LiveSessionSnapshot): Boolean =
 internal fun snapshotShowsTurn(snap: LiveSessionSnapshot): Boolean =
     snapshotTurnRunning(snap) ||
         !snap.liveMessage?.content.isNullOrEmpty() ||
+        // A failed turn whose only content was the echoed failure text: the server took the
+        // echo out, so the content is empty but the turn is not.
+        !snap.liveMessage?.turnError.isNullOrBlank() ||
         snap.activeToolCalls.isNotEmpty() ||
         snap.pendingPermission != null || snap.pendingQuestion != null ||
         snap.pendingPlanApproval != null
@@ -197,6 +200,8 @@ internal fun snapshotTurnError(
     return LiveTurnError(
         message = current?.message ?: lastError.message.trim().ifEmpty { fallbackMessage },
         details = evidence,
+        // The agent's own account (a snapshot's `turn_error`) stays the agent's.
+        fromAgent = current?.fromAgent == true,
     )
 }
 

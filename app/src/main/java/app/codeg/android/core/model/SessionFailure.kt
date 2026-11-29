@@ -26,6 +26,11 @@ data class SessionFailureRecord(
     val actions: List<String> = emptyList(),
     /** Client-inferred lifecycle; a snapshot may carry one the client missed the events of. */
     val resolved: Boolean = false,
+    /** The server saw this failure's text arrive as one block of the reply (Antigravity puts
+     *  its executor error in a message chunk, then ends the turn; server ≥ 0.48.1). The
+     *  client drops that echo so the account shows once, as the failure line. Omitted when
+     *  false. */
+    val echoedInReply: Boolean = false,
     /** Closed by the user rather than settled — a silenced incident isn't a recovered one.
      *  Client-local, never on the wire. */
     @Transient val dismissed: Boolean = false,

@@ -848,13 +848,20 @@ data class SessionLastError(
 }
 
 /** The in-flight assistant message carried by a snapshot (Rust `LiveMessage`). */
-data class LiveMessageSnapshot(val content: List<LiveContentBlockSnapshot>) {
+data class LiveMessageSnapshot(
+    val content: List<LiveContentBlockSnapshot>,
+    /** The turn FAILED, in the agent's words (`live_message.turn_error`, server ≥ 0.48.1): a
+     *  terminal session failure applied while it ran, its title trimmed. The server has
+     *  already taken the echo of it out of [content]. */
+    val turnError: String? = null,
+) {
     companion object {
         fun fromWire(obj: JsonObject, json: Json): LiveMessageSnapshot =
             LiveMessageSnapshot(
                 content = obj.arrayOrNull("content")
                     ?.mapNotNull { (it as? JsonObject)?.let { o -> LiveContentBlockSnapshot.fromWire(o, json) } }
                     ?: emptyList(),
+                turnError = obj.stringOrNull("turn_error"),
             )
     }
 }

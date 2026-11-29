@@ -1540,12 +1540,7 @@ class SessionDetailViewModel @Inject constructor(
         val label = appContext.getString(failureCategoryLabel(record.category))
         if (kind == SessionFailures.Notice.TERMINAL) {
             val builder = liveBuilder?.takeIf { ownTurnStarted && it.isStreaming }
-            val current = builder?.error
-            // One account per turn: the agent's own words win over codeg's verdict.
-            if (builder != null && !(current?.fromAgent == true && own.isEmpty())) {
-                builder.error = LiveTurnError(own.ifEmpty { label }, record.details?.trim()?.ifEmpty { null }, fromAgent = own.isNotEmpty())
-                emitLiveNow()
-            }
+            if (builder != null && builder.applyTerminalFailure(record, label)) emitLiveNow()
         }
         val headline = own.lineSequence().firstOrNull { it.isNotBlank() }?.trim() ?: label
         _ui.update { it.copy(notice = appContext.getString(R.string.failure_notice_title, agent.displayName, headline)) }

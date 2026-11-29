@@ -6,6 +6,7 @@ import app.codeg.android.core.model.LiveContentBlockSnapshot
 import app.codeg.android.core.model.LiveSessionSnapshot
 import app.codeg.android.core.model.MessageTurn
 import app.codeg.android.core.model.PlanEntry
+import app.codeg.android.core.model.SessionFailureRecord
 import app.codeg.android.core.model.ToolCallStateSnapshot
 import app.codeg.android.core.model.TurnRole
 import app.codeg.android.feature.sessiondetail.rendering.PlanParse
@@ -291,6 +292,47 @@ class LiveTurnBuilder(val id: String = "live-${java.util.UUID.randomUUID()}") {
             }
         }
         for (call in snapshot.activeToolCalls) if (call.id !in toolIndex) seedTool(call)
+        // The turn failed in the agent's words while it ran; the server already took the echo
+        // of it out of the content, so it is only the failure line here.
+        snapshot.liveMessage?.turnError?.trim()?.takeIf { it.isNotEmpty() }?.let {
+            error = LiveTurnError(it, fromAgent = true)
+        }
+    }
+
+    /**
+     * Take the echo of a failure's text out of the reply — the web's `dropEchoedFailureText`
+     * (`session_state.rs` `drop_echoed_failure_text` on the server). Antigravity says why a
+     * turn failed in a message chunk, then the server reports the same words as the turn's
+     * failure; shown both ways it reads twice.
+     *
+     * Only the LAST occurrence in the LAST text segment goes (subagent text never reaches the
+     * segments, so that is the main thread's last text block); what stood either side of it
+     * is joined with a blank line, and a segment left empty is removed. Returns whether
+     * anything was dropped.
+     */
+    fun dropEchoedFailureText(title: String): Boolean {
+        val account = title.trim()
+        if (account.isEmpty()) return false
+        val at = segments.indexOfLast { it is Seg.Text }
+        if (at < 0) return false
+        val seg = segments[at] as Seg.Text
+        val text = seg.text.toString()
+        val i = text.lastIndexOf(account)
+        if (i < 0) return false
+        val before = text.substring(0, i).trimEnd()
+        val after = text.substring(i + account.length).trimStart()
+        val joined = when {
+            before.isNotEmpty() && after.isNotEmpty() -> before + "\n\n" + after
+            before.isNotEmpty() -> before
+            else -> after
+        }
+        if (joined.isEmpty()) {
+            segments.removeAt(at)
+        } else {
+            seg.text.setLength(0)
+            seg.text.append(joined)
+        }
+        return true
     }
 
     /**
@@ -433,4 +475,19 @@ class LiveTurnBuilder(val id: String = "live-${java.util.UUID.randomUUID()}") {
     fun snapshotAsMessageTurn(): MessageTurn =
         snapshotAsMessageTurns().firstOrNull { it.role == TurnRole.ASSISTANT }
             ?: MessageTurn(id = id, role = TurnRole.ASSISTANT, blocks = emptyList(), timestamp = Instant.now())
+}
+
+/**
+ * Close this running reply on a terminal AIR failure [record] ([label] stands in for an empty
+ * title). When the server saw the same words arrive as the reply (`echoed_in_reply`,
+ * Antigravity) that echo is dropped first, so the account shows once, as the failure line.
+ * One account per turn: the agent's own words win over codeg's verdict. Returns whether the
+ * reply changed. Call only while the turn runs (the web's `prompting` guard).
+ */
+internal fun LiveTurnBuilder.applyTerminalFailure(record: SessionFailureRecord, label: String): Boolean {
+    val own = record.title.trim()
+    val dropped = record.echoedInReply && own.isNotEmpty() && dropEchoedFailureText(own)
+    if (error?.fromAgent == true && own.isEmpty()) return dropped
+    error = LiveTurnError(own.ifEmpty { label }, record.details?.trim()?.ifEmpty { null }, fromAgent = own.isNotEmpty())
+    return true
 }
