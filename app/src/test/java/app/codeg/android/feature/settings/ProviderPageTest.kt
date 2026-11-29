@@ -541,4 +541,66 @@ class ProviderPageTest {
         until("the renewed session's refresh") { !h.page.state.value.loading }
         assertEquals(listOf(2), h.page.state.value.providers.map { it.id })
     }
+
+    // --- phase 2: fetching models, refusing a bound delete --------------------------------
+
+    private val boundRow = """[{"id":5,"name":"Bound","api_key_masked":"","endpoints":[{"protocol":"anthropic_messages","baseUrl":"https://gw"}],
+        "models":[],"bound_agents":[{"agentType":"claude_code","protocol":"anthropic_messages"}]}]"""
+
+    @Test
+    fun `an edit lists its provider's models by the saved key, a new one by the typed key, each on its own server`() = runTest {
+        answer(a, "list_model_providers", ok(boundRow))
+        answer(a, "list_provider_models", ok("""{"url":"https://gw/v1/models","models":[{"id":"glm-6","displayName":"GLM 6"}]}"""))
+        versions[conn(a).identity] = "0.50.1"
+        val h = Harness(this, conn(a))
+        runCurrent()
+        val shown = h.page.state.first { it.providers.isNotEmpty() && h.caps.current.value.version != null }
+        val edit = h.page.openEditor(shown.generation, shown.providers.single())!!
+        val listed = h.page.fetchModels(edit, ProviderEndpoint(ProviderProtocol.AnthropicMessages, " https://gw "), "")
+        assertEquals(listOf("glm-6"), listed.models.map { it.id })
+        assertEquals(
+            """{"params":{"protocol":"anthropic","baseUrl":"https://gw","keySource":{"providerId":5,"kind":"provider"}}}""",
+            sent.last { it.route == "list_provider_models" }.body,
+        )
+        h.page.closeEditor()
+        val create = h.page.openEditor(shown.generation, null)!!
+        h.page.fetchModels(create, ProviderEndpoint(ProviderProtocol.OpenAiChat, "https://gw/v1"), "sk-typed")
+        assertEquals(
+            """{"params":{"protocol":"openai","baseUrl":"https://gw/v1","keySource":{"apiKey":"sk-typed","kind":"inline"}}}""",
+            sent.last { it.route == "list_provider_models" }.body,
+        )
+
+        // Another server selected: the old editor's fetch goes nowhere.
+        answer(b, "list_model_providers", ok("[]"))
+        versions[conn(b).identity] = "0.50.1"
+        h.connections.value = conn(b)
+        runCurrent()
+        h.page.state.first { it.generation != shown.generation }
+        val before = sent.count { it.route == "list_provider_models" }
+        try {
+            h.page.fetchModels(edit, ProviderEndpoint(ProviderProtocol.AnthropicMessages, "https://gw"), "")
+            fail("fetched for a session that is gone")
+        } catch (_: ConnectionChangedException) {
+        }
+        assertEquals(before, sent.count { it.route == "list_provider_models" })
+    }
+
+    @Test
+    fun `a provider agents are bound to is refused here, with nothing sent`() = runTest {
+        answer(a, "list_model_providers", ok(boundRow))
+        answer(a, "delete_model_provider", ok("null"))
+        versions[conn(a).identity] = "0.50.1"
+        val h = Harness(this, conn(a))
+        runCurrent()
+        val shown = h.page.state.first { it.providers.isNotEmpty() && h.caps.current.value.version != null }
+        val result = runCatching { h.page.delete(shown.generation, shown.providers.single()) }
+        val refused = result.exceptionOrNull() as app.codeg.android.core.model.ProviderInUseException
+        assertEquals(listOf(app.codeg.android.core.model.AgentType.CLAUDE_CODE), refused.agents)
+        // Counterfactual: without the precheck the delete goes out and the server answers it.
+        assertTrue(sent.none { it.route == "delete_model_provider" })
+        assertEquals(refused, h.page.state.value.error)
+        // Still listed, not pending.
+        assertEquals(listOf(5), h.page.state.value.providers.map { it.id })
+        assertTrue(h.page.state.value.deleting.isEmpty())
+    }
 }

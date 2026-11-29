@@ -327,6 +327,24 @@
     <string name="providers_endpoint_url_invalid">Base URL 必须以 http:// 或 https:// 开头，且不能带查询参数、片段或账号密码。</string>
     <string name="providers_load_failed">加载模型供应商失败：%1$s</string>
     <string name="providers_shape_changed">编辑期间服务器的模型供应商格式已变化，因此没有保存。请关闭编辑器后重新打开。</string>
+    <string name="providers_filter_all">全部</string>
+    <string name="providers_used_by">使用中</string>
+    <string name="providers_delete_confirm_title">删除供应商</string>
+    <string name="providers_delete_confirm_message">确定要永久删除供应商「%1$s」吗？</string>
+    <string name="providers_preset">模板</string>
+    <string name="providers_preset_custom">自定义</string>
+    <string name="providers_preset_with_region">%1$s（%2$s）</string>
+    <string name="providers_region_cn">国内</string>
+    <string name="providers_region_global">海外</string>
+    <string name="providers_get_api_key">获取 API Key</string>
+    <string name="providers_fetch_models">获取模型列表</string>
+    <string name="providers_fetching_models">正在获取模型列表…</string>
+    <string name="providers_fetch_need_url">先填写 API 地址。</string>
+    <string name="providers_fetch_need_key">先填写 API Key：要用它获取模型列表。</string>
+    <string name="providers_choose_models">从供应商的模型中选择</string>
+    <plurals name="providers_fetched_models">
+        <item quantity="other">供应商列出了 %d 个模型。</item>
+    </plurals>
     <plurals name="providers_affected_sessions">
         <item quantity="other">%d 个进行中的会话需重连以应用更改</item>
     </plurals>

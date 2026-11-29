@@ -40,10 +40,20 @@ data class ProviderFormV2(
     val apiKey: String,
     val endpoints: List<ProviderEndpoint>,
     val modelIds: List<String>,
+    /** The template picked in the editor ([app.codeg.android.core.model.ProviderPresets]); null
+     *  when the form says nothing about it — a create then has none and an edit keeps it. */
+    val preset: PresetChoice? = null,
+    /** What a model list fetched in the editor said about each model (name, context window),
+     *  carried onto the ids the save adds. */
+    val knownModels: List<ProviderModelEntry> = emptyList(),
 )
+
+/** A template choice: [presetId] null is "Custom" (none). */
+data class PresetChoice(val presetId: String?)
 
 /** Why a V2 form cannot be saved yet (the server's rules, checked first to spare a 400). */
 enum class ProviderFormProblem { NAME_REQUIRED, API_KEY_REQUIRED, ENDPOINT_REQUIRED, ENDPOINT_URL_INVALID }
+
 
 /**
  * Builds the bodies a provider save sends, in both shapes (the V1 bodies exactly as before),
@@ -70,6 +80,25 @@ object ProviderForms {
         return authority.isNotEmpty() && '@' !in authority && !authority.startsWith(':')
     }
 
+    /**
+     * The bound agents an edit of [existing] to [endpoints] would leave without any format they
+     * can talk on it (`ab8582659`): only agents left with NONE — moving to another format the
+     * agent talks is allowed, and the server migrates the binding. An agent whose formats this
+     * build does not know is not judged here (the server still is).
+     */
+    fun agentsLosingEveryFormat(existing: ProviderView, endpoints: List<ProviderEndpoint>): List<AgentType> {
+        val served = cleanEndpoints(endpoints).map { it.protocol }.toSet()
+        return existing.boundAgents.map { it.agentType }.distinct().filter { agent ->
+            val talks = ProviderBinding.bindingProtocols(agent)
+            talks.isNotEmpty() && talks.none { it in served }
+        }
+    }
+
+    /** A model id with what is known of it: the provider's stored entry first, else what a
+     *  fetch in the editor said, else the bare id. */
+    private fun entryOf(id: String, stored: List<ProviderModelEntry>, fetched: List<ProviderModelEntry>): ProviderModelEntry =
+        stored.firstOrNull { it.id == id } ?: fetched.firstOrNull { it.id == id } ?: ProviderModelEntry(id)
+
     fun problem(form: ProviderFormV2, creating: Boolean): ProviderFormProblem? {
         if (form.name.isBlank()) return ProviderFormProblem.NAME_REQUIRED
         if (creating && form.apiKey.isBlank()) return ProviderFormProblem.API_KEY_REQUIRED
@@ -87,14 +116,15 @@ object ProviderForms {
             name = form.name.trim(),
             apiKey = form.apiKey,
             endpoints = endpoints,
-            models = cleanModels(form.modelIds).map { ProviderModelEntry(it) },
+            models = cleanModels(form.modelIds).map { entryOf(it, emptyList(), form.knownModels) },
+            presetId = form.preset?.presetId?.takeIf { it.isNotEmpty() },
         )
         // The same provider as a V1 server would have it, for a 422 retry — only when nothing
-        // is lost saying it that way: one endpoint, in a format a V1 agent type talks, and no
-        // model list (V1 has none).
+        // is lost saying it that way: one endpoint, in a format a V1 agent type talks, no model
+        // list and no template (V1 has neither).
         val only = endpoints.singleOrNull()
         val agent = only?.let { ProviderBinding.legacyAgentFor(it.protocol) }
-        val v1 = if (only != null && agent != null && v2.models.isEmpty()) {
+        val v1 = if (only != null && agent != null && v2.models.isEmpty() && v2.presetId == null) {
             CreateModelProviderBody(form.name.trim(), only.baseUrl, form.apiKey, agent, null)
         } else {
             null
@@ -128,15 +158,18 @@ object ProviderForms {
             apiKey = form.apiKey.ifEmpty { null },
             endpoints = endpoints.takeIf { it != existing.endpoints },
             models = models.takeIf { it != existing.models.map { m -> m.id } }?.map { id ->
-                // A kept model keeps the metadata the server holds for it.
-                existing.models.firstOrNull { it.id == id } ?: ProviderModelEntry(id)
+                // A kept model keeps the metadata the server holds for it; an added one takes
+                // what a fetch said about it.
+                entryOf(id, existing.models, form.knownModels)
             },
+            // Only a changed template is sent; `""` clears it.
+            presetId = form.preset?.presetId.orEmpty().takeIf { form.preset != null && it != existing.presetId.orEmpty() },
         )
         // The other shape only for an edit it can say without loss — what did not change is
-        // left out, never restated from this form. An edit of the endpoints or the models has
-        // no lossless V1 form: no retry (the user reopens the editor on the shape the server
-        // now has).
-        val v1 = if (v2.endpoints == null && v2.models == null) {
+        // left out, never restated from this form. An edit of the endpoints, the models or the
+        // template has no lossless V1 form: no retry (the user reopens the editor on the shape
+        // the server now has).
+        val v1 = if (v2.endpoints == null && v2.models == null && v2.presetId == null) {
             UpdateModelProviderBody(existing.id, name = v2.name, apiKey = v2.apiKey)
         } else {
             null

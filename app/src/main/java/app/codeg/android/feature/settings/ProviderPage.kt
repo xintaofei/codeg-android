@@ -5,7 +5,12 @@ import app.codeg.android.core.data.ConnectionChangedException
 import app.codeg.android.core.data.ServerCapabilities
 import app.codeg.android.core.data.ServerConnection
 import app.codeg.android.core.data.ServerVersion
+import app.codeg.android.core.model.InlineModelsKeySource
 import app.codeg.android.core.model.ProviderCreate
+import app.codeg.android.core.model.ProviderEndpoint
+import app.codeg.android.core.model.ProviderInUseException
+import app.codeg.android.core.model.ProviderModelList
+import app.codeg.android.core.model.ProviderModelsKeySource
 import app.codeg.android.core.model.ProviderSchema
 import app.codeg.android.core.model.ProviderShapeChangedException
 import app.codeg.android.core.model.ProviderUpdate
@@ -204,8 +209,27 @@ class ProviderPage(
     }
 
     /**
+     * List the models [editor]'s provider serves at [endpoint], on its session's server only —
+     * an editing one by its saved key (`kind: provider`, so the key need not be typed again; a
+     * typed [apiKey] wins), a new one by the typed key. Throws [ConnectionChangedException] when
+     * the session is gone, before or after the request: a list read from another server is no
+     * suggestion for this one.
+     */
+    suspend fun fetchModels(editor: ProviderEditorSession, endpoint: ProviderEndpoint, apiKey: String): ProviderModelList {
+        val s = sessionFor(editor.generation)
+        val protocol = requireNotNull(endpoint.protocol.modelsProtocol) { "No model list for ${endpoint.protocol.wire}" }
+        val key = apiKey.trim()
+        val source = editor.provider?.let { ProviderModelsKeySource(it.id, key.ifEmpty { null }) } ?: InlineModelsKeySource(key)
+        val list = s.client.listProviderModels(protocol, endpoint.baseUrl.trim(), source)
+        if (!isLive(s)) throw ConnectionChangedException()
+        return list
+    }
+
+    /**
      * Delete [provider], a row shown under session [generation]: only on that session's
-     * server, and only if the row is one it listed — never a same-id provider of another. The
+     * server, and only if the row is one it listed — never a same-id provider of another. A
+     * row whose `bound_agents` names agents is refused here, as the server would refuse it
+     * (`PROVIDER_IN_USE`): nothing is sent, and the page says which agents to unbind. The
      * row stays listed, marked pending, while the delete is out; on success it is removed at
      * once (and kept out of any list read requested before), and a failure only says so —
      * nothing is put back from before, which a newer list may have replaced meanwhile.
@@ -214,6 +238,11 @@ class ProviderPage(
         val s = sessionFor(generation)
         val shown = _state.value
         if (shown.generation != s.generation || provider !in shown.providers) throw ConnectionChangedException()
+        if (provider.boundAgents.isNotEmpty()) {
+            val refused = ProviderInUseException(provider.boundAgents.map { it.agentType }.distinct())
+            apply(s) { it.copy(error = refused) }
+            throw refused
+        }
         apply(s) { it.copy(deleting = it.deleting + provider.id, error = null) }
         try {
             s.client.deleteModelProvider(provider.id)

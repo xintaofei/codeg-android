@@ -7,6 +7,9 @@ import app.codeg.android.R
 import app.codeg.android.core.data.ServerCapabilities
 import app.codeg.android.core.data.ServerRepository
 import app.codeg.android.core.model.AgentType
+import app.codeg.android.core.model.ProviderEndpoint
+import app.codeg.android.core.model.ProviderEndpointInUseException
+import app.codeg.android.core.model.ProviderModelList
 import app.codeg.android.core.model.ProviderShapeChangedException
 import app.codeg.android.core.model.ProviderView
 import app.codeg.android.core.model.ProviderWriteResult
@@ -49,6 +52,13 @@ class ModelProvidersViewModel @Inject constructor(
 
     fun saveV2(editor: ProviderEditorSession, form: ProviderFormV2, onResult: (String?) -> Unit) {
         ProviderForms.problem(form, creating = editor.provider == null)?.let { return onResult(problemText(it)) }
+        // An endpoint edit that leaves a bound agent no format it talks: the server would refuse
+        // it, so it is said now (a move to another format the agent talks is allowed).
+        editor.provider?.let { existing ->
+            if (ProviderForms.cleanEndpoints(form.endpoints) == existing.endpoints) return@let
+            val losing = ProviderForms.agentsLosingEveryFormat(existing, form.endpoints)
+            if (losing.isNotEmpty()) return onResult(ProviderEndpointInUseException(losing).userMessage(appContext))
+        }
         write(onResult) {
             val existing = editor.provider
             if (existing == null) page.create(editor, ProviderForms.create(form))
@@ -76,6 +86,10 @@ class ModelProvidersViewModel @Inject constructor(
             }
         }
     }
+
+    /** The models [editor]'s provider lists at [endpoint] (see [ProviderPage.fetchModels]). */
+    suspend fun fetchModels(editor: ProviderEditorSession, endpoint: ProviderEndpoint, apiKey: String): ProviderModelList =
+        page.fetchModels(editor, endpoint, apiKey)
 
     /** Delete a row shown under session [generation] (never another server's same-id one). */
     fun delete(generation: Long, provider: ProviderView) {

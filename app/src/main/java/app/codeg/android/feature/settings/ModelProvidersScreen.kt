@@ -65,6 +65,20 @@ import app.codeg.android.core.model.ProviderEndpoint
 import app.codeg.android.core.model.ProviderProtocol
 import app.codeg.android.core.model.ProviderSchema
 import app.codeg.android.core.model.ProviderView
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.material3.Checkbox
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalUriHandler
+import app.codeg.android.core.designsystem.component.AgentIcon
+import app.codeg.android.core.designsystem.component.CodegFilterChip
+import app.codeg.android.core.model.ListedProviderModel
+import app.codeg.android.core.model.ProviderModelEntry
+import app.codeg.android.core.model.ProviderModelList
+import app.codeg.android.core.model.ProviderPreset
+import app.codeg.android.core.model.ProviderPresetRegion
+import app.codeg.android.core.model.ProviderPresets
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -77,8 +91,18 @@ fun ModelProvidersContent(viewModel: ModelProvidersViewModel = hiltViewModel()) 
     val notice = ui.affectedSessions.takeIf { it > 0 }?.let {
         context.resources.getQuantityString(R.plurals.providers_affected_sessions, it, it)
     }
-    val v2 = ui.providers.filter { it.schema == ProviderSchema.V2 }.sortedBy { it.name.lowercase() }
+    // The format filter and a delete's confirmation are this session's: another server's
+    // rows never answer them.
+    var filter by remember(generation) { mutableStateOf<ProviderProtocol?>(null) }
+    var confirmDelete by remember(generation) { mutableStateOf<ProviderView?>(null) }
+    val allV2 = ui.providers.filter { it.schema == ProviderSchema.V2 }.sortedBy { it.name.lowercase() }
+    val v2 = allV2.filter { p -> filter == null || p.endpoints.any { it.protocol == filter } }
     val v1 = ui.providers.filter { it.schema == ProviderSchema.V1 }
+    // A provider agents are bound to is refused at once (its own `bound_agents` says so);
+    // any other asks first, as the desktop does.
+    val requestDelete: (ProviderView) -> Unit = { p ->
+        if (p.boundAgents.isNotEmpty()) viewModel.delete(generation, p) else confirmDelete = p
+    }
 
     Box(Modifier.fillMaxSize()) {
         when {
@@ -104,8 +128,22 @@ fun ModelProvidersContent(viewModel: ModelProvidersViewModel = hiltViewModel()) 
                 if (ui.providers.isEmpty() && !ui.loading && ui.error == null) {
                     item("empty") { Box(Modifier.fillMaxWidth().padding(40.dp), contentAlignment = Alignment.Center) { EmptyState(Icons.Rounded.Memory, stringResource(R.string.providers_empty_title), stringResource(R.string.providers_empty_subtitle)) } }
                 }
-                // V2: one flat list — a provider is for whichever agents talk its formats.
-                items(v2, key = { "v2-${it.id}" }) { p -> ProviderRow(p, pending = p.id in ui.deleting, onEdit = { viewModel.openEditor(generation, p) }, onDelete = { viewModel.delete(generation, p) }) }
+                // V2: one flat list — a provider is for whichever agents talk its formats —
+                // which can be narrowed to the providers serving one format.
+                if (allV2.isNotEmpty()) {
+                    item("filter") {
+                        Row(
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            CodegFilterChip(label = stringResource(R.string.providers_filter_all), selected = filter == null, onClick = { filter = null })
+                            for (protocol in ProviderProtocol.KNOWN) {
+                                CodegFilterChip(label = providerProtocolLabel(protocol), selected = filter == protocol, onClick = { filter = protocol })
+                            }
+                        }
+                    }
+                }
+                items(v2, key = { "v2-${it.id}" }) { p -> ProviderRow(p, pending = p.id in ui.deleting, onEdit = { viewModel.openEditor(generation, p) }, onDelete = { requestDelete(p) }) }
                 // V1: one provider per agent type, grouped by it.
                 for (agent in viewModel.supportedAgents) {
                     val group = v1.filter { it.legacyAgentType == agent }
@@ -113,7 +151,7 @@ fun ModelProvidersContent(viewModel: ModelProvidersViewModel = hiltViewModel()) 
                         item("h-${agent.wire}") {
                             Text(agent.displayName, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = colors.textTertiary, modifier = Modifier.padding(start = 8.dp, top = 8.dp))
                         }
-                        items(group, key = { "v1-${it.id}" }) { p -> ProviderRow(p, pending = p.id in ui.deleting, onEdit = { viewModel.openEditor(generation, p) }, onDelete = { viewModel.delete(generation, p) }) }
+                        items(group, key = { "v1-${it.id}" }) { p -> ProviderRow(p, pending = p.id in ui.deleting, onEdit = { viewModel.openEditor(generation, p) }, onDelete = { requestDelete(p) }) }
                     }
                 }
             }
@@ -128,6 +166,21 @@ fun ModelProvidersContent(viewModel: ModelProvidersViewModel = hiltViewModel()) 
         }
     }
 
+    confirmDelete?.let { target ->
+        AlertDialog(
+            onDismissRequest = { confirmDelete = null },
+            title = { Text(stringResource(R.string.providers_delete_confirm_title)) },
+            text = { Text(stringResource(R.string.providers_delete_confirm_message, target.name)) },
+            confirmButton = {
+                TextButton(onClick = { confirmDelete = null; viewModel.delete(generation, target) }) {
+                    Text(stringResource(R.string.common_delete), color = colors.danger)
+                }
+            },
+            dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text(stringResource(R.string.common_cancel)) } },
+            containerColor = colors.bgElevated,
+        )
+    }
+
     // The editor's shape is the one it opened in: a shape learned while it is open (a 422)
     // keeps it as it is — draft and error shown — and applies to the next one opened.
     // The editor closes with its session (another server, a new version) and on success.
@@ -138,6 +191,8 @@ fun ModelProvidersContent(viewModel: ModelProvidersViewModel = hiltViewModel()) 
                 existing = target.provider,
                 onDismiss = { viewModel.closeEditor() },
                 onSave = { form, onErr -> viewModel.saveV2(target, form) { err -> if (err != null) onErr(err) } },
+                onFetchModels = { endpoint, key -> viewModel.fetchModels(target, endpoint, key) },
+                messageOf = viewModel::messageOf,
             )
             ProviderSchema.V1 -> ProviderEditorV1(
                 existing = target.provider,
@@ -162,7 +217,13 @@ private fun ProviderRow(p: ProviderView, pending: Boolean, onEdit: () -> Unit, o
                 .combinedClickable(enabled = !pending, onClick = onEdit, onLongClick = { menu = true }).padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            Text(p.name, fontSize = 15.sp, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(p.name, fontSize = 15.sp, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                // The template it was made from, when that says more than its name.
+                ProviderPresets.find(p.presetId)?.let { presetLabel(it) }?.takeIf { it != p.name }?.let {
+                    Text(it, fontSize = 12.sp, color = colors.textTertiary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
             when (p.schema) {
                 ProviderSchema.V1 -> p.legacyApiUrl?.let {
                     Text(it, fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = colors.textTertiary, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -178,6 +239,15 @@ private fun ProviderRow(p: ProviderView, pending: Boolean, onEdit: () -> Unit, o
                 }
             }
             if (p.apiKeyMasked.isNotEmpty()) Text(p.apiKeyMasked, fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = colors.textTertiary)
+            // "Used by" and the agents bound to it (V2's `bound_agents`).
+            val bound = p.boundAgents.map { it.agentType }.distinct()
+            if (bound.isNotEmpty()) {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 2.dp)) {
+                    Text(stringResource(R.string.providers_used_by), fontSize = 11.sp, color = colors.textTertiary)
+                    for (agent in bound) AgentIcon(agent, size = 14.dp)
+                    Text(bound.joinToString(", ") { it.displayName }, fontSize = 11.sp, color = colors.textTertiary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
         }
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
             DropdownMenuItem(text = { Text(stringResource(R.string.common_delete)) }, onClick = { menu = false; onDelete() })
@@ -242,9 +312,19 @@ private fun ProviderEditorV1(
     )
 }
 
+/** A template's name as the desktop shows it: `{name} ({region})` when the vendor has two. */
+@Composable
+internal fun presetLabel(preset: ProviderPreset): String = when (preset.region) {
+    null -> preset.name
+    ProviderPresetRegion.CN -> stringResource(R.string.providers_preset_with_region, preset.name, stringResource(R.string.providers_region_cn))
+    ProviderPresetRegion.GLOBAL -> stringResource(R.string.providers_preset_with_region, preset.name, stringResource(R.string.providers_region_global))
+}
+
 /**
- * The V2 editor (server ≥ 0.50.1), the minimal one: name, key (required to create, kept
- * when left blank on an edit), one base URL per message format, and the model ids.
+ * The V2 editor (server ≥ 0.50.1): a template (one of the desktop's 15 presets, or custom),
+ * name, key (required to create, kept when left blank on an edit), one base URL per message
+ * format, and the model ids — typed, or picked from the list the first endpoint with a URL
+ * gives (an edit lists it with the saved key, a new one with the key typed here).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -252,23 +332,72 @@ private fun ProviderEditorV2(
     existing: ProviderView?,
     onDismiss: () -> Unit,
     onSave: (ProviderFormV2, (String) -> Unit) -> Unit,
+    onFetchModels: suspend (ProviderEndpoint, String) -> ProviderModelList,
+    messageOf: (Throwable) -> String,
 ) {
     val colors = CodegTheme.colors
+    val scope = rememberCoroutineScope()
+    val uriHandler = LocalUriHandler.current
+    var presetId by remember { mutableStateOf(existing?.presetId) }
     var name by remember { mutableStateOf(existing?.name ?: "") }
     var key by remember { mutableStateOf("") }
     val endpoints = remember {
-        (existing?.endpoints ?: listOf(ProviderEndpoint(ProviderProtocol.OpenAiChat, ""))).toMutableStateList()
+        (existing?.endpoints ?: listOf(ProviderEndpoint(ProviderProtocol.AnthropicMessages, ""))).toMutableStateList()
     }
     val models = remember { existing?.models.orEmpty().map { it.id }.toMutableStateList() }
     var newModel by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var saving by remember { mutableStateOf(false) }
+    var presetMenu by remember { mutableStateOf(false) }
+    // The last model list fetched, and what it said.
+    var fetched by remember { mutableStateOf<List<ListedProviderModel>>(emptyList()) }
+    var fetchNote by remember { mutableStateOf<String?>(null) }
+    var fetching by remember { mutableStateOf(false) }
+    val preset = ProviderPresets.find(presetId)
+    val presetLabels = ProviderPresets.ALL.associate { it.id to presetLabel(it) }
+    val needUrl = stringResource(R.string.providers_fetch_need_url)
+    val needKey = stringResource(R.string.providers_fetch_need_key)
+    val res = androidx.compose.ui.platform.LocalContext.current.resources
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (existing == null) stringResource(R.string.providers_new_title) else stringResource(R.string.providers_edit_title)) },
         text = {
             Column(Modifier.heightIn(max = 560.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                ExposedDropdownMenuBox(expanded = presetMenu, onExpandedChange = { presetMenu = it }) {
+                    OutlinedTextField(
+                        value = preset?.let { presetLabels[it.id] } ?: stringResource(R.string.providers_preset_custom),
+                        onValueChange = {},
+                        readOnly = true,
+                        label = { Text(stringResource(R.string.providers_preset)) },
+                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = presetMenu) },
+                        colors = dropdownColors(),
+                        modifier = Modifier.menuAnchor(MenuAnchorType.PrimaryNotEditable).fillMaxWidth(),
+                    )
+                    ExposedDropdownMenu(expanded = presetMenu, onDismissRequest = { presetMenu = false }) {
+                        DropdownMenuItem(text = { Text(stringResource(R.string.providers_preset_custom)) }, onClick = { presetId = null; presetMenu = false })
+                        ProviderPresets.ALL.forEach { p ->
+                            DropdownMenuItem(
+                                text = { Text(presetLabels.getValue(p.id)) },
+                                onClick = {
+                                    presetMenu = false
+                                    // The name follows the template until the user types their own.
+                                    val shownLabel = preset?.let { presetLabels[it.id] }.orEmpty()
+                                    if (name.isBlank() || name == shownLabel) name = presetLabels.getValue(p.id)
+                                    presetId = p.id
+                                    endpoints.clear()
+                                    endpoints.addAll(p.endpoints)
+                                },
+                            )
+                        }
+                    }
+                }
+                preset?.let { p ->
+                    Text(
+                        stringResource(R.string.providers_get_api_key), fontSize = 12.sp, color = colors.accent,
+                        modifier = Modifier.clickable { runCatching { uriHandler.openUri(p.keysUrl) } },
+                    )
+                }
                 CodegTextField(name, { name = it }, label = stringResource(R.string.server_name))
                 SecretField(key, { key = it }, label = if (existing == null) stringResource(R.string.providers_api_key) else stringResource(R.string.providers_api_key_keep))
 
@@ -290,8 +419,39 @@ private fun ProviderEditorV2(
                     }
                 }
 
-                Text(stringResource(R.string.providers_models), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = colors.textSecondary)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(stringResource(R.string.providers_models), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = colors.textSecondary, modifier = Modifier.weight(1f))
+                    TextButton(
+                        enabled = !fetching,
+                        onClick = {
+                            // Listed through the first endpoint with a URL, as on the desktop.
+                            val listing = ProviderForms.cleanEndpoints(endpoints).firstOrNull { it.protocol.modelsProtocol != null }
+                            when {
+                                listing == null -> fetchNote = needUrl
+                                existing == null && key.isBlank() -> fetchNote = needKey
+                                else -> {
+                                    fetching = true
+                                    fetchNote = null
+                                    scope.launch {
+                                        try {
+                                            val list = onFetchModels(listing, key)
+                                            fetched = list.models
+                                            fetchNote = res.getQuantityString(R.plurals.providers_fetched_models, list.models.size, list.models.size)
+                                        } catch (e: CancellationException) {
+                                            throw e
+                                        } catch (e: Exception) {
+                                            fetchNote = messageOf(e)
+                                        } finally {
+                                            fetching = false
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                    ) { Text(stringResource(if (fetching) R.string.providers_fetching_models else R.string.providers_fetch_models), color = colors.accent) }
+                }
                 Text(stringResource(R.string.providers_models_hint), fontSize = 11.sp, color = colors.textTertiary)
+                fetchNote?.let { Text(it, fontSize = 11.sp, color = colors.textTertiary) }
                 models.forEachIndexed { index, id ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(id, fontFamily = FontFamily.Monospace, fontSize = 13.sp, color = colors.textPrimary, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -311,6 +471,26 @@ private fun ProviderEditorV2(
                         enabled = newModel.isNotBlank(),
                     ) { Text(stringResource(R.string.common_add)) }
                 }
+                // The fetched list, to pick from: ticked = in the provider's models.
+                val offered = fetched.filter { it.id.isNotBlank() }
+                if (offered.isNotEmpty()) {
+                    Text(stringResource(R.string.providers_choose_models), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = colors.textSecondary)
+                    offered.forEach { m ->
+                        val ticked = m.id in models
+                        Row(
+                            Modifier.fillMaxWidth().clickable { if (ticked) models.remove(m.id) else models.add(m.id) },
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Checkbox(checked = ticked, onCheckedChange = { on -> if (on) models.add(m.id) else models.remove(m.id) })
+                            Column(Modifier.weight(1f)) {
+                                Text(m.id, fontFamily = FontFamily.Monospace, fontSize = 13.sp, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                m.displayName?.takeIf { it.isNotBlank() && it != m.id }?.let {
+                                    Text(it, fontSize = 11.sp, color = colors.textTertiary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                    }
+                }
                 error?.let { Text(it, fontSize = 13.sp, color = colors.danger) }
             }
         },
@@ -322,7 +502,8 @@ private fun ProviderEditorV2(
                     saving = true
                     // A model id typed but not yet added still counts.
                     val ids = models.toList() + listOfNotNull(newModel.trim().takeIf { it.isNotEmpty() })
-                    onSave(ProviderFormV2(name, key, endpoints.toList(), ids)) { error = it; saving = false }
+                    val known = fetched.map { ProviderModelEntry(it.id, it.displayName, it.contextWindow) }
+                    onSave(ProviderFormV2(name, key, endpoints.toList(), ids, PresetChoice(presetId), known)) { error = it; saving = false }
                 },
             ) { Text(stringResource(R.string.common_save)) }
         },

@@ -5,6 +5,8 @@ import app.codeg.android.R
 import app.codeg.android.core.data.CapabilityState
 import app.codeg.android.core.data.ConnectionChangedException
 import app.codeg.android.core.data.FeatureUnavailableException
+import app.codeg.android.core.model.ProviderEndpointInUseException
+import app.codeg.android.core.model.ProviderInUseException
 
 /** Maps a thrown error (typically an [ApiError]) to a short user-facing message. */
 fun Throwable.displayMessage(): String = when (this) {
@@ -55,6 +57,9 @@ fun Throwable.knownError(): KnownError? {
     when (this) {
         is ConnectionChangedException -> return KnownError.ConnectionChanged
         is FeatureUnavailableException -> return KnownError.FeatureUnavailable(state == CapabilityState.UNKNOWN)
+        // The same refusals, said before sending from the provider's own `bound_agents`.
+        is ProviderInUseException -> return KnownError.ProviderInUse(agents.joinToString(", ") { it.displayName })
+        is ProviderEndpointInUseException -> return KnownError.ProviderEndpointInUse(agents.joinToString(", ") { it.displayName })
     }
     val e = this as? ApiError.Server ?: return null
     if (e.isNotImplemented) return KnownError.NotImplemented

@@ -330,6 +330,25 @@
     <string name="providers_endpoint_url_invalid">A base URL must start with http:// or https:// and have no query, fragment or credentials.</string>
     <string name="providers_load_failed">Couldn\'t load model providers: %1$s</string>
     <string name="providers_shape_changed">The server\'s model provider format changed while this editor was open, so nothing was saved. Close the editor and open it again.</string>
+    <string name="providers_filter_all">All</string>
+    <string name="providers_used_by">Used by</string>
+    <string name="providers_delete_confirm_title">Delete Provider</string>
+    <string name="providers_delete_confirm_message">This will permanently delete the provider "%1$s". Are you sure?</string>
+    <string name="providers_preset">Template</string>
+    <string name="providers_preset_custom">Custom</string>
+    <string name="providers_preset_with_region">%1$s (%2$s)</string>
+    <string name="providers_region_cn">China</string>
+    <string name="providers_region_global">Global</string>
+    <string name="providers_get_api_key">Get API key</string>
+    <string name="providers_fetch_models">Fetch models</string>
+    <string name="providers_fetching_models">Fetching models…</string>
+    <string name="providers_fetch_need_url">Enter the API URL first.</string>
+    <string name="providers_fetch_need_key">Enter the API key first: the models are listed with it.</string>
+    <string name="providers_choose_models">Choose from the provider\'s models</string>
+    <plurals name="providers_fetched_models">
+        <item quantity="one">The provider lists %d model.</item>
+        <item quantity="other">The provider lists %d models.</item>
+    </plurals>
     <plurals name="providers_affected_sessions">
         <item quantity="one">%d running session needs to reconnect to apply the change</item>
         <item quantity="other">%d running sessions need to reconnect to apply the change</item>

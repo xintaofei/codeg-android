@@ -1,7 +1,13 @@
 package app.codeg.android.core.model
 
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.descriptors.buildClassSerialDescriptor
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
 
 /**
  * A block of a prompt sent to an agent (Rust `PromptInputBlock`, tagged by
@@ -545,9 +551,10 @@ enum class ProviderModelsProtocol {
 
 /**
  * `list_provider_models` — a provider's models asked the way the agent itself would (doubles
- * as a key test). Replaced the Kimi-only `acp_fetch_kimi_models` in codeg 0.4x. Only the
- * typed-key source is modelled (`keySource.kind == "inline"`); the server also takes saved
- * providers and agent-held keys. Wire: `{params: {protocol, baseUrl, keySource}}`.
+ * as a key test). Replaced the Kimi-only `acp_fetch_kimi_models` in codeg 0.4x. Two of the
+ * server's key sources are modelled: a typed key ([InlineModelsKeySource]) and a saved
+ * provider's ([ProviderModelsKeySource], v0.44+); the server also takes agent-held keys.
+ * Wire: `{params: {protocol, baseUrl, keySource}}`.
  */
 @Serializable
 data class ListProviderModelsBody(val params: ProviderModelsParams)
@@ -556,12 +563,31 @@ data class ListProviderModelsBody(val params: ProviderModelsParams)
 data class ProviderModelsParams(
     val protocol: ProviderModelsProtocol,
     val baseUrl: String,
-    val keySource: InlineModelsKeySource,
+    val keySource: ModelsKeySource,
 )
 
-/** `ModelsKeySource::Inline` — internally tagged by `kind`. */
+/** `ModelsKeySource` — internally tagged by `kind`, camelCase fields. Encode only. */
+@Serializable(with = ModelsKeySource.Serializer::class)
+sealed interface ModelsKeySource {
+    object Serializer : KSerializer<ModelsKeySource> {
+        override val descriptor: SerialDescriptor = buildClassSerialDescriptor("ModelsKeySource")
+        override fun serialize(encoder: Encoder, value: ModelsKeySource) = when (value) {
+            is InlineModelsKeySource -> encoder.encodeSerializableValue(InlineModelsKeySource.serializer(), value)
+            is ProviderModelsKeySource -> encoder.encodeSerializableValue(ProviderModelsKeySource.serializer(), value)
+        }
+        override fun deserialize(decoder: Decoder): ModelsKeySource =
+            throw SerializationException("ModelsKeySource is only sent")
+    }
+}
+
+/** `ModelsKeySource::Inline`: a key typed into the page. */
 @Serializable
-data class InlineModelsKeySource(val apiKey: String, val kind: String = "inline")
+data class InlineModelsKeySource(val apiKey: String, val kind: String = "inline") : ModelsKeySource
+
+/** `ModelsKeySource::Provider`: a saved provider's key, so an edit lists its models without
+ *  the key being typed again; a typed [apiKey] wins over the stored one (omitted when null). */
+@Serializable
+data class ProviderModelsKeySource(val providerId: Int, val apiKey: String? = null, val kind: String = "provider") : ModelsKeySource
 
 /** A provider's list (`ModelList`). The server serializes it camelCase. */
 @Serializable

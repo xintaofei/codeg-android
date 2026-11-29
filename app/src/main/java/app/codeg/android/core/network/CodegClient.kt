@@ -32,6 +32,7 @@ import app.codeg.android.core.model.CreateConversationBody
 import app.codeg.android.core.model.EmptyBody
 import app.codeg.android.core.model.FeedbackNote
 import app.codeg.android.core.model.InlineModelsKeySource
+import app.codeg.android.core.model.ModelsKeySource
 import app.codeg.android.core.model.ListProviderModelsBody
 import app.codeg.android.core.model.ProviderModelList
 import app.codeg.android.core.model.ProviderModelsParams
@@ -919,12 +920,16 @@ class CodegClient(
         protocol: ProviderModelsProtocol,
         baseUrl: String,
         apiKey: String,
+    ): ProviderModelList = listProviderModels(protocol, baseUrl, InlineModelsKeySource(apiKey))
+
+    /** [listProviderModels] with any key source — a saved provider's ([ProviderModelsKeySource]). */
+    suspend fun listProviderModels(
+        protocol: ProviderModelsProtocol,
+        baseUrl: String,
+        keySource: ModelsKeySource,
     ): ProviderModelList =
         decodeCamel(
-            send(
-                "list_provider_models",
-                encode(ListProviderModelsBody(ProviderModelsParams(protocol, baseUrl, InlineModelsKeySource(apiKey)))),
-            ),
+            send("list_provider_models", encode(ListProviderModelsBody(ProviderModelsParams(protocol, baseUrl, keySource)))),
             ProviderModelList.serializer(),
         )
 

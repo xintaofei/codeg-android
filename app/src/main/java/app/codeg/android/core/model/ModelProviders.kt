@@ -351,3 +351,13 @@ object ProviderShapeFlip {
  *  nothing was written; the editor must be reopened on the shape the server has now. */
 class ProviderShapeChangedException(cause: Throwable, val detected: ProviderSchema) :
     IllegalStateException("The server's model provider format changed; reopen the editor", cause)
+
+/** A delete the provider's own `bound_agents` already refuses: these agents are bound to it, and
+ *  the server would answer `PROVIDER_IN_USE` — so nothing is sent (sync plan A §5). */
+class ProviderInUseException(val agents: List<AgentType>) :
+    IllegalStateException("PROVIDER_IN_USE:" + agents.joinToString(", ") { it.displayName })
+
+/** An edit would leave these bound agents no format they can use on the provider: the server
+ *  would refuse it (`PROVIDER_ENDPOINT_IN_USE`), so it is said before anything is sent. */
+class ProviderEndpointInUseException(val agents: List<AgentType>) :
+    IllegalStateException("PROVIDER_ENDPOINT_IN_USE:" + agents.joinToString(", ") { it.displayName })
