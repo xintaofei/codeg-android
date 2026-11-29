@@ -1,6 +1,9 @@
 package app.codeg.android.core.network
 
-import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 
 /**
  * Typed failure surface for the HTTP client, mirroring the iOS `APIError`.
@@ -13,26 +16,108 @@ sealed class ApiError(message: String) : Exception(message) {
     /** HTTP 401 — the token is missing or rejected. */
     data object Unauthorized : ApiError("Invalid or missing token")
 
-    /** HTTP 409 / `turn_in_progress` — a turn is already running on the connection. */
+    /**
+     * `turn_in_progress`, or an HTTP 409 that is not `already_exists` — a turn is already
+     * running on the connection. A 409 `already_exists` (e.g. a skill id that is taken) is a
+     * [Server] error like any other.
+     */
     data object TurnInProgress : ApiError("A turn is already in progress")
 
-    /** Any other non-2xx, with the server's `{code,message}` envelope if present. */
+    /**
+     * Any other non-2xx, with the server's error envelope if present
+     * (`{code, message, detail?, i18n_key?, i18n_params?}`, `app_error.rs`).
+     *
+     * - [code] is the coarse class (`invalid_input`, `already_exists`, `database_error`, …).
+     * - [detail] is where the real cause often is: every work-task refusal is a 500
+     *   `database_error` whose `message` is only "Database operation failed".
+     * - [reason] is `i18n_params.code`, the stable code the skills/MCP engines stamp on an
+     *   error (`id_taken`, `acknowledgement_required`, …); [reasonDetail] is
+     *   `i18n_params.detail` (a path, or the agents an action reaches).
+     */
     data class Server(
         val status: Int,
         val code: String?,
         val serverMessage: String,
+        val detail: String? = null,
+        val reason: String? = null,
+        val reasonDetail: String? = null,
+        val i18nKey: String? = null,
     ) : ApiError(serverMessage)
 
     /** The response body could not be decoded into the expected shape. */
     data class Decoding(val detail: String) : ApiError(detail)
 }
 
-/** Error envelope returned by the server on non-2xx (`{code, message, ...}`). */
-@Serializable
+/**
+ * Error envelope returned by the server on non-2xx (`{code, message, detail?, i18n_key?,
+ * i18n_params?}`). Read off the parsed tree by the raw wire keys rather than through the
+ * response decoder, whose snake_case naming strategy would have to round-trip names like
+ * `i18n_params` through a camelCase property — the tree has no such question.
+ */
 data class ServerError(
     val code: String? = null,
     val message: String? = null,
-)
+    val detail: String? = null,
+    val i18nKey: String? = null,
+    /** `i18n_params.code`: the stable code of a skills/MCP engine refusal. */
+    val reason: String? = null,
+    /** `i18n_params.detail`. */
+    val reasonDetail: String? = null,
+) {
+    companion object {
+        private val tree = Json { isLenient = true }
+
+        /** The envelope in [body], or null when it is not a JSON object (a proxy's HTML
+         *  page, an empty body). Wrong-typed fields read as null. */
+        fun parse(body: String): ServerError? {
+            val root = runCatching { tree.parseToJsonElement(body) }.getOrNull() as? JsonObject
+                ?: return null
+            val params = root["i18n_params"] as? JsonObject
+            return ServerError(
+                code = root.string("code"),
+                message = root.string("message"),
+                detail = root.string("detail"),
+                i18nKey = root.string("i18n_key"),
+                reason = params?.string("code"),
+                reasonDetail = params?.string("detail"),
+            )
+        }
+
+        private fun JsonObject.string(key: String): String? =
+            (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
+    }
+}
+
+/**
+ * The route does not exist on this server: HTTP 501 **and** the codeg envelope's
+ * `not_implemented` code (`router.rs` `api_not_found`). Both are required — a reverse proxy
+ * or gateway answering a bare 501 is an ordinary failure, and a `not_implemented` code on any
+ * other status is not codeg's missing-route answer. Only this may downgrade a capability
+ * ([app.codeg.android.core.data.ServerCapabilities.markUnsupported]); it is never retried.
+ */
+val ApiError.isNotImplemented: Boolean
+    get() = this is ApiError.Server && status == 501 && code == "not_implemented"
+
+/** [ApiError.isNotImplemented] for any throwable. */
+val Throwable.isNotImplementedError: Boolean
+    get() = (this as? ApiError)?.isNotImplemented == true
+
+/**
+ * The text to show for a server error, the way the desktop does (`app-error.ts`
+ * `toErrorMessage`): the `detail` when there is one, else the `message`. A
+ * `database_error`'s detail is a `DbError` Display string; its English variant prefix
+ * (`validation error: `, `not found: `, …) is dropped.
+ */
+val ApiError.Server.displayText: String
+    get() {
+        val d = detail?.trim()?.takeIf { it.isNotEmpty() } ?: return serverMessage
+        if (code != "database_error") return d
+        val prefix = DB_ERROR_PREFIXES.firstOrNull { d.startsWith(it) } ?: return d
+        return d.removePrefix(prefix).trim().ifEmpty { d }
+    }
+
+/** `DbError`'s Display prefixes (`db/error.rs`). */
+private val DB_ERROR_PREFIXES = listOf("validation error: ", "not found: ", "conflict: ", "database error: ")
 
 /**
  * A reused/looked-up ACP connection the server no longer knows about — the caller

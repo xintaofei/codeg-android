@@ -1217,4 +1217,15 @@
     <string name="agentopts_no_options_found">没有找到选项</string>
     <string name="ask_fold">收起</string>
     <string name="ask_unfold">展开</string>
+
+    <!-- Errors with words of their own -->
+    <string name="error_not_implemented">服务器缺少该接口，升级服务器也许能解决。</string>
+    <string name="error_provider_in_use">%1$s 正在使用该配置，请先解除关联后再删除。</string>
+    <string name="error_provider_endpoint_in_use">改动后，%1$s 在这个供应商上就没有能用的消息格式了。请先在 %1$s 的设置里改绑到其他供应商。</string>
+    <string name="error_acknowledgement_required">这也会改变其他智能体（%1$s）看到的内容，需要你确认。</string>
+    <string name="error_acknowledgement_required_generic">这也会改变其他智能体看到的内容，需要你确认。</string>
+    <string name="error_effects_changed">自显示以来，这项操作的影响已经变了。</string>
+    <string name="error_id_taken">“%1$s” 已被占用。</string>
+    <string name="error_id_taken_generic">已经有一个同名的技能。</string>
+    <string name="error_work_task_not_found">此待办已在别处删除</string>
 </resources>

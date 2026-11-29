@@ -1258,4 +1258,15 @@
     <string name="agentopts_no_options_found">No options found</string>
     <string name="ask_fold">Collapse</string>
     <string name="ask_unfold">Expand</string>
+
+    <!-- Errors with words of their own -->
+    <string name="error_not_implemented">This server doesn\'t have this feature. Upgrading the server may help.</string>
+    <string name="error_provider_in_use">%1$s is currently using this provider. Please unlink before deleting.</string>
+    <string name="error_provider_endpoint_in_use">After this change %1$s would have no message format it can use on this provider. Bind it to another provider in its settings first.</string>
+    <string name="error_acknowledgement_required">This also changes what other agents see (%1$s), so it needs your confirmation.</string>
+    <string name="error_acknowledgement_required_generic">This also changes what other agents see, so it needs your confirmation.</string>
+    <string name="error_effects_changed">What this would do changed since it was shown.</string>
+    <string name="error_id_taken">“%1$s” is already taken.</string>
+    <string name="error_id_taken_generic">A skill of this name already exists.</string>
+    <string name="error_work_task_not_found">This to-do was deleted elsewhere</string>
 </resources>

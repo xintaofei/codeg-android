@@ -1203,19 +1203,7 @@ class CodegClient(
 
         val text = response.bodyAsText()
         val code = response.status.value
-        if (code !in 200..299) {
-            if (code == 401) throw ApiError.Unauthorized
-            val parsed = runCatching {
-                CodegJson.response.decodeFromString(ServerError.serializer(), text)
-            }.getOrNull()
-            if (code == 409 || parsed?.code == "turn_in_progress") throw ApiError.TurnInProgress
-            throw ApiError.Server(
-                status = code,
-                code = parsed?.code,
-                serverMessage = parsed?.message?.takeIf { it.isNotBlank() }
-                    ?: response.status.description,
-            )
-        }
+        if (code !in 200..299) throw errorFor(code, response.status.description, text)
         return text
     }
 
@@ -1234,6 +1222,28 @@ class CodegClient(
 
         /** How much longer a long call may take end to end than it may sit silent. */
         private const val TIMEOUT_GRACE_MS = 30_000L
+
+        /**
+         * The [ApiError] for a non-2xx response. A 409 is a turn already running unless the
+         * envelope says `already_exists` (a taken skill id, …), which stays a [ApiError.Server]
+         * so its `i18n_params` reach the caller.
+         */
+        fun errorFor(status: Int, statusDescription: String, body: String): ApiError {
+            if (status == 401) return ApiError.Unauthorized
+            val parsed = ServerError.parse(body)
+            if (parsed?.code == "turn_in_progress" || (status == 409 && parsed?.code != "already_exists")) {
+                return ApiError.TurnInProgress
+            }
+            return ApiError.Server(
+                status = status,
+                code = parsed?.code,
+                serverMessage = parsed?.message?.takeIf { it.isNotBlank() } ?: statusDescription,
+                detail = parsed?.detail,
+                reason = parsed?.reason,
+                reasonDetail = parsed?.reasonDetail,
+                i18nKey = parsed?.i18nKey,
+            )
+        }
 
         /** Trim a trailing slash so `"$baseUrl/api/<name>"` never doubles up. */
         fun normalizeBaseUrl(raw: String): String =
