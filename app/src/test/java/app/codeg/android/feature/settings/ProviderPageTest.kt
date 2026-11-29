@@ -494,4 +494,51 @@ class ProviderPageTest {
         }
         assertEquals(1, sent.count { it.route == "delete_model_provider" })
     }
+
+    @Test
+    fun `a delete acknowledged after the session was renewed on the same server removes the row there too`() = runTest {
+        val rows = """[{"id":1,"name":"One","api_key_masked":"","endpoints":[],"models":[],"bound_agents":[]},
+            {"id":2,"name":"Two","api_key_masked":"","endpoints":[],"models":[],"bound_agents":[]}]"""
+        val renewedRead = CompletableDeferred<Pair<HttpStatusCode, String>>()
+        var renewed = false
+        var acked = false
+        answer(a, "list_model_providers", {
+            when {
+                acked -> HttpStatusCode.OK to rows.replace(Regex("""\{"id":1,[^}]*\},\s*"""), "")
+                renewed -> renewedRead.await() // the renewed session's read, from before the commit
+                else -> HttpStatusCode.OK to rows
+            }
+        })
+        val deleteGate = CompletableDeferred<Pair<HttpStatusCode, String>>()
+        answer(a, "delete_model_provider", held(deleteGate))
+        versions[conn(a).identity] = "0.50.1"
+        val h = Harness(this, conn(a))
+        runCurrent()
+        val shown = h.page.state.first { it.providers.size == 2 && it.generation == h.caps.current.value.session && !it.loading }
+        val one = shown.providers.first { it.id == 1 }
+        val del = backgroundScope.async { runCatching { h.page.delete(shown.generation, one) } }
+        until("the delete to go out") { sent.any { it.route == "delete_model_provider" } }
+
+        // /health fails while the delete is out: a new session on the same connection, whose
+        // read still lists provider 1.
+        renewed = true
+        healthDown = true
+        h.caps.recheck()
+        runCurrent()
+        val next = h.page.state.first { it.generation != shown.generation }
+        until("the renewed session's read") { sent.count { it.route == "list_model_providers" } >= 2 && renewedRead.isActive }
+        renewedRead.complete(HttpStatusCode.OK to rows)
+        h.page.state.first { it.generation == next.generation && it.providers.size == 2 }
+
+        // The acknowledgement belongs to the retired session; the renewed one drops row 1 too.
+        acked = true
+        deleteGate.complete(HttpStatusCode.OK to "null")
+        assertTrue(del.await().isSuccess)
+        // Counterfactual: only the retired session is updated and row 1 stays openable here.
+        assertEquals(listOf(2), h.page.state.value.providers.map { it.id })
+        val now = h.page.state.value
+        assertNull(h.page.openEditor(now.generation, now.providers.firstOrNull { it.id == 1 } ?: one))
+        until("the renewed session's refresh") { !h.page.state.value.loading }
+        assertEquals(listOf(2), h.page.state.value.providers.map { it.id })
+    }
 }

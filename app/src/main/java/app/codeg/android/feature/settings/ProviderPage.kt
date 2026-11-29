@@ -226,9 +226,17 @@ class ProviderPage(
         // Acknowledged: the row goes now — not with the next list, which may fail and would
         // leave a deleted row on screen, editable and deletable again — and no list read
         // requested before this moment may bring it back.
-        synchronized(lock) { s.deleted[provider.id] = s.listRequests }
-        apply(s) { st -> st.copy(deleting = st.deleting - provider.id, providers = st.providers.filterNot { it.id == provider.id }) }
-        load(s)
+        // The same holds for a newer session on the same connection (the version was lost and
+        // re-checked while the delete was out): its rows may list the provider from before the
+        // server committed the delete.
+        val sessions = synchronized(lock) {
+            listOfNotNull(s, session?.takeIf { it !== s && it.snapshot.identity == s.snapshot.identity })
+                .onEach { it.deleted[provider.id] = it.listRequests }
+        }
+        for (each in sessions) {
+            apply(each) { st -> st.copy(deleting = st.deleting - provider.id, providers = st.providers.filterNot { it.id == provider.id }) }
+            load(each)
+        }
     }
 
     private companion object {
