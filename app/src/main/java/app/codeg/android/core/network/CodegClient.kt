@@ -32,6 +32,11 @@ import app.codeg.android.core.model.CreateConversationBody
 import app.codeg.android.core.model.EmptyBody
 import app.codeg.android.core.model.FeedbackNote
 import app.codeg.android.core.model.InlineModelsKeySource
+import app.codeg.android.core.model.McpApplyResult
+import app.codeg.android.core.model.McpInventory
+import app.codeg.android.core.model.McpOp
+import app.codeg.android.core.model.McpSnippet
+import app.codeg.android.core.model.mcpApplyBody
 import app.codeg.android.core.model.ModelsKeySource
 import app.codeg.android.core.model.ListProviderModelsBody
 import app.codeg.android.core.model.ProviderModelList
@@ -121,7 +126,6 @@ import app.codeg.android.core.model.GitHubAccountList
 import app.codeg.android.core.model.GitHubTokenValidation
 import app.codeg.android.core.model.GitSettings
 import app.codeg.android.core.model.ValidateGitHubTokenBody
-import app.codeg.android.core.model.LocalMcpScan
 import app.codeg.android.core.model.SystemProxySettings
 import app.codeg.android.core.model.UpdateAgentEnvBody
 import app.codeg.android.core.model.AgentSkillContent
@@ -741,30 +745,21 @@ class CodegClient(
     suspend fun checkAppUpdate(): AppUpdateCheckResult =
         decodeCamel(send("check_app_update", encode(EmptyBody)), AppUpdateCheckResult.serializer())
 
-    /** Locally-configured MCP servers, and the agent configs that could not be read
-     *  (interim legacy page, see [LocalMcpScan]). */
-    suspend fun mcpScanLocal(): LocalMcpScan {
-        val tree = decode(send("mcp_scan_local", encode(EmptyBody)), JsonElement.serializer())
-        return runCatching { LocalMcpScan.decode(tree) }
-            .getOrElse { throw ApiError.Decoding(it.message ?: "Failed to decode response") }
-    }
+    /** Every agent's MCP servers, never merged (`mcp_inventory`, server ≥ 0.46.0). */
+    suspend fun mcpInventory(): McpInventory =
+        decode(send("mcp_inventory", encode(EmptyBody)), McpInventory.serializer())
 
-    suspend fun mcpUpsertLocalServer(serverId: String, spec: JsonElement, apps: List<String>) {
-        val body = buildJsonObject {
-            put("serverId", serverId)
-            put("spec", spec)
-            putJsonArray("apps") { apps.forEach { add(it) } }
-        }.toString()
-        send("mcp_upsert_local_server", body)
-    }
+    /**
+     * Carry out [ops] against the files as [basis] says they were read (`mcp_apply`) — or, with
+     * [preflight], check everything and write nothing. Business failures (a file changed
+     * elsewhere, a busy lock, a write that failed part-way) come back in the 200 result.
+     */
+    suspend fun mcpApply(basis: Map<String, String>, ops: List<McpOp>, preflight: Boolean): McpApplyResult =
+        decode(send("mcp_apply", mcpApplyBody(basis, ops, preflight)), McpApplyResult.serializer())
 
-    suspend fun mcpRemoveServer(serverId: String, apps: List<String>? = null) {
-        val body = buildJsonObject {
-            put("serverId", serverId)
-            if (apps != null) putJsonArray("apps") { apps.forEach { add(it) } }
-        }.toString()
-        send("mcp_remove_server", body)
-    }
+    /** The servers pasted text names (`mcp_parse_snippet`); writes nothing. */
+    suspend fun mcpParseSnippet(text: String): McpSnippet =
+        decode(send("mcp_parse_snippet", buildJsonObject { put("text", text) }.toString()), McpSnippet.serializer())
 
     /**
      * Registered agents. Agent types this build doesn't recognise — a newer server exposing

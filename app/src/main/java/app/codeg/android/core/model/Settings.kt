@@ -43,14 +43,6 @@ data class AppUpdateCheckResult(
     val selfUpdateSupported: Boolean = false,
 )
 
-/** A locally-configured MCP server (`mcp_scan_local`). [spec] is a free-form JSON object. */
-@Serializable
-data class LocalMcpServer(
-    val id: String,
-    val spec: JsonElement,
-    val apps: List<String> = emptyList(),
-)
-
 /** One agent skill (`acp_list_agent_skills`). */
 @Serializable
 data class AgentSkillItem(

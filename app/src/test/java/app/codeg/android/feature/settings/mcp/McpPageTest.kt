@@ -1,0 +1,254 @@
+package app.codeg.android.feature.settings.mcp
+
+import app.codeg.android.core.data.CapabilityState
+import app.codeg.android.core.data.ConnectionIdentity
+import app.codeg.android.core.data.FeatureUnavailableException
+import app.codeg.android.core.data.ServerCapabilities
+import app.codeg.android.core.data.ServerConnection
+import app.codeg.android.core.data.ServerFeature
+import app.codeg.android.core.datastore.ServerProfile
+import app.codeg.android.core.network.CodegClient
+import app.codeg.android.core.network.McpFixtures
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.headersOf
+import io.ktor.utils.io.ByteReadChannel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
+
+/**
+ * The MCP page on the engine, against a real [ServerCapabilities] and per-server fake HTTP:
+ * what each write sends (ops and basis), the preflight → re-read → preflight-again and
+ * commit → back-to-review paths a changed file takes, an editor stopping on a definition
+ * changed elsewhere, and nothing sent for a session that is gone.
+ */
+class McpPageTest {
+
+    private class Sent(val baseUrl: String, val route: String, val body: String)
+
+    private val sent = CopyOnWriteArrayList<Sent>()
+    private val answers = ConcurrentHashMap<String, MutableList<() -> Pair<HttpStatusCode, String>>>()
+
+    private fun answer(url: String, route: String, vararg replies: String) {
+        answers["$url $route"] = replies.map { r -> { HttpStatusCode.OK to r } }.toMutableList()
+    }
+
+    private fun answerRaw(url: String, route: String, status: HttpStatusCode, body: String) {
+        answers["$url $route"] = mutableListOf({ status to body })
+    }
+
+    private fun clientFor(conn: ServerConnection): CodegClient {
+        val url = conn.profile.baseUrl
+        val engine = MockEngine { req ->
+            val route = req.url.encodedPath.removePrefix("/api/")
+            sent += Sent(url, route, (req.body as io.ktor.http.content.TextContent).text)
+            val queue = answers["$url $route"] ?: error("no answer for $url $route")
+            val next = synchronized(queue) { if (queue.size > 1) queue.removeAt(0) else queue.single() }
+            val (status, body) = next()
+            val type = if (body.startsWith("{") || body.startsWith("[")) "application/json" else "text/plain"
+            respond(ByteReadChannel(body), status, headersOf(HttpHeaders.ContentType, type))
+        }
+        return CodegClient(url, conn.token, HttpClient(engine))
+    }
+
+    private fun conn(url: String) = ServerConnection(ServerProfile("p1", "Server", url), "tok")
+    private val versions = ConcurrentHashMap<ConnectionIdentity, String>()
+
+    private inner class Harness(scope: TestScope, initial: ServerConnection) {
+        val connections = MutableStateFlow<ServerConnection?>(initial)
+        val caps = ServerCapabilities(scope.backgroundScope, connections, MutableSharedFlow()) { c -> versions[c.identity] ?: error("no version") }
+        val page = McpPage(scope.backgroundScope, caps, ::clientFor)
+    }
+
+    private suspend fun TestScope.until(what: String, cond: () -> Boolean) {
+        withContext(Dispatchers.Default) {
+            try {
+                withTimeout(5_000) { while (!cond()) { delay(5) } }
+            } catch (e: Exception) {
+                throw AssertionError("timed out waiting for $what", e)
+            }
+        }
+        runCurrent()
+    }
+
+    private fun applies(url: String = a) = sent.filter { it.baseUrl == url && it.route == "mcp_apply" }
+    private val a = "https://a"
+    private val b = "https://b"
+
+    private fun preflight(ok: Boolean = true, basis: String = "aaa2") =
+        """{"outcome":"preflight","ok":$ok,"agents":[{"agent":"claude_code","path":"p","status":"ready","basis":"$basis","issues":[],"warnings":[],
+            "ops":[{"index":0,"key":"github","effect":"updated"}],"writes":[{"path":"p","role":"servers","creates":false}],"backup_paths":[]}]}"""
+
+    private val changed = """{"outcome":"changed_elsewhere","ok":false,"agents":[{"agent":"claude_code","path":"p","status":"changed_elsewhere","basis":"aaa9",
+        "issues":[{"code":"basis_mismatch"}],"warnings":[],"ops":[],"writes":[],"backup_paths":[]}]}"""
+
+    private suspend fun TestScope.loaded(h: Harness): McpPageState {
+        until("the inventory") { h.page.state.value.model != null && h.caps.current.value.version != null }
+        return h.page.state.value
+    }
+
+    @Test
+    fun `a switch saves at once, one op with that agent's basis, and reads the files again`() = runTest {
+        answer(a, "mcp_inventory", McpFixtures.inventory)
+        answer(a, "mcp_apply", """{"outcome":"applied","ok":true,"agents":[]}""")
+        versions[conn(a).identity] = "0.50.1"
+        val h = Harness(this, conn(a))
+        val st = loaded(h)
+        h.page.flip(st.generation, "claude_code", "github")
+        until("the save and the re-read") { applies().size == 1 && sent.count { it.route == "mcp_inventory" } >= 2 }
+        assertEquals(
+            """{"basis":{"claude_code":"aaa"},"ops":[{"agent":"claude_code","key":"github","action":"set_enabled","enabled":false}],"preflight":false}""",
+            applies().single().body,
+        )
+        // Codex has no off flag: off asks first, and sends nothing until answered.
+        h.page.flip(st.generation, "codex", "github")
+        assertTrue(h.page.state.value.question is McpRowQuestion.RemoveToDisable)
+        assertEquals(1, applies().size)
+        h.page.answer(st.generation, confirmed = true)
+        until("the remove") { applies().size == 2 }
+        assertEquals("""{"basis":{"codex":"bbb"},"ops":[{"agent":"codex","key":"github","action":"remove"}],"preflight":false}""", applies()[1].body)
+    }
+
+    @Test
+    fun `a review whose file changed reads again and asks once more, then commits with the preflight's basis`() = runTest {
+        answer(a, "mcp_inventory", McpFixtures.inventory)
+        answer(a, "mcp_parse_snippet", """{"format":"json_server","servers":[{"key":null,"definition":{"type":"stdio","command":"npx"},"extra":{},"problems":[]}],"problems":[]}""")
+        answer(a, "mcp_apply", changed, preflight(), McpFixtures.writeFailed)
+        versions[conn(a).identity] = "0.50.1"
+        val h = Harness(this, conn(a))
+        val st = loaded(h)
+        val dialog = h.page.openEdit(st.generation, "github", "fpA")!!
+        h.page.review(dialog.id, McpDialogInput.Editor("github", "{\"type\":\"stdio\",\"command\":\"npx\"}", listOf("claude_code")))
+        until("the review") { h.page.state.value.dialog?.flow?.step == McpFlowStep.REVIEW }
+        val flow = h.page.state.value.dialog!!.flow
+        assertTrue(flow.changedElsewhere)
+        // Two preflights with a re-read between them; only the agents ticked, only this key.
+        assertEquals(2, applies().size)
+        assertTrue(applies().all { it.body.endsWith("\"preflight\":true}") })
+        assertEquals(
+            """{"basis":{"claude_code":"aaa"},"ops":[{"agent":"claude_code","key":"github","action":"set","definition":{"type":"stdio","command":"npx"}}],"preflight":true}""",
+            applies()[1].body,
+        )
+        h.page.commit(dialog.id)
+        until("the result") { h.page.state.value.dialog?.flow?.step == McpFlowStep.RESULT }
+        // The basis the preflight found, not the inventory's.
+        assertTrue(applies()[2].body.startsWith("""{"basis":{"claude_code":"aaa2"}"""))
+        assertTrue(applies()[2].body.endsWith("\"preflight\":false}"))
+        // A part-way failure: the restore states and the backups are on the result.
+        val result = h.page.state.value.dialog!!.flow.result!!
+        assertEquals(listOf("restore_skipped", "restore_failed", "write_failed"), result.agents.map { it.status })
+        assertEquals(listOf("/h/.codeg/mcp-backups/claude.json.1"), result.agents[0].backupPaths)
+        assertEquals(McpHeadline.WRITE_FAILED, headlineOf(result))
+    }
+
+    @Test
+    fun `a commit whose file changed in between writes nothing and goes back to review`() = runTest {
+        answer(a, "mcp_inventory", McpFixtures.inventory)
+        answer(a, "mcp_apply", preflight(), changed, preflight(basis = "aaa3"))
+        versions[conn(a).identity] = "0.50.1"
+        val h = Harness(this, conn(a))
+        val st = loaded(h)
+        val dialog = h.page.openRemove(st.generation, "github")!!
+        h.page.review(dialog.id, McpDialogInput.Remove(listOf("claude_code")))
+        until("the review") { h.page.state.value.dialog?.flow?.step == McpFlowStep.REVIEW }
+        h.page.commit(dialog.id)
+        until("the review again") { applies().size == 3 && h.page.state.value.dialog?.flow?.step == McpFlowStep.REVIEW }
+        assertTrue(h.page.state.value.dialog!!.flow.changedElsewhere)
+        assertTrue(applies()[2].body.endsWith("\"preflight\":true}"))
+    }
+
+    @Test
+    fun `an editor whose definition changed elsewhere stops before any preflight`() = runTest {
+        val moved = McpFixtures.inventory.replaceFirst("\"fpA\"", "\"fpZ\"")
+        var desktopEdited = false
+        answers["$a mcp_inventory"] = mutableListOf({ HttpStatusCode.OK to if (desktopEdited) moved else McpFixtures.inventory })
+        answer(a, "mcp_parse_snippet", """{"format":"json_server","servers":[{"key":null,"definition":{"type":"stdio","command":"npx"},"extra":{},"problems":[]}],"problems":[]}""")
+        answer(a, "mcp_apply", preflight())
+        versions[conn(a).identity] = "0.50.1"
+        val h = Harness(this, conn(a))
+        val st = loaded(h)
+        val dialog = h.page.openEdit(st.generation, "github", "fpA")!!
+        // The desktop changed Claude's definition (`mcp://changed`).
+        desktopEdited = true
+        h.page.reload()
+        until("the new inventory") { h.page.state.value.model?.server("github")?.holders?.first()?.entry?.fingerprint == "fpZ" }
+        h.page.review(dialog.id, McpDialogInput.Editor("github", "{}", listOf("claude_code", "gemini")))
+        until("the stop") { h.page.state.value.dialog?.flow?.problem != null }
+        assertEquals(McpInputProblem.Drift(McpDrift.CHANGED), h.page.state.value.dialog!!.flow.problem)
+        // Counterfactual: planning the stale draft would overwrite the desktop's edit.
+        assertTrue(applies().isEmpty())
+        // Keeping their version rebases the editor; the review then goes ahead.
+        h.page.keepEditorVersion(dialog.id)
+        h.page.review(dialog.id, McpDialogInput.Editor("github", "{}", listOf("claude_code", "gemini")))
+        until("the review") { h.page.state.value.dialog?.flow?.step == McpFlowStep.REVIEW }
+        assertEquals(1, applies().size)
+    }
+
+    @Test
+    fun `a dialog of the server selected before closes with it, and its commit goes nowhere`() = runTest {
+        answer(a, "mcp_inventory", McpFixtures.inventory)
+        answer(a, "mcp_apply", preflight())
+        answer(b, "mcp_inventory", McpFixtures.inventory)
+        answer(b, "mcp_apply", preflight())
+        versions[conn(a).identity] = "0.50.1"
+        versions[conn(b).identity] = "0.50.1"
+        val h = Harness(this, conn(a))
+        val st = loaded(h)
+        val dialog = h.page.openRemove(st.generation, "github")!!
+        h.page.review(dialog.id, McpDialogInput.Remove(listOf("claude_code")))
+        until("the review") { h.page.state.value.dialog?.flow?.step == McpFlowStep.REVIEW }
+
+        h.connections.value = conn(b)
+        runCurrent()
+        until("B's session") { h.page.state.value.generation != st.generation && h.page.state.value.model != null }
+        assertNull(h.page.state.value.dialog)
+        h.page.commit(dialog.id)
+        h.page.flip(st.generation, "claude_code", "github")
+        delay(50)
+        assertTrue(applies(b).isEmpty())
+        assertEquals(1, applies(a).size)
+    }
+
+    @Test
+    fun `only codeg's own 501 says the engine is missing, and a server below the minimum is not asked`() = runTest {
+        answerRaw(a, "mcp_inventory", HttpStatusCode.NotImplemented, "Not Implemented")
+        versions[conn(a).identity] = "0.50.1"
+        val h = Harness(this, conn(a))
+        until("the failure") { h.page.state.value.error != null }
+        // A proxy's bare 501 is an ordinary error.
+        assertEquals(CapabilityState.SUPPORTED, h.caps.state(ServerFeature.MCP_ENGINE))
+        answerRaw(a, "mcp_inventory", HttpStatusCode.NotImplemented, """{"code":"not_implemented","message":"no route"}""")
+        h.page.reload()
+        until("the mark") { h.caps.state(ServerFeature.MCP_ENGINE) == CapabilityState.UNSUPPORTED }
+
+        answer(b, "mcp_inventory", McpFixtures.inventory)
+        versions[conn(b).identity] = "0.45.0"
+        h.connections.value = conn(b)
+        until("B's version and the refusal") {
+            h.caps.current.value.version != null && h.page.state.value.error is FeatureUnavailableException
+        }
+        // Known to be below 0.46: the engine is not asked again, and nothing is shown.
+        val asked = sent.count { it.baseUrl == b && it.route == "mcp_inventory" }
+        h.page.reload()
+        delay(50)
+        runCurrent()
+        assertEquals(asked, sent.count { it.baseUrl == b && it.route == "mcp_inventory" })
+        assertNull(h.page.state.value.model)
+    }
+}

@@ -3,47 +3,47 @@ package app.codeg.android.feature.settings
 import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import app.codeg.android.R
 import app.codeg.android.core.data.HubChannels
+import app.codeg.android.core.data.ServerCapabilities
 import app.codeg.android.core.data.ServerEventHub
 import app.codeg.android.core.data.ServerRepository
 import app.codeg.android.core.data.whileVisible
-import app.codeg.android.core.model.LocalMcpServer
-import app.codeg.android.core.model.LocalMcpSourceWarning
-import app.codeg.android.core.network.CodegClient
-import app.codeg.android.core.network.displayMessage
+import app.codeg.android.core.network.userMessage
+import app.codeg.android.feature.settings.mcp.McpDialogInput
+import app.codeg.android.feature.settings.mcp.McpPage
+import app.codeg.android.feature.settings.mcp.McpPageState
+import app.codeg.android.feature.settings.mcp.McpRowKey
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.serialization.json.Json
 import javax.inject.Inject
 
-/** CRUD for local MCP servers (free-form JSON spec + per-app enablement). */
+/**
+ * The MCP page on the server's MCP engine (`mcp_inventory` / `mcp_apply` / `mcp_parse_snippet`,
+ * server ≥ 0.46.0) — the only path; it replaced the legacy `mcp_scan_local` page. Rows, detail,
+ * questions and dialogs belong to one server session at a time ([McpPage]); this adds the
+ * words and the refetch on `mcp://changed` while the page is on screen.
+ */
 @HiltViewModel
 class McpViewModel @Inject constructor(
-    private val repository: ServerRepository,
-    @ApplicationContext private val appContext: Context,
+    repository: ServerRepository,
+    capabilities: ServerCapabilities,
     hub: ServerEventHub,
+    @ApplicationContext private val appContext: Context,
 ) : ViewModel() {
 
-    private val _ui = MutableStateFlow(McpUiState())
-    val ui: StateFlow<McpUiState> = _ui.asStateFlow()
+    private val page = McpPage(viewModelScope, capabilities, repository::client)
 
-    private var client: CodegClient? = null
-    private val lenient = Json { ignoreUnknownKeys = true; isLenient = true }
+    val ui: StateFlow<McpPageState> = page.state
 
     /** Whether the page is on screen: the server's `mcp://changed` refetches only then. */
     private val visible = MutableStateFlow(false)
 
     init {
-        load()
         viewModelScope.launch {
-            whileVisible(visible, hub.refetchTriggers(setOf(HubChannels.MCP_CHANGED))).collect { load() }
+            whileVisible(visible, hub.refetchTriggers(setOf(HubChannels.MCP_CHANGED))).collect { page.reload() }
         }
     }
 
@@ -51,58 +51,25 @@ class McpViewModel @Inject constructor(
         visible.value = shown
     }
 
-    fun load() {
-        _ui.update { it.copy(loading = true, error = null) }
-        viewModelScope.launch {
-            try {
-                val profile = repository.selectedProfile.first() ?: throw IllegalStateException("No server selected")
-                val c = repository.client(profile) ?: throw IllegalStateException("Missing token")
-                client = c
-                val scan = c.mcpScanLocal()
-                _ui.update {
-                    it.copy(loading = false, servers = scan.servers.sortedBy { s -> s.id.lowercase() }, warnings = scan.warnings, error = null)
-                }
-            } catch (e: Exception) {
-                _ui.update { it.copy(loading = false, error = e.displayMessage()) }
-            }
-        }
-    }
+    fun reload() = page.reload()
+    fun select(generation: Long, key: String?) = page.select(generation, key)
+    fun flip(generation: Long, agent: String, key: String) = page.flip(generation, agent, key)
+    fun answer(generation: Long, confirmed: Boolean, choice: Int? = null) = page.answer(generation, confirmed, choice)
+    fun dismissRow(row: McpRowKey) = page.dismissRow(row)
 
-    /** Returns an error string (e.g. invalid JSON) or null on success. */
-    fun save(originalId: String?, serverId: String, specText: String, apps: List<String>, onResult: (String?) -> Unit) {
-        val c = client ?: return onResult(appContext.getString(R.string.server_none_selected))
-        if (!_ui.value.canSave) return onResult(appContext.getString(R.string.mcp_legacy_save_blocked))
-        val spec = runCatching { lenient.parseToJsonElement(specText) }.getOrNull()
-            ?: return onResult(appContext.getString(R.string.mcp_spec_invalid_json))
-        viewModelScope.launch {
-            try {
-                c.mcpUpsertLocalServer(serverId.trim(), spec, apps)
-                if (originalId != null && originalId != serverId.trim()) runCatching { c.mcpRemoveServer(originalId) }
-                load()
-                onResult(null)
-            } catch (e: Exception) {
-                onResult(e.displayMessage())
-            }
-        }
-    }
+    fun openCreate(generation: Long) = page.openCreate(generation)
+    fun openEdit(generation: Long, key: String, fingerprint: String) = page.openEdit(generation, key, fingerprint)
+    fun openPaste(generation: Long) = page.openPaste(generation)
+    fun openRename(generation: Long, key: String) = page.openRename(generation, key)
+    fun openRemove(generation: Long, key: String) = page.openRemove(generation, key)
+    fun closeDialog() = page.closeDialog()
+    fun parsePaste(id: Long, text: String) = page.parsePaste(id, text)
+    fun editPasteText(id: Long) = page.editPasteText(id)
+    fun review(id: Long, input: McpDialogInput) = page.review(id, input)
+    fun commit(id: Long) = page.commit(id)
+    fun backToInput(id: Long) = page.backToInput(id)
+    fun reloadEditor(id: Long) = page.reloadEditor(id)
+    fun keepEditorVersion(id: Long) = page.keepEditorVersion(id)
 
-    fun delete(server: LocalMcpServer) {
-        val c = client ?: return
-        val previous = _ui.value.servers
-        _ui.update { it.copy(servers = it.servers.filterNot { s -> s.id == server.id }) }
-        viewModelScope.launch {
-            runCatching { c.mcpRemoveServer(server.id) }.onFailure { e -> _ui.update { it.copy(servers = previous, error = e.displayMessage()) } }
-        }
-    }
-}
-
-data class McpUiState(
-    val servers: List<LocalMcpServer> = emptyList(),
-    /** Agent configs the last scan could not read (interim legacy page, see `LocalMcpScan`). */
-    val warnings: List<LocalMcpSourceWarning> = emptyList(),
-    val loading: Boolean = false,
-    val error: String? = null,
-) {
-    /** See `LocalMcpScan.canSave`. */
-    val canSave: Boolean get() = warnings.isEmpty()
+    fun messageOf(error: Throwable): String = error.userMessage(appContext)
 }
