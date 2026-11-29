@@ -66,6 +66,9 @@ internal class AgentOptionsController(
         val agent: AgentType
         val folder: FolderDetail?
         val conversationId: Int?
+        /** A pick is this conversation's own on the server, not a default for new sessions
+         *  ([selectionIsPerConversation]); read at every use, like the rest. */
+        val selectionPerConversation: Boolean
         val externalId: String?
         /** The shared connection. An options connect adopts it when nothing else has. */
         var connectionId: String?
@@ -302,7 +305,9 @@ internal class AgentOptionsController(
         val forAgent = agent
         val since = SelectorRevisions.of(ui.value.liveSelectors?.takeIf { it.agent == forAgent })
         val data = readAgentOptions()
-        if (agent == forAgent) summary.loaded(forAgent, data, ui.value.liveSelectors, since)
+        // The catalog stood in for a conversation's own settings is no summary of them: the
+        // button keeps showing only what a live session reported.
+        if (agent == forAgent && !data.storedSelectionPending) summary.loaded(forAgent, data, ui.value.liveSelectors, since)
         return data
     }
 
@@ -354,6 +359,25 @@ internal class AgentOptionsController(
         val described = orNull { c.describeAgentOptions(agent, folder?.path) }
         val modes = described?.modes
         val options = described?.configOptions.orEmpty()
+        applyRegistry.setObserved(
+            agent,
+            options.map { SelectorKey.Config(it.id) } + SelectorKey.Mode,
+            observedValue = false,
+        )
+        // An existing conversation whose selection the server keeps on its row: the defaults
+        // are not its settings, and nothing can read those without connecting — which opening
+        // a sheet does not do (sync plan U9; the server would start an agent for it). The
+        // catalog is shown as it is, saying so, and the sheet reloads with the real values once
+        // a connection comes up (its key includes the connection).
+        if (host.selectionPerConversation) {
+            return AgentOptionsData(
+                modes = modes,
+                configOptions = options,
+                initialModeId = modes?.currentModeId,
+                initialConfig = options.currentValues(),
+                storedSelectionPending = true,
+            )
+        }
         val prefs = orNull { selectorPrefs.prefs(agent) } ?: SelectorPrefs()
         val modeId = prefs.modeId?.takeIf { saved -> modes?.availableModes?.any { it.id == saved } == true }
             ?: modes?.currentModeId
@@ -361,11 +385,6 @@ internal class AgentOptionsController(
             val saved = prefs.configValues?.get(opt.id)?.takeIf { it in opt.kind.acceptedValues }
             opt.id to (saved ?: opt.kind.currentValue ?: "")
         }.filterValues { it.isNotEmpty() }
-        applyRegistry.setObserved(
-            agent,
-            options.map { SelectorKey.Config(it.id) } + SelectorKey.Mode,
-            observedValue = false,
-        )
         return AgentOptionsData(modes, options, modeId, config)
     }
 
@@ -463,7 +482,7 @@ internal class AgentOptionsController(
         startApply(SelectorKey.Mode, modeId) { ctx ->
             val stored = saveForApply(ctx) { selectorPrefs.saveMode(ctx.agent, modeId) }
             val undo: suspend () -> Unit = {
-                selectorPrefs.restoreMode(ctx.agent, expected = modeId, previous = stored.replaced)
+                if (stored.wrote) selectorPrefs.restoreMode(ctx.agent, expected = modeId, previous = stored.replaced)
             }
             val conn = connectionForApply(ctx) ?: return@startApply failedApply(ctx, stored, undo)
             try {
@@ -482,7 +501,7 @@ internal class AgentOptionsController(
         startApply(SelectorKey.Config(configId), valueId) { ctx ->
             val stored = saveForApply(ctx) { selectorPrefs.saveConfig(ctx.agent, configId, valueId) }
             val undo: suspend () -> Unit = {
-                selectorPrefs.restoreConfig(ctx.agent, configId, expected = valueId, previous = stored.replaced)
+                if (stored.wrote) selectorPrefs.restoreConfig(ctx.agent, configId, expected = valueId, previous = stored.replaced)
             }
             val conn = connectionForApply(ctx) ?: return@startApply failedApply(ctx, stored, undo)
             try {
@@ -496,8 +515,9 @@ internal class AgentOptionsController(
             }
         }
 
-    /** What a pre-apply save managed to do: the value it replaced, and whether it wrote at all. */
-    private class SavedPreference(val replaced: String?, val remembered: Boolean)
+    /** What a pre-apply save managed to do: the value it replaced, whether the pick will be
+     *  remembered, and whether this apply wrote the store at all (what a failure undoes). */
+    private class SavedPreference(val replaced: String?, val remembered: Boolean, val wrote: Boolean = remembered)
 
     /**
      * Write the preference the apply is about to send, before sending it.
@@ -506,7 +526,12 @@ internal class AgentOptionsController(
      * so saving first is what lets a fresh connection come up already holding the pick. The
      * price is that a failure afterwards has to undo it — see [failedApply].
      */
-    private suspend inline fun saveForApply(ctx: ApplyContext, save: () -> String?): SavedPreference = try {
+    private suspend inline fun saveForApply(ctx: ApplyContext, save: () -> String?): SavedPreference = if (ctx.perConversation) {
+        // The conversation's own pick: the server keeps it on the row (and the connect that
+        // may follow takes it from there), so it is remembered — but it is no default for new
+        // sessions, and the store is left alone (sync plan D4 / U9).
+        SavedPreference(replaced = null, remembered = true, wrote = false)
+    } else try {
         val replaced = save()
         // Ownership follows the write, not the tap: an apply whose save fails must not take
         // responsibility for a stored value an earlier apply wrote and still owes a rollback on.
@@ -545,6 +570,8 @@ internal class AgentOptionsController(
         val token: Long,
         /** Whether the value this apply replaces was read off a live session. */
         val hadObservedValue: Boolean,
+        /** The pick is the conversation's own ([Host.selectionPerConversation]), at the tap. */
+        val perConversation: Boolean,
     ) {
         /**
          * [previous] as a reconcile baseline, or null when it isn't one.
@@ -583,6 +610,7 @@ internal class AgentOptionsController(
             key = key,
             token = applyRegistry.begin(key),
             hadObservedValue = applyRegistry.isObserved(key),
+            perConversation = host.selectionPerConversation,
         )
         // The button shows the pick at once too, and learns how it ended here rather than from
         // the sheet, whose await a dismissal cancels.
@@ -640,7 +668,7 @@ internal class AgentOptionsController(
         ctx: ApplyContext,
         stored: SavedPreference,
         rollback: suspend () -> Unit,
-    ): ApplyOutcome = ApplyOutcome.Failed(rolledBack = !stored.remembered || rollBack(ctx, rollback))
+    ): ApplyOutcome = ApplyOutcome.Failed(rolledBack = !stored.wrote || rollBack(ctx, rollback))
 
     /**
      * Undo the preference this apply saved. Returns whether the store is back in a state that

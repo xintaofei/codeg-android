@@ -126,6 +126,13 @@ data class ConnectBody(
      * reporting state). Omitted when null. */
     val preferredModeId: String? = null,
     val preferredConfigValues: Map<String, String>? = null,
+    /**
+     * The conversation's own row, when it has one (never for a draft): from server 0.48.0 the
+     * connection takes the selection stored on that row — this conversation's model, mode and
+     * options — and ignores the preferences above (#1179). Sent on every connect, not gated:
+     * an older server ignores the key. Omitted when null.
+     */
+    val conversationId: Int? = null,
 )
 
 @Serializable

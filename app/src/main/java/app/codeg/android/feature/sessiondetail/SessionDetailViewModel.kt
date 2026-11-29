@@ -8,6 +8,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.codeg.android.R
+import app.codeg.android.core.data.ServerCapabilities
 import app.codeg.android.core.data.ServerRepository
 import app.codeg.android.core.datastore.SelectorPrefs
 import app.codeg.android.core.datastore.SelectorPrefsStore
@@ -126,6 +127,7 @@ private const val STATUS_THINKING = "Thinking…"
 class SessionDetailViewModel @Inject constructor(
     private val repository: ServerRepository,
     private val selectorPrefs: SelectorPrefsStore,
+    private val capabilities: ServerCapabilities,
     savedStateHandle: SavedStateHandle,
     @ApplicationContext private val appContext: Context,
 ) : ViewModel() {
@@ -263,6 +265,11 @@ class SessionDetailViewModel @Inject constructor(
             override val agent: AgentType get() = this@SessionDetailViewModel.agent
             override val folder: FolderDetail? get() = this@SessionDetailViewModel.folder
             override val conversationId: Int? get() = this@SessionDetailViewModel.conversationId
+            override val selectionPerConversation: Boolean
+                get() = selectionIsPerConversation(
+                    this@SessionDetailViewModel.conversationId,
+                    capabilities.current.value.atLeast(PER_CONVERSATION_SELECTION_SINCE),
+                )
             override val externalId: String? get() = this@SessionDetailViewModel.externalId
             override var connectionId: String?
                 get() = this@SessionDetailViewModel.connectionId
@@ -703,6 +710,7 @@ class SessionDetailViewModel @Inject constructor(
     }
 
     /** `acp_connect` for a specific agent/folder (defaulting to the session's current ones),
+     *  naming the conversation's row (server ≥ 0.48 takes its stored selection from it),
      *  carrying that agent's remembered mode/config (per-agent [SelectorPrefsStore]) so the
      *  server applies them before reporting state. The explicit [connectAgent]/[connectFolder]
      *  let the options path pin the context captured before any suspension, so a draft
@@ -717,8 +725,12 @@ class SessionDetailViewModel @Inject constructor(
             agentType = connectAgent,
             workingDir = connectFolder?.path,
             sessionId = externalId,
+            // From 0.48 a conversation's row holds its own selection, and the server ignores
+            // these for a row that has one; they still seed a row that has none yet (a draft's
+            // first connect, a conversation from before 0.48).
             preferredModeId = prefs.modeId,
             preferredConfigValues = prefs.configValues?.takeIf { it.isNotEmpty() },
+            conversationId = conversationId,
         )
     }
 

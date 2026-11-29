@@ -252,7 +252,8 @@ fun AgentOptionsSheet(
         val observed = mutableListOf<SelectorKey>()
         live.configOptions?.takeIf { it.revision > appliedConfigRevision }?.let { pushed ->
             appliedConfigRevision = pushed.revision
-            data = data.copy(configOptions = pushed.value)
+            // A live session reported its values: no longer the catalog standing in for them.
+            data = data.copy(configOptions = pushed.value, storedSelectionPending = false)
             currentValues = mergeLiveConfigValues(currentValues, pushed.value, applying)
             pushed.value.forEach { if (it.id !in applying) observed += SelectorKey.Config(it.id) }
         }
@@ -264,6 +265,7 @@ fun AgentOptionsSheet(
         }
         live.currentModeId?.takeIf { it.revision > appliedCurrentModeRevision }?.let { pushed ->
             appliedCurrentModeRevision = pushed.revision
+            data = data.copy(storedSelectionPending = false)
             if (MODE_APPLY !in applying) {
                 currentMode = pushed.value
                 observed += SelectorKey.Mode
@@ -395,6 +397,12 @@ fun AgentOptionsSheet(
                     }
 
                     note?.let { Text(it, fontSize = 12.sp, color = colors.textTertiary) }
+
+                    // An existing conversation not connected: what is listed is the agent's
+                    // catalog, not this conversation's settings (sync plan U9).
+                    if (!loading && data.storedSelectionPending) {
+                        Text(stringResource(R.string.agentopts_stored_selection_pending), fontSize = 12.sp, color = colors.textTertiary)
+                    }
 
                     when {
                         loading -> Box(Modifier.fillMaxWidth().padding(40.dp), contentAlignment = Alignment.Center) {

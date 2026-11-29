@@ -1,6 +1,9 @@
 package app.codeg.android.feature.sessiondetail
 
 import androidx.lifecycle.ViewModel
+import app.codeg.android.core.data.CapabilityState
+import app.codeg.android.core.data.ServerFeature
+import app.codeg.android.core.data.ServerVersion
 import app.codeg.android.core.datastore.SelectorPrefsStore
 import app.codeg.android.core.model.AcpEvent
 import app.codeg.android.core.model.AgentType
@@ -194,7 +197,31 @@ data class AgentOptionsData(
     val configOptions: List<SessionConfigOption> = emptyList(),
     val initialModeId: String? = null,
     val initialConfig: Map<String, String> = emptyMap(),
+    /**
+     * An existing conversation on a server that keeps its selection on its row, with no live
+     * session to read it from: the values shown are the agent's catalog, NOT this
+     * conversation's settings — which no route exposes without connecting, and the sheet does
+     * not start an agent just to show them (sync plan U9). The sheet says the conversation
+     * keeps its last settings and shows the real ones once connected.
+     */
+    val storedSelectionPending: Boolean = false,
 )
+
+/** From this server version a conversation's row keeps its own model, mode and options, and a
+ *  connect naming the row takes them from it (#1179). */
+internal val PER_CONVERSATION_SELECTION_SINCE: ServerVersion = requireNotNull(ServerFeature.CONNECT_CONVERSATION_ID.since)
+
+/**
+ * Whether a pick in this session belongs to the conversation alone — kept on its row by the
+ * server, and so NOT written into the per-agent defaults new sessions start from. True for an
+ * existing conversation ([conversationId] set) unless the server is known to be older than
+ * [PER_CONVERSATION_SELECTION_SINCE] (state [atLeast048]): there the defaults are the only
+ * memory a conversation has, as they always were. While the version is unknown it counts as
+ * per-conversation — a pick then is kept out of the defaults rather than leaking into every
+ * new session. A draft's picks are the defaults.
+ */
+internal fun selectionIsPerConversation(conversationId: Int?, atLeast048: CapabilityState): Boolean =
+    conversationId != null && atLeast048 != CapabilityState.UNSUPPORTED
 
 /**
  * What to highlight when [AgentOptionsController.reconcileSelection]'s budget runs out

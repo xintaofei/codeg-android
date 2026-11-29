@@ -295,7 +295,8 @@ class CodegClient(
 
     /**
      * Spawn (or resume, when [sessionId] is set) an agent process. Returns the
-     * connection id (a bare JSON string).
+     * connection id (a bare JSON string). [conversationId] names the conversation's row (see
+     * [ConnectBody.conversationId]); null for a draft.
      */
     suspend fun connect(
         agentType: AgentType,
@@ -303,10 +304,11 @@ class CodegClient(
         sessionId: String?,
         preferredModeId: String? = null,
         preferredConfigValues: Map<String, String>? = null,
+        conversationId: Int? = null,
     ): String {
         val text = send(
             "acp_connect",
-            encode(ConnectBody(agentType, workingDir, sessionId, preferredModeId, preferredConfigValues)),
+            encode(ConnectBody(agentType, workingDir, sessionId, preferredModeId, preferredConfigValues, conversationId)),
         )
         return decodeConnectionId(text)
     }

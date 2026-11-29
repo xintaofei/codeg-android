@@ -1326,6 +1326,7 @@
     <string name="agentopts_value_off">Off</string>
     <string name="agentopts_recommended">Recommended</string>
     <string name="agentopts_effort_range">Reasoning effort: %1$s</string>
+    <string name="agentopts_stored_selection_pending">This conversation keeps the settings it last used. The actual values show once it is connected.</string>
     <string name="agentopts_search_models">Search models</string>
     <string name="agentopts_search_options">Search options</string>
     <string name="agentopts_no_models_found">No models found</string>

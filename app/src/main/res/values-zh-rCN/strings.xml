@@ -1284,6 +1284,7 @@
     <string name="agentopts_value_off">关</string>
     <string name="agentopts_recommended">推荐</string>
     <string name="agentopts_effort_range">推理级别：%1$s</string>
+    <string name="agentopts_stored_selection_pending">沿用此会话上次的设置，连接后显示实际值。</string>
     <string name="agentopts_search_models">搜索模型</string>
     <string name="agentopts_search_options">搜索选项</string>
     <string name="agentopts_no_models_found">没有找到模型</string>
