@@ -98,7 +98,9 @@ data class Pushed<out T>(val value: T, val revision: Int)
  * two review rounds got wrong. Events other than the four selector pushes are no-ops.
  */
 internal fun LiveSelectors.foldSelectorPush(event: AcpEvent, revision: Int): LiveSelectors = when (event) {
-    is AcpEvent.SessionConfigOptions -> offerConfigOptions(event.configOptions, revision)
+    // A mode-category option and the legacy mode list are one selector on some agents
+    // (Antigravity's YOLO): each push keeps the other in step — see [modesFollowingModeOption].
+    is AcpEvent.SessionConfigOptions -> offerConfigOptions(event.configOptions, revision).modesFollowingModeOption(revision)
     AcpEvent.SelectorsReady -> copy(selectorsReady = true)
         // The latch is also the answer for a catalog parked below: an agent with nothing to
         // configure emits exactly `[] → selectors_ready`, so dropping that empty list and never
@@ -111,8 +113,52 @@ internal fun LiveSelectors.foldSelectorPush(event: AcpEvent, revision: Int): Liv
     // Carries the id alone, which is why the two are held apart: the catalog it indexes into is
     // whatever the last `session_modes` (or the sheet's own load) established, and restamping it
     // here would republish a catalog the sheet may have already corrected.
-    is AcpEvent.ModeChanged -> copy(currentModeId = Pushed(event.modeId, revision))
+    is AcpEvent.ModeChanged -> copy(currentModeId = Pushed(event.modeId, revision)).modeOptionsPointedAt(event.modeId, revision)
     else -> this
+}
+
+/** A config option that selects the session's mode (the desktop's `isModeOption`). */
+private fun SessionConfigOption.isModeOption(): Boolean = category == "mode" || id == "mode"
+
+/**
+ * The web's `modesFollowingModeOption` (#1309): an agent that switches modes through a `mode`
+ * config option — Antigravity 1.5.2 — reports the switch as a new config catalog and never as
+ * `current_mode_update`. So when a pushed catalog's mode option holds one of the advertised
+ * mode ids, the current mode follows it. The first such option decides; one whose value is
+ * not a mode id (Grok files its effort under the mode category) is skipped. Without a mode
+ * catalog held there is nothing to follow. Restamps [LiveSelectors.currentModeId] only when
+ * it moves.
+ */
+internal fun LiveSelectors.modesFollowingModeOption(revision: Int): LiveSelectors {
+    val catalog = modes?.value ?: return this
+    val options = configOptions?.value ?: return this
+    for (option in options) {
+        if (!option.isModeOption() || !option.kind.isSelect) continue
+        val value = option.kind.currentValue ?: continue
+        if (catalog.availableModes.none { it.id == value }) continue
+        val current = currentModeId?.value ?: catalog.currentModeId
+        return if (value == current) this else copy(currentModeId = Pushed(value, revision))
+    }
+    return this
+}
+
+/**
+ * The web's `modeOptionsPointedAt`: a `mode_changed` (a pick from the legacy mode list) points
+ * every mode-category select that lists the mode at it, so the two selectors never disagree.
+ * Restamps the catalog only when a value moves.
+ */
+internal fun LiveSelectors.modeOptionsPointedAt(modeId: String, revision: Int): LiveSelectors {
+    val options = configOptions?.value ?: return this
+    var changed = false
+    val next = options.map { option ->
+        if (!option.isModeOption() || !option.kind.isSelect) return@map option
+        val listed = option.kind.options.any { it.value == modeId } ||
+            option.kind.groups.any { g -> g.options.any { it.value == modeId } }
+        if (!listed || option.kind.currentValue == modeId) return@map option
+        changed = true
+        option.copy(kind = option.kind.copy(currentValue = modeId))
+    }
+    return if (changed) copy(configOptions = Pushed(next, revision)) else this
 }
 
 /**
