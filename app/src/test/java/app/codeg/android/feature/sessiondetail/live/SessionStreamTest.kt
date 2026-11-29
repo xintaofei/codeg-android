@@ -94,6 +94,27 @@ class SessionStreamTest {
     }
 
     @Test
+    fun `global firehose frames on the socket are not the subscription's`() = runTest {
+        val rec = Recorder()
+        val stream = newStream(rec)
+        val attach = async { stream.attach("c1") }
+        runCurrent()
+        val firehose = StreamFrame.Channel(
+            "task://changed",
+            CodegJson.response.parseToJsonElement("""{"kind":"upsert","id":3}"""),
+        )
+        // Before the confirmation, between events, and after them: none is an answer to the
+        // attach, an event, or a reason to drop the socket.
+        sockets.single().push(StreamFrame.Ready, firehose, snapshot(seq = 5), firehose, StreamFrame.Event(event(6)), firehose)
+        attach.await()
+        runCurrent()
+        assertEquals(listOf("snapshot:ATTACH", "event:6"), rec.log)
+        assertEquals(6, stream.lastSeq)
+        assertTrue(stream.isAttachedTo("c1"))
+        assertEquals(1, sockets.size)
+    }
+
+    @Test
     fun `a detach before the confirmation fails the attach without reconnecting`() = runTest {
         val rec = Recorder()
         val stream = newStream(rec)

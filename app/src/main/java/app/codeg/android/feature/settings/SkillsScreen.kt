@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.codeg.android.R
 import app.codeg.android.core.designsystem.component.AgentIcon
@@ -86,6 +87,11 @@ private sealed interface SkillEditTarget {
 @Composable
 fun SkillsContent(viewModel: SkillsViewModel = hiltViewModel()) {
     val ui by viewModel.ui.collectAsStateWithLifecycle()
+    // Server-side changes refetch the page only while it is on screen.
+    LifecycleStartEffect(viewModel) {
+        viewModel.setVisible(true)
+        onStopOrDispose { viewModel.setVisible(false) }
+    }
     val colors = CodegTheme.colors
     var editor by remember { mutableStateOf<SkillEditTarget?>(null) }
     var pendingDelete by remember { mutableStateOf<Pair<AgentSkillItem, AgentType>?>(null) }

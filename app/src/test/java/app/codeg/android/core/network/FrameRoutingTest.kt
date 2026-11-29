@@ -1,6 +1,12 @@
 package app.codeg.android.core.network
 
 import app.codeg.android.core.model.AcpEvent
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -18,8 +24,29 @@ class FrameRoutingTest {
     }
 
     @Test
-    fun `other legacy channels are ignored`() {
-        assertNull(parse("""{"channel":"conversation://changed","payload":{}}"""))
+    fun `other firehose frames carry their channel and raw payload`() {
+        // `ws.rs` forwards each `WebEvent` as `{channel, payload}`, payload untouched.
+        assertEquals(
+            StreamFrame.Channel("skills://changed", buildJsonObject {
+                put("kinds", buildJsonArray { add("agent_skills") })
+                put("agents", buildJsonArray { add("claude_code") })
+            }),
+            parse("""{"channel":"skills://changed","payload":{"kinds":["agent_skills"],"agents":["claude_code"]}}"""),
+        )
+        // The payload's keys are the server's, not converted by the response codec.
+        val task = parse("""{"channel":"task://changed","payload":{"kind":"settings","folder_id":3}}""")
+        assertEquals("3", ((task as StreamFrame.Channel).payload as JsonObject)["folder_id"].toString())
+    }
+
+    @Test
+    fun `a firehose frame without a payload carries JSON null`() {
+        assertEquals(StreamFrame.Channel("mcp://changed", JsonNull), parse("""{"channel":"mcp://changed"}"""))
+    }
+
+    @Test
+    fun `a channel that is not a string is dropped`() {
+        assertNull(parse("""{"channel":3,"payload":{}}"""))
+        assertNull(parse("""{"channel":null,"payload":{}}"""))
     }
 
     @Test

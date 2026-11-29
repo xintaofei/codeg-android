@@ -2,7 +2,11 @@ package app.codeg.android.feature.settings
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import app.codeg.android.core.data.HubChannels
+import app.codeg.android.core.data.ServerEventHub
 import app.codeg.android.core.data.ServerRepository
+import app.codeg.android.core.data.changedPayloadConcerns
+import app.codeg.android.core.data.whileVisible
 import app.codeg.android.core.model.AgentSkillItem
 import app.codeg.android.core.model.AgentSkillsListResult
 import app.codeg.android.core.model.AgentType
@@ -27,6 +31,7 @@ import javax.inject.Inject
 @HiltViewModel
 class SkillsViewModel @Inject constructor(
     private val repository: ServerRepository,
+    hub: ServerEventHub,
 ) : ViewModel() {
 
     private val _ui = MutableStateFlow(SkillsUiState())
@@ -35,7 +40,22 @@ class SkillsViewModel @Inject constructor(
     private var client: CodegClient? = null
     private var loadToken = 0
 
-    init { load() }
+    /** Whether the page is on screen: the server's `skills://changed` refetches only then. */
+    private val visible = MutableStateFlow(false)
+
+    init {
+        load()
+        viewModelScope.launch {
+            val changes = hub.refetchTriggers(setOf(HubChannels.SKILLS_CHANGED)) { message ->
+                changedPayloadConcerns(message.payload, _ui.value.selectedAgent)
+            }
+            whileVisible(visible, changes).collect { load() }
+        }
+    }
+
+    fun setVisible(shown: Boolean) {
+        visible.value = shown
+    }
 
     fun load() {
         viewModelScope.launch {

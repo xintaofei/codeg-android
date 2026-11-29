@@ -4,7 +4,10 @@ import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.codeg.android.R
+import app.codeg.android.core.data.HubChannels
+import app.codeg.android.core.data.ServerEventHub
 import app.codeg.android.core.data.ServerRepository
+import app.codeg.android.core.data.whileVisible
 import app.codeg.android.core.model.LocalMcpServer
 import app.codeg.android.core.network.CodegClient
 import app.codeg.android.core.network.displayMessage
@@ -24,6 +27,7 @@ import javax.inject.Inject
 class McpViewModel @Inject constructor(
     private val repository: ServerRepository,
     @ApplicationContext private val appContext: Context,
+    hub: ServerEventHub,
 ) : ViewModel() {
 
     private val _ui = MutableStateFlow(McpUiState())
@@ -32,7 +36,19 @@ class McpViewModel @Inject constructor(
     private var client: CodegClient? = null
     private val lenient = Json { ignoreUnknownKeys = true; isLenient = true }
 
-    init { load() }
+    /** Whether the page is on screen: the server's `mcp://changed` refetches only then. */
+    private val visible = MutableStateFlow(false)
+
+    init {
+        load()
+        viewModelScope.launch {
+            whileVisible(visible, hub.refetchTriggers(setOf(HubChannels.MCP_CHANGED))).collect { load() }
+        }
+    }
+
+    fun setVisible(shown: Boolean) {
+        visible.value = shown
+    }
 
     fun load() {
         _ui.update { it.copy(loading = true, error = null) }

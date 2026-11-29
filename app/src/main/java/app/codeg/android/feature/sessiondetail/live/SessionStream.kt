@@ -236,6 +236,9 @@ class SessionStream(
                     is StreamFrame.Detached -> ended(gen, frame.reason, confirmed)
                     is StreamFrame.Closed -> ended(gen, frame.reason, confirmed)
                     StreamFrame.Pong -> Unit
+                    // The global firehose rides every socket; it is the server event hub's,
+                    // not this subscription's.
+                    is StreamFrame.Channel -> Unit
                 }
             }
         }

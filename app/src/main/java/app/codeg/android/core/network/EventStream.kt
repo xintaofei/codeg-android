@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -27,7 +28,8 @@ import kotlinx.serialization.json.contentOrNull
  * Usage: collect [frames] — connecting on first collect — then drive
  * subscriptions with [attach] / [detach]. The flow emits [StreamFrame.Ready]
  * once the server's `__ready__` arrives (safe to attach/prompt after that), then
- * snapshot / replay / event frames, and finally [StreamFrame.Closed] when the
+ * snapshot / replay / event frames interleaved with the global firehose's
+ * [StreamFrame.Channel] frames, and finally [StreamFrame.Closed] when the
  * socket ends. Reconnection is the caller's job: create a fresh [EventStream]
  * (mirrors the iOS Phase-1 strategy).
  *
@@ -94,6 +96,9 @@ class EventStream(
     }
 
     companion object {
+        /** `WS_READY_CHANNEL` in `ws.rs`. */
+        private const val READY_CHANNEL = "__ready__"
+
         /**
          * Route one raw text frame into a [StreamFrame]. The socket multiplexes
          * the legacy firehose (`{channel,payload}`) with the attach protocol
@@ -105,9 +110,11 @@ class EventStream(
             val root = runCatching { json.parseToJsonElement(text) }.getOrNull() as? JsonObject
                 ?: return null
 
-            // Legacy global side-channel frames.
+            // Legacy global firehose frames: the `__ready__` handshake, or a broadcast event.
             (root["channel"] as? JsonPrimitive)?.let { ch ->
-                return if (ch.contentOrNull == "__ready__") StreamFrame.Ready else null
+                val name = ch.takeIf { it.isString }?.contentOrNull ?: return null
+                if (name == READY_CHANNEL) return StreamFrame.Ready
+                return StreamFrame.Channel(name, root["payload"] ?: JsonNull)
             }
 
             // Attach-protocol frames.
