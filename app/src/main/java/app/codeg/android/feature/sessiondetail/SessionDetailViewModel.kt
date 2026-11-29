@@ -1066,12 +1066,11 @@ class SessionDetailViewModel @Inject constructor(
         if (decision.kind == AcpErrorRoute.Kind.SESSION) lastSessionError = text
         val builder = liveBuilder?.takeIf { ownTurnStarted && it.isStreaming }
         if (decision.failsTurn && builder != null) {
-            // One account per turn: the agent's own words win over codeg's verdict, whichever
-            // comes first; otherwise the later account replaces the earlier.
-            if (builder.error?.fromAgent != true || decision.fromAgent) {
-                builder.error = LiveTurnError(text, event.details?.trim()?.ifEmpty { null }, fromAgent = decision.fromAgent)
-                emitLiveNow()
-            }
+            AcpErrorRoute.failureLineAfter(builder.error, decision, text, event.details?.trim()?.ifEmpty { null })
+                ?.let {
+                    builder.error = it
+                    emitLiveNow()
+                }
             return
         }
         if (decision.kind == AcpErrorRoute.Kind.TRANSCRIPT) return

@@ -64,4 +64,36 @@ class AcpErrorRouteTest {
         assertEquals(Kind.SESSION, d.kind)
         assertFalse(d.failsTurn)
     }
+
+    @Test
+    fun `a hook that stopped the turn is its failure line, in the agent's own words`() {
+        val message = "UserPromptSubmit hook blocked the prompt: no secrets"
+        val d = AcpErrorRoute.decide("turn_failed_empty_hook", message)
+        // Counterfactual: without the code among the failed-turn verdicts this is a notice
+        // (failsTurn false); without the agent-words routing it is codeg's account.
+        assertTrue(d.failsTurn)
+        assertTrue(d.fromAgent)
+        assertEquals(message, d.text)
+        assertEquals(Kind.SESSION, d.kind)
+    }
+
+    @Test
+    fun `the hook's account is kept over a later codeg verdict on the same turn`() {
+        // session_notice(warning) is told as a notice; then the verdict, then a generic one.
+        val message = "UserPromptSubmit hook blocked the prompt: no secrets"
+        val hook = AcpErrorRoute.decide("turn_failed_empty_hook", message)
+        val line = AcpErrorRoute.failureLineAfter(null, hook, hook.text, null)
+        assertEquals(LiveTurnError(message, null, fromAgent = true), line)
+
+        val generic = AcpErrorRoute.decide("turn_failed_empty", "The agent returned nothing")
+        assertEquals(null, AcpErrorRoute.failureLineAfter(line, generic, generic.text, null))
+    }
+
+    @Test
+    fun `a later codeg verdict replaces an earlier codeg verdict`() {
+        val first = AcpErrorRoute.decide("turn_failed_empty", "first")
+        val line = AcpErrorRoute.failureLineAfter(null, first, first.text, null)
+        val second = AcpErrorRoute.decide("turn_failed_unknown", "second")
+        assertEquals("second", AcpErrorRoute.failureLineAfter(line, second, second.text, null)?.message)
+    }
 }

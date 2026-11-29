@@ -60,7 +60,16 @@ internal object AcpErrorRoute {
         "turn_failed_empty_protocol",
         "turn_failed_empty_metadata",
         "turn_failed_unknown",
+        "turn_failed_empty_hook",
     )
+
+    /**
+     * Failed-turn verdicts whose message is the agent's own account, not codeg's: a Codex hook
+     * that blocked or stopped the turn (`turn_failed_empty_hook`, server ≥ 0.46) — the message
+     * is the agent's warning, the hook's reason included. Like a rejected prompt it outranks
+     * codeg's verdict (the web's `TURN_FAILED … fromAgent: true`).
+     */
+    private val AGENT_WORDS_VERDICTS: Set<String> = setOf("turn_failed_empty_hook")
 
     private val PROTOCOL_PREFIX = Regex("^ACP protocol error:\\s*")
 
@@ -74,9 +83,21 @@ internal object AcpErrorRoute {
     fun decide(code: String?, message: String): Decision {
         val kind = kind(code)
         return when {
-            isFailedTurnVerdict(code) -> Decision(kind, message, failsTurn = true, fromAgent = false)
+            isFailedTurnVerdict(code) ->
+                Decision(kind, message, failsTurn = true, fromAgent = code in AGENT_WORDS_VERDICTS)
             code == null -> Decision(kind, rejectedPromptText(message), failsTurn = true, fromAgent = true)
             else -> Decision(kind, message, failsTurn = false, fromAgent = false)
         }
+    }
+
+    /**
+     * The running reply's failure line after [decision] (one that [Decision.failsTurn]), given
+     * the line it has: one account per turn — the agent's own words win over codeg's verdict,
+     * whichever comes first; otherwise the later account replaces the earlier. Null when
+     * [current] stays.
+     */
+    fun failureLineAfter(current: LiveTurnError?, decision: Decision, text: String, details: String?): LiveTurnError? {
+        if (current?.fromAgent == true && !decision.fromAgent) return null
+        return LiveTurnError(text, details, fromAgent = decision.fromAgent)
     }
 }
