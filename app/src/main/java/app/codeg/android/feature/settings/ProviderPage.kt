@@ -2,7 +2,6 @@ package app.codeg.android.feature.settings
 
 import app.codeg.android.core.data.CapabilitySnapshot
 import app.codeg.android.core.data.ConnectionChangedException
-import app.codeg.android.core.data.ConnectionIdentity
 import app.codeg.android.core.data.ServerCapabilities
 import app.codeg.android.core.data.ServerConnection
 import app.codeg.android.core.data.ServerVersion
@@ -39,36 +38,39 @@ data class ProviderPageState(
     val affectedSessions: Int = 0,
     /** The open editor, if any — closed with its session. */
     val editor: ProviderEditorSession? = null,
+    /** Providers whose delete is in flight: still listed (shown pending) until the list read
+     *  after it says otherwise. */
+    val deleting: Set<Int> = emptySet(),
 )
 
 /**
  * The model-providers page, owned by one server session at a time.
  *
  * A session is one [CapabilitySnapshot] — a connection (address and token) and the version
- * confirmed for it — taken atomically, with a generation that only grows: every transition of
- * the connection or of the confirmed version starts a new one (A → B → A included), clearing
- * the rows, the learned shape and the open editor, and reading the list again under it.
+ * confirmed for it — taken atomically, and named by the server session number
+ * [ServerCapabilities] stamps into it ([app.codeg.android.core.data.Capabilities.session]):
+ * bumped there, in the same update, on every change of the connection or of the confirmed
+ * version (A → B → A included), so a page that observed only the end of a burst of changes
+ * still knows its session is gone. A new session clears the rows, the learned shape and the
+ * open editor, and reads the list again under it.
  *
  * Every request takes its client from its session's own connection (no token lookup in
  * between), so a request and the session it answers to cannot come from different moments;
- * a result is applied only while its session is still the current one; and an edit, create
- * or delete is sent only for the session its row or editor was shown under, and only while
- * that session's connection is still selected ([ServerCapabilities.ensureCurrent]).
+ * a result is applied only while its session is still the server's current one; and an
+ * editor opens, and an edit, create or delete is sent, only for the session its row was shown
+ * under and only for a row that session listed.
  */
 class ProviderPage(
     private val scope: CoroutineScope,
     private val capabilities: ServerCapabilities,
     private val clientFor: (ServerConnection) -> CodegClient,
 ) {
-    private class Session(val generation: Long, val snapshot: CapabilitySnapshot, val client: CodegClient) {
-        val key = Key(snapshot.identity, snapshot.capabilities.version)
+    private class Session(val snapshot: CapabilitySnapshot, val client: CodegClient) {
+        val generation: Long get() = snapshot.capabilities.session
     }
-
-    private data class Key(val identity: ConnectionIdentity?, val version: ServerVersion?)
 
     private val lock = Any()
     private var session: Session? = null
-    private var generation = 0L
 
     private val _state = MutableStateFlow(ProviderPageState())
     val state: StateFlow<ProviderPageState> = _state.asStateFlow()
@@ -77,19 +79,22 @@ class ProviderPage(
         scope.launch { capabilities.current.collect { transition() } }
     }
 
-    /** Start a new session when the connection or its confirmed version changed. */
+    /** Start a new session when the server's session changed. */
     private fun transition() {
         val started = synchronized(lock) {
             val snapshot = capabilities.snapshot()
-            val key = snapshot?.let { Key(it.identity, it.capabilities.version) }
-            if (key == session?.key && (snapshot == null) == (session == null)) return
-            generation += 1
-            session = snapshot?.let { Session(generation, it, clientFor(it.connection)) }
+            val generation = snapshot?.capabilities?.session ?: capabilities.current.value.session
+            if (session?.generation == generation && (snapshot == null) == (session == null)) return
+            session = snapshot?.let { Session(it, clientFor(it.connection)) }
             _state.value = ProviderPageState(generation = generation)
             session
         }
         started?.let(::load)
     }
+
+    /** [s] is the page's session and still the server's current one. */
+    private fun isLive(s: Session): Boolean =
+        synchronized(lock) { session === s } && capabilities.isCurrentSession(s.generation) && capabilities.isCurrent(s.snapshot)
 
     /** Read the list again (a retry, or after a write). */
     fun reload() {
@@ -111,18 +116,17 @@ class ProviderPage(
         }
     }
 
-    /** Apply [block] to the state only while [s] is the current session. */
+    /** Apply [block] to the state only while [s] is the page's and the server's session. */
     private fun apply(s: Session, block: (ProviderPageState) -> ProviderPageState): Boolean = synchronized(lock) {
-        if (session !== s) return false
+        if (!isLive(s)) return false
         _state.update { if (it.generation == s.generation) block(it) else it }
         true
     }
 
-    /** The current session, when [generation] is it and its connection is still selected. */
+    /** The session [generation] names, while it is the page's and the server's current one. */
     private fun sessionFor(generation: Long): Session {
         val s = synchronized(lock) { session }
-        if (s == null || s.generation != generation) throw ConnectionChangedException()
-        capabilities.ensureCurrent(s.snapshot)
+        if (s == null || s.generation != generation || !isLive(s)) throw ConnectionChangedException()
         return s
     }
 
@@ -135,12 +139,19 @@ class ProviderPage(
         return if (version != null && version >= V2_SINCE) ProviderSchema.V2 else ProviderSchema.V1
     }
 
-    /** Open an editor for [existing] (null: a new provider) in this session, in the shape a
-     *  write would go in now. Null when no server is selected. */
-    fun openEditor(existing: ProviderView?): ProviderEditorSession? {
-        val s = synchronized(lock) { session } ?: return null
-        val editor = ProviderEditorSession(s.generation, existing, existing?.schema ?: writeSchema(s))
-        return editor.takeIf { apply(s) { st -> st.copy(editor = editor) } }
+    /**
+     * Open an editor for [existing] (null: a new provider) from a page rendered under session
+     * [generation], in the shape a write would go in now. Null — nothing opens — when that is
+     * no longer the session (a tap on A's row delivered after B became current), or [existing]
+     * is not a row that session listed. The editor keeps [generation].
+     */
+    fun openEditor(generation: Long, existing: ProviderView?): ProviderEditorSession? {
+        val s = runCatching { sessionFor(generation) }.getOrNull() ?: return null
+        val st = _state.value
+        if (st.generation != generation) return null
+        if (existing != null && existing !in st.providers) return null
+        val editor = ProviderEditorSession(generation, existing, existing?.schema ?: writeSchema(s))
+        return editor.takeIf { apply(s) { cur -> cur.copy(editor = editor) } }
     }
 
     fun closeEditor() = _state.update { it.copy(editor = null) }
@@ -182,21 +193,26 @@ class ProviderPage(
 
     /**
      * Delete [provider], a row shown under session [generation]: only on that session's
-     * server, and only if the row is one it listed — never a same-id provider of another.
+     * server, and only if the row is one it listed — never a same-id provider of another. The
+     * row stays listed, marked pending, while the delete is out; the list read afterwards (on
+     * success) is what removes it, and a failure only says so — nothing is put back from
+     * before, which a newer list may have replaced meanwhile.
      */
     suspend fun delete(generation: Long, provider: ProviderView) {
         val s = sessionFor(generation)
-        val before = _state.value
-        if (before.generation != s.generation || provider !in before.providers) throw ConnectionChangedException()
-        apply(s) { it.copy(providers = it.providers - provider) }
+        val shown = _state.value
+        if (shown.generation != s.generation || provider !in shown.providers) throw ConnectionChangedException()
+        apply(s) { it.copy(deleting = it.deleting + provider.id, error = null) }
         try {
             s.client.deleteModelProvider(provider.id)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            apply(s) { it.copy(providers = before.providers, error = e) }
+            apply(s) { it.copy(deleting = it.deleting - provider.id, error = e) }
             throw e
         }
+        apply(s) { it.copy(deleting = it.deleting - provider.id) }
+        load(s)
     }
 
     private companion object {

@@ -169,6 +169,14 @@ data class Capabilities(
      * version decision ([atLeast], a gated [state]) is [CapabilityState.UNKNOWN] until it does.
      */
     val reconfirming: Boolean = false,
+    /**
+     * Which server session this is: bumped — in the same update — on every change of the
+     * connection and on every change of the confirmed version, never reused (A → B → A is a
+     * third session). Whatever belongs to one server session (a page's rows, its open editor)
+     * is valid only while this is unchanged; a conflated observer that missed the steps in
+     * between still sees the number moved.
+     */
+    val session: Long = 0,
 ) {
     val version: ServerVersion? get() = (status as? VersionStatus.Known)?.version
 
@@ -270,6 +278,10 @@ class ServerCapabilities internal constructor(
     private var fetchJob: Job? = null
     /** The version the 501 marks were recorded under. */
     private var marksVersion: ServerVersion? = null
+    /** The last [Capabilities.session] handed out. */
+    private var sessions = 0L
+    /** The version last confirmed for the current connection. */
+    private var confirmedVersion: ServerVersion? = null
 
     init {
         scope.launch {
@@ -349,6 +361,9 @@ class ServerCapabilities internal constructor(
     /** Whether [snapshot] was taken for the connection selected now. */
     fun isCurrent(snapshot: CapabilitySnapshot): Boolean = snapshot.identity == current.value.identity
 
+    /** Whether [session] ([Capabilities.session]) is the server session now. */
+    fun isCurrentSession(session: Long): Boolean = current.value.session == session
+
     /** Throws [ConnectionChangedException] when [snapshot] is no longer the current connection. */
     fun ensureCurrent(snapshot: CapabilitySnapshot) {
         if (!isCurrent(snapshot)) throw ConnectionChangedException()
@@ -373,9 +388,12 @@ class ServerCapabilities internal constructor(
             fetchJob?.cancel()
             fetchJob = null
             marksVersion = null
+            confirmedVersion = null
+            sessions += 1
             _current.value = Capabilities(
                 identity = conn?.identity,
                 status = if (conn == null) VersionStatus.NoServer else VersionStatus.Checking,
+                session = sessions,
             )
             if (conn != null) startFetch(conn)
         }
@@ -416,7 +434,16 @@ class ServerCapabilities internal constructor(
             } else {
                 cur.unsupportedRoutes
             }
-            _current.value = Capabilities(identity, status, marks)
+            // A newly confirmed version is a new server session; the same one re-confirmed is not
+            // (nor is an answer that confirms nothing).
+            val session = if (known != null && known != confirmedVersion) {
+                confirmedVersion = known
+                sessions += 1
+                sessions
+            } else {
+                cur.session
+            }
+            _current.value = Capabilities(identity, status, marks, session = session)
         }
     }
 }

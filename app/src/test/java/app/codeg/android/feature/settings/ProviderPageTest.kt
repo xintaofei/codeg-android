@@ -18,7 +18,10 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import io.ktor.utils.io.ByteReadChannel
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
@@ -37,6 +40,7 @@ import org.junit.Assert.fail
 import org.junit.Test
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.coroutines.CoroutineContext
 
 /**
  * The model-providers page as its view model drives it ([ProviderPage]), against a real
@@ -81,12 +85,42 @@ class ProviderPageTest {
 
     private val versions = ConcurrentHashMap<ConnectionIdentity, String>()
 
-    private inner class Harness(scope: TestScope, initial: ServerConnection) {
+    private inner class Harness(scope: TestScope, initial: ServerConnection, pageScope: CoroutineScope? = null) {
         val connections = MutableStateFlow<ServerConnection?>(initial)
         val caps = ServerCapabilities(scope.backgroundScope, connections, MutableSharedFlow()) { c ->
             versions[c.identity] ?: error("no version for ${c.profile.baseUrl}")
         }
-        val page = ProviderPage(scope.backgroundScope, caps, ::clientFor)
+        val page = ProviderPage(pageScope ?: scope.backgroundScope, caps, ::clientFor)
+    }
+
+    /** A dispatcher that runs nothing until [drain]: the page's collector and its requests'
+     *  continuations wait there while the server's session moves on. */
+    private class PausedDispatcher : CoroutineDispatcher() {
+        private val queue = java.util.concurrent.ConcurrentLinkedQueue<Runnable>()
+        override fun dispatch(context: CoroutineContext, block: Runnable) {
+            queue.add(block)
+        }
+        fun drainOnce(): Boolean {
+            var ran = false
+            while (true) {
+                val next = queue.poll() ?: return ran
+                next.run()
+                ran = true
+            }
+        }
+    }
+
+    /** Run [paused] (and the test scheduler) until [cond] holds. */
+    private suspend fun TestScope.drainUntil(paused: PausedDispatcher, what: String, cond: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + 5_000
+        while (true) {
+            runCurrent()
+            paused.drainOnce()
+            runCurrent()
+            if (cond()) return
+            if (System.currentTimeMillis() > deadline) throw AssertionError("timed out waiting for $what")
+            withContext(Dispatchers.Default) { delay(5) }
+        }
     }
 
     private suspend fun until(what: String, cond: () -> Boolean) = withContext(Dispatchers.Default) {
@@ -136,7 +170,7 @@ class ProviderPageTest {
         // makes B's next Add a V1 editor.
         assertTrue(state.providers.isEmpty())
         assertNull(state.schema)
-        assertEquals(ProviderSchema.V2, h.page.openEditor(null)!!.schema)
+        assertEquals(ProviderSchema.V2, h.page.openEditor(h.page.state.value.generation, null)!!.schema)
         assertTrue(sent.filter { it.route == "list_model_providers" }.all { it.baseUrl == a || it.baseUrl == b })
     }
 
@@ -151,7 +185,7 @@ class ProviderPageTest {
         val h = Harness(this, conn(a))
         runCurrent()
         val editorA = h.page.state.first { it.generation > 0 && h.caps.current.value.version != null && !it.loading }
-            .let { h.page.openEditor(null)!! }
+            .let { h.page.openEditor(h.page.state.value.generation, null)!! }
         assertEquals(ProviderSchema.V2, editorA.schema)
         val save = backgroundScope.async { runCatching { h.page.create(editorA, twoEndpoints()) } }
         until("A's create to go out") { sent.any { it.route == "create_model_provider" } }
@@ -165,7 +199,7 @@ class ProviderPageTest {
         assertEquals(listOf(a), sent.filter { it.route == "create_model_provider" }.map { it.baseUrl })
         // …and what it showed is not B's: B's Add still opens as V2.
         assertNull(h.page.state.value.schema)
-        assertEquals(ProviderSchema.V2, h.page.openEditor(null)!!.schema)
+        assertEquals(ProviderSchema.V2, h.page.openEditor(h.page.state.value.generation, null)!!.schema)
     }
 
     @Test
@@ -212,7 +246,7 @@ class ProviderPageTest {
         runCurrent()
         val shown = h.page.state.first { it.providers.isNotEmpty() && h.caps.current.value.version != null }
         val row = shown.providers.single()
-        val editor = h.page.openEditor(row)!!
+        val editor = h.page.openEditor(shown.generation, row)!!
 
         // B is selected; its list is slow.
         h.connections.value = conn(b)
@@ -253,7 +287,7 @@ class ProviderPageTest {
         val h = Harness(this, conn(a))
         runCurrent()
         h.page.state.first { h.caps.current.value.version != null && !it.loading }
-        val editor = h.page.openEditor(null)!!
+        val editor = h.page.openEditor(h.page.state.value.generation, null)!!
         assertEquals(ProviderSchema.V2, editor.schema)
         try {
             h.page.create(editor, twoEndpoints())
@@ -267,6 +301,118 @@ class ProviderPageTest {
         h.page.state.first { !it.loading }
         assertEquals(ProviderSchema.V1, h.page.state.value.schema)
         h.page.closeEditor()
-        assertEquals(ProviderSchema.V1, h.page.openEditor(null)!!.schema)
+        assertEquals(ProviderSchema.V1, h.page.openEditor(h.page.state.value.generation, null)!!.schema)
+    }
+
+    @Test
+    fun `A to B to A while the page saw none of it still drops the first visit's list`() = runTest {
+        val firstVisit = CompletableDeferred<Pair<HttpStatusCode, String>>()
+        var firstVisitLasts = true
+        answer(a, "list_model_providers", { if (firstVisitLasts) firstVisit.await() else HttpStatusCode.OK to "[]" })
+        answer(b, "list_model_providers", ok("[]"))
+        versions[conn(a).identity] = "0.50.1"
+        versions[conn(b).identity] = "0.50.1"
+        val paused = PausedDispatcher()
+        val pageScope = CoroutineScope(SupervisorJob() + paused)
+        val h = Harness(this, conn(a), pageScope)
+        drainUntil(paused, "A's first list") { listsTo(a) >= 1 && h.caps.current.value.version != null }
+        drainUntil(paused, "the page on A's confirmed session") { h.page.state.value.generation == h.caps.current.value.session }
+        val firstSession = h.page.state.value.generation
+
+        // The page's collector is held: it sees nothing of A → B → A but, conflated, the end.
+        h.connections.value = conn(b)
+        runCurrent()
+        firstVisitLasts = false
+        h.connections.value = conn(a)
+        runCurrent()
+        assertTrue(h.caps.current.value.session > firstSession)
+        firstVisit.complete(HttpStatusCode.OK to v1Rows)
+        drainUntil(paused, "the second visit's list") { listsTo(a) >= 2 && !h.page.state.value.loading && h.page.state.value.generation != firstSession }
+        // Counterfactual: a session named by the page's own counter (or by connection and
+        // version) is still "valid" here, and the first visit's V1 rows land on this one.
+        assertTrue(h.page.state.value.providers.isEmpty())
+        assertNull(h.page.state.value.schema)
+        assertEquals(h.caps.current.value.session, h.page.state.value.generation)
+        pageScope.coroutineContext[kotlinx.coroutines.Job]!!.cancel()
+    }
+
+    @Test
+    fun `a tap on the previous server's row opens nothing, while the next one's list is pending or failed`() = runTest {
+        answer(a, "list_model_providers", ok(v1Rows))
+        val bList = CompletableDeferred<Pair<HttpStatusCode, String>>()
+        answer(b, "list_model_providers", held(bList))
+        answer(b, "update_model_provider", ok("""{"affectedRunningSessions":0}"""))
+        versions[conn(a).identity] = "0.50.0"
+        versions[conn(b).identity] = "0.50.1"
+        val h = Harness(this, conn(a))
+        runCurrent()
+        val shown = h.page.state.first { it.providers.isNotEmpty() && it.generation == h.caps.current.value.session }
+        val row = shown.providers.single()
+
+        h.connections.value = conn(b)
+        runCurrent()
+        h.page.state.first { it.generation != shown.generation }
+        // A's edit callback, delivered now: B has the same id, but nothing opens.
+        // Counterfactual: stamped with B's session, the editor saves over B's provider 1.
+        assertNull(h.page.openEditor(shown.generation, row))
+        assertNull(h.page.state.value.editor)
+        // Nor a row the current session did not list, nor once B's list has failed.
+        assertNull(h.page.openEditor(h.page.state.value.generation, row))
+        bList.complete(HttpStatusCode.InternalServerError to """{"code":"database_error","message":"x"}""")
+        h.page.state.first { it.error != null }
+        assertNull(h.page.openEditor(shown.generation, row))
+        assertNull(h.page.openEditor(h.page.state.value.generation, row))
+        assertTrue(sent.none { it.baseUrl == b && it.route != "list_model_providers" })
+    }
+
+    @Test
+    fun `a failed delete keeps the newer list, in the same session and after a switch`() = runTest {
+        val rowsV1 = """[{"id":1,"name":"One","api_key_masked":"","endpoints":[],"models":[],"bound_agents":[]},
+            {"id":2,"name":"Two","api_key_masked":"","endpoints":[],"models":[],"bound_agents":[]}]"""
+        val rowsV2 = rowsV1.replace("\"Two\"", "\"Two, saved meanwhile\"")
+        var listed = rowsV1
+        answer(a, "list_model_providers", { HttpStatusCode.OK to listed })
+        val firstDelete = CompletableDeferred<Pair<HttpStatusCode, String>>()
+        val secondDelete = CompletableDeferred<Pair<HttpStatusCode, String>>()
+        answer(a, "delete_model_provider", held(firstDelete), held(secondDelete))
+        answer(b, "list_model_providers", ok("[]"))
+        versions[conn(a).identity] = "0.50.1"
+        versions[conn(b).identity] = "0.50.1"
+        val h = Harness(this, conn(a))
+        runCurrent()
+        val shown = h.page.state.first { it.providers.size == 2 && it.generation == h.caps.current.value.session && !it.loading }
+        val one = shown.providers.first { it.id == 1 }
+
+        // Same session: the delete is out; the row stays, marked pending.
+        val del = backgroundScope.async { runCatching { h.page.delete(shown.generation, one) } }
+        until("the delete to go out") { sent.any { it.route == "delete_model_provider" } }
+        assertEquals(setOf(1), h.page.state.value.deleting)
+        assertEquals(2, h.page.state.value.providers.size)
+        // A newer list arrives meanwhile (provider 2 was saved elsewhere)…
+        listed = rowsV2
+        h.page.reload()
+        h.page.state.first { s -> s.providers.any { it.name == "Two, saved meanwhile" } }
+        // …then the delete fails.
+        firstDelete.complete(HttpStatusCode.InternalServerError to """{"code":"database_error","message":"x"}""")
+        assertTrue(del.await().isFailure)
+        val after = h.page.state.value
+        // Counterfactual: restoring the pre-delete rows resurrects "Two" as it was.
+        assertEquals(listOf("One", "Two, saved meanwhile"), after.providers.map { it.name })
+        assertTrue(after.deleting.isEmpty())
+        assertTrue(after.error != null)
+
+        // After a switch: a delete started on A that fails once B is shown touches nothing of B's.
+        val again = after.providers.first { it.id == 1 }
+        val del2 = backgroundScope.async { runCatching { h.page.delete(after.generation, again) } }
+        until("the second delete to go out") { sent.count { it.route == "delete_model_provider" } == 2 }
+        h.connections.value = conn(b)
+        runCurrent()
+        val onB = h.page.state.first { it.generation != after.generation && !it.loading && h.caps.current.value.version != null }
+        secondDelete.complete(HttpStatusCode.InternalServerError to """{"code":"database_error","message":"x"}""")
+        assertTrue(del2.await().isFailure)
+        runCurrent()
+        assertEquals(onB.providers, h.page.state.value.providers)
+        assertTrue(h.page.state.value.deleting.isEmpty())
+        assertNull(h.page.state.value.error)
     }
 }

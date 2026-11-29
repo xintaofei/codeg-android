@@ -39,8 +39,10 @@ class ModelProvidersViewModel @Inject constructor(
 
     fun load() = page.reload()
 
-    fun openEditor(existing: ProviderView?) {
-        page.openEditor(existing)
+    /** Open an editor from a page rendered under session [generation]: nothing opens when
+     *  that session is gone or [existing] is not one of its rows. */
+    fun openEditor(generation: Long, existing: ProviderView?) {
+        page.openEditor(generation, existing)
     }
 
     fun closeEditor() = page.closeEditor()

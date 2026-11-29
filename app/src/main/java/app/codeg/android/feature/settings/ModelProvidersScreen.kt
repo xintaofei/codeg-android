@@ -43,6 +43,7 @@ import androidx.compose.runtime.toMutableStateList
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
@@ -104,7 +105,7 @@ fun ModelProvidersContent(viewModel: ModelProvidersViewModel = hiltViewModel()) 
                     item("empty") { Box(Modifier.fillMaxWidth().padding(40.dp), contentAlignment = Alignment.Center) { EmptyState(Icons.Rounded.Memory, stringResource(R.string.providers_empty_title), stringResource(R.string.providers_empty_subtitle)) } }
                 }
                 // V2: one flat list — a provider is for whichever agents talk its formats.
-                items(v2, key = { "v2-${it.id}" }) { p -> ProviderRow(p, onEdit = { viewModel.openEditor(p) }, onDelete = { viewModel.delete(generation, p) }) }
+                items(v2, key = { "v2-${it.id}" }) { p -> ProviderRow(p, pending = p.id in ui.deleting, onEdit = { viewModel.openEditor(generation, p) }, onDelete = { viewModel.delete(generation, p) }) }
                 // V1: one provider per agent type, grouped by it.
                 for (agent in viewModel.supportedAgents) {
                     val group = v1.filter { it.legacyAgentType == agent }
@@ -112,14 +113,14 @@ fun ModelProvidersContent(viewModel: ModelProvidersViewModel = hiltViewModel()) 
                         item("h-${agent.wire}") {
                             Text(agent.displayName, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = colors.textTertiary, modifier = Modifier.padding(start = 8.dp, top = 8.dp))
                         }
-                        items(group, key = { "v1-${it.id}" }) { p -> ProviderRow(p, onEdit = { viewModel.openEditor(p) }, onDelete = { viewModel.delete(generation, p) }) }
+                        items(group, key = { "v1-${it.id}" }) { p -> ProviderRow(p, pending = p.id in ui.deleting, onEdit = { viewModel.openEditor(generation, p) }, onDelete = { viewModel.delete(generation, p) }) }
                     }
                 }
             }
         }
         if (!(ui.loading && ui.providers.isEmpty())) {
             FloatingActionButton(
-                onClick = { viewModel.openEditor(null) },
+                onClick = { viewModel.openEditor(generation, null) },
                 modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
                 containerColor = colors.accent,
                 contentColor = colors.onAccent,
@@ -151,13 +152,14 @@ fun ModelProvidersContent(viewModel: ModelProvidersViewModel = hiltViewModel()) 
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ProviderRow(p: ProviderView, onEdit: () -> Unit, onDelete: () -> Unit) {
+private fun ProviderRow(p: ProviderView, pending: Boolean, onEdit: () -> Unit, onDelete: () -> Unit) {
     val colors = CodegTheme.colors
     var menu by remember { mutableStateOf(false) }
     Box {
         Column(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(colors.bgElevated.copy(alpha = 0.5f))
-                .combinedClickable(onClick = onEdit, onLongClick = { menu = true }).padding(14.dp),
+            // A row whose delete is in flight stays listed, dimmed and inert.
+            Modifier.fillMaxWidth().alpha(if (pending) 0.45f else 1f).clip(RoundedCornerShape(12.dp)).background(colors.bgElevated.copy(alpha = 0.5f))
+                .combinedClickable(enabled = !pending, onClick = onEdit, onLongClick = { menu = true }).padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             Text(p.name, fontSize = 15.sp, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)

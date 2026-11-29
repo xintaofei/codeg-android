@@ -431,4 +431,36 @@ class ServerCapabilitiesTest {
         runCurrent()
         assertNull(slot.value.value)
     }
+
+    @Test
+    fun `every connection change and every newly confirmed version is a new session`() = runTest {
+        val h = harness(conn())
+        val checkingA = h.caps.current.value.session
+        h.health.answerLast("0.50.1")
+        runCurrent()
+        val confirmedA = h.caps.current.value.session
+        assertTrue(confirmedA > checkingA)
+        // A re-check confirming the same version is the same session.
+        h.caps.recheck()
+        runCurrent()
+        assertEquals(confirmedA, h.caps.current.value.session)
+        h.health.answerLast("0.50.1")
+        runCurrent()
+        assertEquals(confirmedA, h.caps.current.value.session)
+        // A → B → A: never the first A's number again.
+        h.connections.value = conn(id = "p2")
+        runCurrent()
+        h.connections.value = conn()
+        runCurrent()
+        h.health.answerLast("0.50.1")
+        runCurrent()
+        assertTrue(h.caps.current.value.session > confirmedA + 1)
+        // A same-address upgrade is a new session too.
+        val before = h.caps.current.value.session
+        h.caps.recheck()
+        runCurrent()
+        h.health.answerLast("0.51.0")
+        runCurrent()
+        assertTrue(h.caps.current.value.session > before)
+    }
 }
