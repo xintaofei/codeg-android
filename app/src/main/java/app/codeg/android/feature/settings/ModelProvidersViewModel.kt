@@ -1,13 +1,22 @@
 package app.codeg.android.feature.settings
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import app.codeg.android.R
+import app.codeg.android.core.data.CapabilityState
+import app.codeg.android.core.data.ServerCapabilities
+import app.codeg.android.core.data.ServerFeature
 import app.codeg.android.core.data.ServerRepository
 import app.codeg.android.core.model.AgentType
-import app.codeg.android.core.model.ModelProviderInfo
+import app.codeg.android.core.model.ProviderSchema
+import app.codeg.android.core.model.ProviderView
+import app.codeg.android.core.model.ProviderWriteResult
+import app.codeg.android.core.model.sniffedSchema
 import app.codeg.android.core.network.CodegClient
-import app.codeg.android.core.network.displayMessage
+import app.codeg.android.core.network.userMessage
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -16,10 +25,17 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
-/** CRUD for custom model providers (OpenAI-compatible endpoints), grouped by agent. */
+/**
+ * CRUD for model providers, in whichever shape the server has them: V1 (≤ 0.50.0, one
+ * provider per agent type, grouped by agent) or V2 (≥ 0.50.1, one base URL per message
+ * format, a flat list). The list is decoded per element; a write goes in the shape the list
+ * showed, else the version's, and a 422 for the other shape is retried once in it.
+ */
 @HiltViewModel
 class ModelProvidersViewModel @Inject constructor(
     private val repository: ServerRepository,
+    private val capabilities: ServerCapabilities,
+    @ApplicationContext private val appContext: Context,
 ) : ViewModel() {
 
     private val _ui = MutableStateFlow(ModelProvidersUiState())
@@ -36,51 +52,98 @@ class ModelProvidersViewModel @Inject constructor(
                 val profile = repository.selectedProfile.first() ?: throw IllegalStateException("No server selected")
                 val c = repository.client(profile) ?: throw IllegalStateException("Missing token")
                 client = c
-                _ui.update { it.copy(loading = false, providers = c.listModelProviders(), error = null) }
+                val providers = c.listModelProviders()
+                _ui.update {
+                    it.copy(
+                        loading = false,
+                        providers = providers,
+                        // A list that shows a shape settles it; an empty one keeps what a write
+                        // last learned.
+                        schema = providers.sniffedSchema() ?: it.schema,
+                        error = null,
+                    )
+                }
             } catch (e: Exception) {
-                _ui.update { it.copy(loading = false, error = e.displayMessage()) }
+                _ui.update { it.copy(loading = false, error = e.userMessage(appContext)) }
             }
         }
     }
 
-    fun save(existing: ModelProviderInfo?, name: String, apiUrl: String, apiKey: String, agentType: AgentType, model: String?) {
-        val c = client ?: return
+    /** The shape to write in: the list's, else the version's (V2 from 0.50.1), else V1. A
+     *  wrong guess costs one 422 and a retry. */
+    private fun writeSchema(): ProviderSchema = _ui.value.schema
+        ?: if (capabilities.state(ServerFeature.MODEL_PROVIDER_V2) == CapabilityState.SUPPORTED) ProviderSchema.V2 else ProviderSchema.V1
+
+    /** The editor to show: the shape a write would go in. */
+    val editorSchema: ProviderSchema get() = writeSchema()
+
+    fun saveV2(existing: ProviderView?, form: ProviderFormV2, onResult: (String?) -> Unit) {
+        ProviderForms.problem(form, creating = existing == null)?.let { return onResult(problemText(it)) }
+        write(onResult) { c ->
+            if (existing == null) c.createModelProvider(ProviderForms.create(form), writeSchema())
+            else c.updateModelProvider(ProviderForms.update(existing, form), writeSchema())
+        }
+    }
+
+    fun saveV1(existing: ProviderView?, form: ProviderFormV1, onResult: (String?) -> Unit) {
+        write(onResult) { c ->
+            if (existing == null) c.createModelProvider(ProviderForms.create(form), writeSchema())
+            else c.updateModelProvider(ProviderForms.update(existing, form), writeSchema())
+        }
+    }
+
+    private fun write(onResult: (String?) -> Unit, send: suspend (CodegClient) -> ProviderWriteResult) {
+        val c = client ?: return onResult(appContext.getString(R.string.server_none_selected))
         viewModelScope.launch {
             try {
-                if (existing == null) {
-                    c.createModelProvider(name.trim(), apiUrl.trim(), apiKey, agentType, model?.trim()?.ifEmpty { null })
-                } else {
-                    c.updateModelProvider(
-                        existing.id,
-                        name = name.trim(),
-                        apiUrl = apiUrl.trim(),
-                        apiKey = apiKey.ifEmpty { null },
-                        agentType = agentType,
-                        model = model?.trim(),
+                val result = send(c)
+                _ui.update {
+                    it.copy(
+                        schema = result.schema,
+                        notice = result.affectedRunningSessions.takeIf { n -> n > 0 }?.let { n ->
+                            appContext.resources.getQuantityString(R.plurals.providers_affected_sessions, n, n)
+                        },
                     )
                 }
                 load()
+                onResult(null)
             } catch (e: Exception) {
-                _ui.update { it.copy(error = e.displayMessage()) }
+                onResult(e.userMessage(appContext))
             }
         }
     }
 
-    fun delete(provider: ModelProviderInfo) {
+    fun delete(provider: ProviderView) {
         val c = client ?: return
         val previous = _ui.value.providers
         _ui.update { it.copy(providers = it.providers.filterNot { p -> p.id == provider.id }) }
         viewModelScope.launch {
-            runCatching { c.deleteModelProvider(provider.id) }.onFailure { e -> _ui.update { it.copy(providers = previous, error = e.displayMessage()) } }
+            runCatching { c.deleteModelProvider(provider.id) }
+                .onFailure { e -> _ui.update { it.copy(providers = previous, error = e.userMessage(appContext)) } }
         }
     }
+
+    fun dismissNotice() = _ui.update { it.copy(notice = null, error = null) }
+
+    private fun problemText(p: ProviderFormProblem): String = appContext.getString(
+        when (p) {
+            ProviderFormProblem.NAME_REQUIRED -> R.string.providers_name_required
+            ProviderFormProblem.API_KEY_REQUIRED -> R.string.providers_api_key_required
+            ProviderFormProblem.ENDPOINT_REQUIRED -> R.string.providers_endpoint_required
+            ProviderFormProblem.ENDPOINT_URL_INVALID -> R.string.providers_endpoint_url_invalid
+        },
+    )
 }
 
 data class ModelProvidersUiState(
-    val providers: List<ModelProviderInfo> = emptyList(),
+    val providers: List<ProviderView> = emptyList(),
+    /** The shape the server's providers are in, once known (the list, or a write). */
+    val schema: ProviderSchema? = null,
     val loading: Boolean = false,
     val error: String? = null,
+    /** A save went through but running sessions must reconnect to pick it up. */
+    val notice: String? = null,
 ) {
-    /** Supported agent types for model providers (iOS `modelProviderSupported`). */
+    /** Agent types a V1 provider can be for (iOS `modelProviderSupported`). */
     val supportedAgents: List<AgentType> = listOf(AgentType.CLAUDE_CODE, AgentType.CODEX, AgentType.GEMINI)
 }

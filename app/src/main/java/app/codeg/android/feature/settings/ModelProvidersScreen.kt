@@ -6,6 +6,11 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -14,6 +19,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
@@ -23,6 +29,7 @@ import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -32,6 +39,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.toMutableStateList
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,7 +59,11 @@ import app.codeg.android.core.designsystem.component.LoadingView
 import app.codeg.android.core.designsystem.component.SecretField
 import app.codeg.android.core.designsystem.theme.CodegTheme
 import app.codeg.android.core.model.AgentType
-import app.codeg.android.core.model.ModelProviderInfo
+import app.codeg.android.core.model.ProviderBinding
+import app.codeg.android.core.model.ProviderEndpoint
+import app.codeg.android.core.model.ProviderProtocol
+import app.codeg.android.core.model.ProviderSchema
+import app.codeg.android.core.model.ProviderView
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -59,21 +71,43 @@ fun ModelProvidersContent(viewModel: ModelProvidersViewModel = hiltViewModel()) 
     val ui by viewModel.ui.collectAsStateWithLifecycle()
     val colors = CodegTheme.colors
     var editor by remember { mutableStateOf<ProviderEditorTarget?>(null) }
+    val v2 = ui.providers.filter { it.schema == ProviderSchema.V2 }.sortedBy { it.name.lowercase() }
+    val v1 = ui.providers.filter { it.schema == ProviderSchema.V1 }
 
     Box(Modifier.fillMaxSize()) {
         when {
             ui.loading && ui.providers.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { LoadingView(stringResource(R.string.common_loading)) }
             else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 88.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (ui.providers.isEmpty() && !ui.loading) {
+                (ui.error ?: ui.notice)?.let { message ->
+                    item("banner") {
+                        val isError = ui.error != null
+                        Row(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                                .background((if (isError) colors.danger else colors.accent).copy(alpha = 0.12f))
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(message, fontSize = 12.sp, color = if (isError) colors.danger else colors.textSecondary, modifier = Modifier.weight(1f))
+                            if (isError) {
+                                Text(stringResource(R.string.common_retry), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = colors.accent, modifier = Modifier.clickable { viewModel.load() })
+                            }
+                            Icon(Icons.Rounded.Close, stringResource(R.string.common_dismiss), tint = colors.textTertiary, modifier = Modifier.padding(start = 2.dp).clickable { viewModel.dismissNotice() })
+                        }
+                    }
+                }
+                if (ui.providers.isEmpty() && !ui.loading && ui.error == null) {
                     item("empty") { Box(Modifier.fillMaxWidth().padding(40.dp), contentAlignment = Alignment.Center) { EmptyState(Icons.Rounded.Memory, stringResource(R.string.providers_empty_title), stringResource(R.string.providers_empty_subtitle)) } }
                 }
+                // V2: one flat list — a provider is for whichever agents talk its formats.
+                items(v2, key = { "v2-${it.id}" }) { p -> ProviderRow(p, onEdit = { editor = ProviderEditorTarget(p) }, onDelete = { viewModel.delete(p) }) }
+                // V1: one provider per agent type, grouped by it.
                 for (agent in ui.supportedAgents) {
-                    val group = ui.providers.filter { it.agentType == agent }
+                    val group = v1.filter { it.legacyAgentType == agent }
                     if (group.isNotEmpty()) {
                         item("h-${agent.wire}") {
                             Text(agent.displayName, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = colors.textTertiary, modifier = Modifier.padding(start = 8.dp, top = 8.dp))
                         }
-                        items(group, key = { it.id }) { p -> ProviderRow(p, onEdit = { editor = ProviderEditorTarget(p) }, onDelete = { viewModel.delete(p) }) }
+                        items(group, key = { "v1-${it.id}" }) { p -> ProviderRow(p, onEdit = { editor = ProviderEditorTarget(p) }, onDelete = { viewModel.delete(p) }) }
                     }
                 }
             }
@@ -89,20 +123,28 @@ fun ModelProvidersContent(viewModel: ModelProvidersViewModel = hiltViewModel()) 
     }
 
     editor?.let { target ->
-        ProviderEditor(
-            existing = target.provider,
-            supportedAgents = ui.supportedAgents,
-            onDismiss = { editor = null },
-            onSave = { name, url, key, agent, model -> viewModel.save(target.provider, name, url, key, agent, model); editor = null },
-        )
+        val schema = target.provider?.schema ?: viewModel.editorSchema
+        when (schema) {
+            ProviderSchema.V2 -> ProviderEditorV2(
+                existing = target.provider,
+                onDismiss = { editor = null },
+                onSave = { form, onErr -> viewModel.saveV2(target.provider, form) { err -> if (err == null) editor = null else onErr(err) } },
+            )
+            ProviderSchema.V1 -> ProviderEditorV1(
+                existing = target.provider,
+                supportedAgents = ui.supportedAgents,
+                onDismiss = { editor = null },
+                onSave = { form, onErr -> viewModel.saveV1(target.provider, form) { err -> if (err == null) editor = null else onErr(err) } },
+            )
+        }
     }
 }
 
-private data class ProviderEditorTarget(val provider: ModelProviderInfo?)
+private data class ProviderEditorTarget(val provider: ProviderView?)
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ProviderRow(p: ModelProviderInfo, onEdit: () -> Unit, onDelete: () -> Unit) {
+private fun ProviderRow(p: ProviderView, onEdit: () -> Unit, onDelete: () -> Unit) {
     val colors = CodegTheme.colors
     var menu by remember { mutableStateOf(false) }
     Box {
@@ -112,7 +154,20 @@ private fun ProviderRow(p: ModelProviderInfo, onEdit: () -> Unit, onDelete: () -
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             Text(p.name, fontSize = 15.sp, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(p.apiUrl, fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = colors.textTertiary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            when (p.schema) {
+                ProviderSchema.V1 -> p.legacyApiUrl?.let {
+                    Text(it, fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = colors.textTertiary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                ProviderSchema.V2 -> for (e in p.endpoints) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            providerProtocolLabel(e.protocol), fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = colors.accent, maxLines = 1,
+                            modifier = Modifier.clip(RoundedCornerShape(50)).background(colors.accent.copy(alpha = 0.14f)).padding(horizontal = 6.dp, vertical = 1.dp),
+                        )
+                        Text(e.baseUrl, fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = colors.textTertiary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
             if (p.apiKeyMasked.isNotEmpty()) Text(p.apiKeyMasked, fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = colors.textTertiary)
         }
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
@@ -121,27 +176,29 @@ private fun ProviderRow(p: ModelProviderInfo, onEdit: () -> Unit, onDelete: () -
     }
 }
 
+/** The V1 editor (server ≤ 0.50.0): one agent type, its URL and model — as it always was. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ProviderEditor(
-    existing: ModelProviderInfo?,
+private fun ProviderEditorV1(
+    existing: ProviderView?,
     supportedAgents: List<AgentType>,
     onDismiss: () -> Unit,
-    onSave: (String, String, String, AgentType, String?) -> Unit,
+    onSave: (ProviderFormV1, (String) -> Unit) -> Unit,
 ) {
     val colors = CodegTheme.colors
     var name by remember { mutableStateOf(existing?.name ?: "") }
-    var url by remember { mutableStateOf(existing?.apiUrl ?: "") }
+    var url by remember { mutableStateOf(existing?.legacyApiUrl ?: "") }
     var key by remember { mutableStateOf("") }
-    var agent by remember { mutableStateOf(existing?.agentType ?: supportedAgents.first()) }
-    var model by remember { mutableStateOf(existing?.model ?: "") }
+    var agent by remember { mutableStateOf(existing?.legacyAgentType ?: supportedAgents.first()) }
+    var model by remember { mutableStateOf(existing?.legacyModel ?: "") }
     var agentMenu by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (existing == null) stringResource(R.string.providers_new_title) else stringResource(R.string.providers_edit_title)) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 CodegTextField(name, { name = it }, label = stringResource(R.string.server_name))
                 CodegTextField(url, { url = it }, label = stringResource(R.string.providers_api_url), mono = true)
                 SecretField(key, { key = it }, label = if (existing == null) stringResource(R.string.providers_api_key) else stringResource(R.string.providers_api_key_keep))
@@ -152,16 +209,7 @@ private fun ProviderEditor(
                         readOnly = true,
                         label = { Text(stringResource(R.string.providers_agent)) },
                         trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = agentMenu) },
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = colors.accent,
-                            unfocusedBorderColor = colors.surfaceStroke,
-                            focusedLabelColor = colors.accent,
-                            unfocusedLabelColor = colors.textTertiary,
-                            focusedTextColor = colors.textPrimary,
-                            unfocusedTextColor = colors.textPrimary,
-                            focusedTrailingIconColor = colors.textTertiary,
-                            unfocusedTrailingIconColor = colors.textTertiary,
-                        ),
+                        colors = dropdownColors(),
                         modifier = Modifier.menuAnchor(MenuAnchorType.PrimaryNotEditable).fillMaxWidth(),
                     )
                     ExposedDropdownMenu(expanded = agentMenu, onDismissRequest = { agentMenu = false }) {
@@ -171,12 +219,174 @@ private fun ProviderEditor(
                     }
                 }
                 CodegTextField(model, { model = it }, label = stringResource(R.string.providers_model_optional), mono = true)
+                error?.let { Text(it, fontSize = 13.sp, color = colors.danger) }
             }
         },
         confirmButton = {
-            TextButton(onClick = { onSave(name, url, key, agent, model.ifBlank { null }) }, enabled = name.isNotBlank() && url.isNotBlank()) { Text(stringResource(R.string.common_save)) }
+            TextButton(
+                onClick = { error = null; onSave(ProviderFormV1(name, url, key, agent, model.ifBlank { null })) { error = it } },
+                enabled = name.isNotBlank() && url.isNotBlank(),
+            ) { Text(stringResource(R.string.common_save)) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) } },
         containerColor = colors.bgElevated,
+    )
+}
+
+/**
+ * The V2 editor (server ≥ 0.50.1), the minimal one: name, key (required to create, kept
+ * when left blank on an edit), one base URL per message format, and the model ids.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ProviderEditorV2(
+    existing: ProviderView?,
+    onDismiss: () -> Unit,
+    onSave: (ProviderFormV2, (String) -> Unit) -> Unit,
+) {
+    val colors = CodegTheme.colors
+    var name by remember { mutableStateOf(existing?.name ?: "") }
+    var key by remember { mutableStateOf("") }
+    val endpoints = remember {
+        (existing?.endpoints ?: listOf(ProviderEndpoint(ProviderProtocol.OpenAiChat, ""))).toMutableStateList()
+    }
+    val models = remember { existing?.models.orEmpty().map { it.id }.toMutableStateList() }
+    var newModel by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    var saving by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (existing == null) stringResource(R.string.providers_new_title) else stringResource(R.string.providers_edit_title)) },
+        text = {
+            Column(Modifier.heightIn(max = 560.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                CodegTextField(name, { name = it }, label = stringResource(R.string.server_name))
+                SecretField(key, { key = it }, label = if (existing == null) stringResource(R.string.providers_api_key) else stringResource(R.string.providers_api_key_keep))
+
+                Text(stringResource(R.string.providers_endpoints), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = colors.textSecondary)
+                Text(stringResource(R.string.providers_endpoints_hint), fontSize = 11.sp, color = colors.textTertiary)
+                endpoints.forEachIndexed { index, endpoint ->
+                    EndpointRow(
+                        endpoint = endpoint,
+                        // A format already used by another row is not offered again.
+                        available = ProviderProtocol.KNOWN.filter { p -> p == endpoint.protocol || endpoints.none { it.protocol == p } },
+                        onChange = { endpoints[index] = it },
+                        onRemove = { endpoints.removeAt(index) },
+                    )
+                }
+                val unused = ProviderProtocol.KNOWN.filter { p -> endpoints.none { it.protocol == p } }
+                if (unused.isNotEmpty()) {
+                    TextButton(onClick = { endpoints.add(ProviderEndpoint(unused.first(), "")) }) {
+                        Text(stringResource(R.string.providers_add_endpoint), color = colors.accent)
+                    }
+                }
+
+                Text(stringResource(R.string.providers_models), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = colors.textSecondary)
+                Text(stringResource(R.string.providers_models_hint), fontSize = 11.sp, color = colors.textTertiary)
+                models.forEachIndexed { index, id ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(id, fontFamily = FontFamily.Monospace, fontSize = 13.sp, color = colors.textPrimary, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        IconButton(onClick = { models.removeAt(index) }) {
+                            Icon(Icons.Rounded.Close, stringResource(R.string.providers_remove_model), tint = colors.textTertiary)
+                        }
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    CodegTextField(newModel, { newModel = it }, label = stringResource(R.string.providers_add_model_id), mono = true, modifier = Modifier.weight(1f))
+                    TextButton(
+                        onClick = {
+                            val id = newModel.trim()
+                            if (id.isNotEmpty() && id !in models) models.add(id)
+                            newModel = ""
+                        },
+                        enabled = newModel.isNotBlank(),
+                    ) { Text(stringResource(R.string.common_add)) }
+                }
+                error?.let { Text(it, fontSize = 13.sp, color = colors.danger) }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = !saving,
+                onClick = {
+                    error = null
+                    saving = true
+                    // A model id typed but not yet added still counts.
+                    val ids = models.toList() + listOfNotNull(newModel.trim().takeIf { it.isNotEmpty() })
+                    onSave(ProviderFormV2(name, key, endpoints.toList(), ids)) { error = it; saving = false }
+                },
+            ) { Text(stringResource(R.string.common_save)) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) } },
+        containerColor = colors.bgElevated,
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun EndpointRow(
+    endpoint: ProviderEndpoint,
+    available: List<ProviderProtocol>,
+    onChange: (ProviderEndpoint) -> Unit,
+    onRemove: () -> Unit,
+) {
+    val colors = CodegTheme.colors
+    var menu by remember { mutableStateOf(false) }
+    val known = endpoint.protocol !is ProviderProtocol.Unknown
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(colors.textPrimary.copy(alpha = 0.04f)).padding(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (known) {
+                ExposedDropdownMenuBox(expanded = menu, onExpandedChange = { menu = it }, modifier = Modifier.weight(1f)) {
+                    OutlinedTextField(
+                        value = providerProtocolLabel(endpoint.protocol),
+                        onValueChange = {},
+                        readOnly = true,
+                        label = { Text(stringResource(R.string.providers_protocol)) },
+                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = menu) },
+                        colors = dropdownColors(),
+                        modifier = Modifier.menuAnchor(MenuAnchorType.PrimaryNotEditable).fillMaxWidth(),
+                    )
+                    ExposedDropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        available.forEach { p ->
+                            DropdownMenuItem(text = { Text(providerProtocolLabel(p)) }, onClick = { onChange(endpoint.copy(protocol = p)); menu = false })
+                        }
+                    }
+                }
+            } else {
+                // A format this build does not know: kept as it is, not edited here.
+                Text(providerProtocolLabel(endpoint.protocol), fontFamily = FontFamily.Monospace, fontSize = 13.sp, color = colors.textSecondary, modifier = Modifier.weight(1f))
+            }
+            IconButton(onClick = onRemove) {
+                Icon(Icons.Rounded.Close, stringResource(R.string.providers_remove_endpoint), tint = colors.textTertiary)
+            }
+        }
+        if (known) {
+            CodegTextField(endpoint.baseUrl, { onChange(endpoint.copy(baseUrl = it)) }, label = stringResource(R.string.providers_base_url), mono = true)
+            val agents = ProviderBinding.agentsTalking(endpoint.protocol)
+            Text(
+                if (agents.isEmpty()) stringResource(R.string.providers_usable_by_none)
+                else stringResource(R.string.providers_usable_by, agents.joinToString(", ") { it.displayName }),
+                fontSize = 11.sp, color = colors.textTertiary,
+            )
+        } else {
+            Text(endpoint.baseUrl, fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = colors.textTertiary)
+        }
+    }
+}
+
+@Composable
+private fun dropdownColors() = with(CodegTheme.colors) {
+    OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = accent,
+        unfocusedBorderColor = surfaceStroke,
+        focusedLabelColor = accent,
+        unfocusedLabelColor = textTertiary,
+        focusedTextColor = textPrimary,
+        unfocusedTextColor = textPrimary,
+        focusedTrailingIconColor = textTertiary,
+        unfocusedTrailingIconColor = textTertiary,
     )
 }

@@ -308,6 +308,26 @@
     <string name="providers_api_key_keep">API 密钥（留空则保持不变）</string>
     <string name="providers_agent">智能体</string>
     <string name="providers_model_optional">模型（可选）</string>
+    <string name="providers_endpoints">API 端点</string>
+    <string name="providers_endpoints_hint">供应商支持的每种消息格式各填一个 Base URL；智能体按这些格式匹配供应商。</string>
+    <string name="providers_add_endpoint">添加端点</string>
+    <string name="providers_remove_endpoint">删除端点</string>
+    <string name="providers_protocol">消息格式</string>
+    <string name="providers_base_url">Base URL</string>
+    <string name="providers_usable_by">可用于：%1$s</string>
+    <string name="providers_usable_by_none">暂无智能体使用此格式。</string>
+    <string name="providers_models">模型</string>
+    <string name="providers_models_hint">该供应商提供的模型，会在各智能体的设置页中作为候选。</string>
+    <string name="providers_add_model_id">添加模型 ID</string>
+    <string name="providers_remove_model">删除模型</string>
+    <string name="providers_name_required">供应商名称不能为空。</string>
+    <string name="providers_api_key_required">API 密钥不能为空。</string>
+    <string name="providers_endpoint_required">至少需要一个填写了 Base URL 的端点。</string>
+    <string name="providers_endpoint_url_invalid">Base URL 必须以 http:// 或 https:// 开头，且不能带查询参数、片段或账号密码。</string>
+    <string name="providers_load_failed">加载模型供应商失败：%1$s</string>
+    <plurals name="providers_affected_sessions">
+        <item quantity="other">%d 个进行中的会话需重连以应用更改</item>
+    </plurals>
 
     <!-- ===== Settings · MCP ===== -->
     <string name="mcp_empty_title">暂无 MCP 服务器</string>
@@ -626,6 +646,16 @@
     <!-- Detail · model-provider picker -->
     <string name="agents_provider_none">该智能体未配置模型提供方。请在“设置 → 模型提供方”中添加。</string>
     <string name="agents_provider_endpoint">端点</string>
+    <string name="agents_provider_none_v2">没有供应商支持此智能体使用的消息格式，请先在「模型供应商」中添加。</string>
+    <string name="agents_provider_unusable">当前绑定的供应商已不提供该智能体可用的格式，请改选其他供应商。</string>
+    <string name="agents_provider_format_label">格式</string>
+    <string name="agents_footer_model_provider_v2">使用已配置模型供应商的端点和 API Key，模型在此处设置。</string>
+    <string name="agents_claude_fable_model">默认 Fable 模型</string>
+    <string name="agents_codex_models_desktop_only">该绑定的模型列表请在桌面端编辑。</string>
+    <string name="agents_binding_changed_title">绑定已在别处修改</string>
+    <string name="agents_binding_changed_body">打开此页后，这个智能体的模型供应商绑定已在别处修改。要用你的修改覆盖，还是放弃这次保存？</string>
+    <string name="agents_binding_overwrite">覆盖</string>
+    <string name="agents_binding_discard">放弃</string>
     <!-- Detail · advanced raw editor -->
     <string name="agents_custom_note">此 agent 在 codeg 桌面端注册。这里可以启用或停用它；启动命令、版本和图标都在桌面端管理。</string>
     <string name="agents_desktop_managed_note">此 agent 的设置在 codeg 桌面端管理。这里可以启用或停用它。</string>

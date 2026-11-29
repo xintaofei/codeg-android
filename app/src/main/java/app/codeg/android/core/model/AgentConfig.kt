@@ -369,6 +369,11 @@ data class AgentDraft(
     /** Raw config.json (`acp_update_agent_config`) — source of truth for structured fields. */
     val configText: String = "",
     val modelProviderId: Int? = null,
+    /** The bound provider's format, as the row stores it (server ≥ 0.50.1). */
+    val modelProviderProtocol: String? = null,
+    /** The binding's model value as the row stores it (server ≥ 0.50.1): the base the edited
+     *  slots are merged onto, so keys this app does not edit survive. */
+    val bindingModelRaw: String? = null,
 
     // Shared important
     val apiBaseUrl: String = "",
@@ -382,6 +387,8 @@ data class AgentDraft(
     val claudeDefaultHaikuModel: String = "",
     val claudeDefaultSonnetModel: String = "",
     val claudeDefaultOpusModel: String = "",
+    /** A binding-only slot (`fable`, server ≥ 0.50.1). */
+    val claudeDefaultFableModel: String = "",
     val claudeEffortLevel: ClaudeEffortLevel = ClaudeEffortLevel.DEFAULT,
 
     // Codex
@@ -501,6 +508,8 @@ data class AgentDraft(
                 configText = configText,
                 envText = EnvText.toText(env),
                 modelProviderId = agent.modelProviderId,
+                modelProviderProtocol = agent.modelProviderProtocol,
+                bindingModelRaw = agent.modelProviderModel,
                 openCodeAuthJsonText = agent.opencodeAuthJson ?: "",
                 codexConfigTomlText = codexToml,
                 codexAuthJsonText = codexAuth,
@@ -509,6 +518,12 @@ data class AgentDraft(
                 model = model,
             )
 
+            // A V2 binding (≥ 0.50.1) carries the model itself: its slots are what the panel
+            // edits. Without one (unbound, or a V1 server) the env/config keep reading them.
+            val bound = agent.modelProviderId != null
+            val bindingModel = agent.modelProviderModel?.takeIf { bound }
+            val bindingSlots = bindingModel?.let(ClaudeSlots::of)
+
             when (agent.agentType) {
                 AgentType.CLAUDE_CODE -> draft = draft.copy(
                     claudeAuthMode = when {
@@ -516,11 +531,12 @@ data class AgentDraft(
                         important.apiBaseUrl.isNotEmpty() || important.apiKey.isNotEmpty() -> ClaudeAuthMode.CUSTOM
                         else -> ClaudeAuthMode.OFFICIAL_SUBSCRIPTION
                     },
-                    claudeMainModel = important.claudeMainModel,
-                    claudeReasoningModel = important.claudeReasoningModel,
-                    claudeDefaultHaikuModel = important.claudeDefaultHaikuModel,
-                    claudeDefaultSonnetModel = important.claudeDefaultSonnetModel,
-                    claudeDefaultOpusModel = important.claudeDefaultOpusModel,
+                    claudeMainModel = bindingSlots?.main ?: important.claudeMainModel,
+                    claudeReasoningModel = bindingSlots?.reasoning ?: important.claudeReasoningModel,
+                    claudeDefaultHaikuModel = bindingSlots?.haiku ?: important.claudeDefaultHaikuModel,
+                    claudeDefaultSonnetModel = bindingSlots?.sonnet ?: important.claudeDefaultSonnetModel,
+                    claudeDefaultOpusModel = bindingSlots?.opus ?: important.claudeDefaultOpusModel,
+                    claudeDefaultFableModel = bindingSlots?.fable.orEmpty(),
                     claudeEffortLevel = important.claudeEffortLevel,
                 )
                 AgentType.CODEX -> draft = draft.copy(
@@ -533,6 +549,7 @@ data class AgentDraft(
                 )
                 AgentType.GEMINI -> draft = draft.copy(
                     geminiAuthMode = if (agent.modelProviderId != null) GeminiAuthMode.MODEL_PROVIDER else gemini.authMode,
+                    model = bindingModel ?: draft.model,
                     geminiApiKey = gemini.geminiApiKey,
                     googleApiKey = gemini.googleApiKey,
                     googleCloudProject = gemini.googleCloudProject,

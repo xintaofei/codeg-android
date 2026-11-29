@@ -42,6 +42,9 @@ sealed class ApiError(message: String) : Exception(message) {
         val reason: String? = null,
         val reasonDetail: String? = null,
         val i18nKey: String? = null,
+        /** The body as sent when it was not codeg's JSON envelope (axum's plain-text 422 for a
+         *  request body it could not deserialize, a proxy's page); null otherwise. */
+        val rawBody: String? = null,
     ) : ApiError(serverMessage)
 
     /** The response body could not be decoded into the expected shape. */

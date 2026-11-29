@@ -93,8 +93,15 @@ import app.codeg.android.core.model.EnabledFlag
 import app.codeg.android.core.model.EnabledSettingsBody
 import app.codeg.android.core.model.IdBody
 import app.codeg.android.core.model.ModelProviderInfo
-import app.codeg.android.core.model.CreateModelProviderBody
-import app.codeg.android.core.model.UpdateModelProviderBody
+import app.codeg.android.core.model.CreateModelProviderV2Body
+import app.codeg.android.core.model.UpdateModelProviderV2Body
+import app.codeg.android.core.model.ProviderBindingArgs
+import app.codeg.android.core.model.ProviderCreate
+import app.codeg.android.core.model.ProviderUpdate
+import app.codeg.android.core.model.ProviderSchema
+import app.codeg.android.core.model.ProviderShapeFlip
+import app.codeg.android.core.model.ProviderView
+import app.codeg.android.core.model.ProviderWriteResult
 import app.codeg.android.core.model.QuickMessage
 import app.codeg.android.core.model.QuickMessageCreateBody
 import app.codeg.android.core.model.QuickMessageReorderBody
@@ -174,6 +181,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.add
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
@@ -651,17 +659,60 @@ class CodegClient(
         send("set_delegation_settings", body)
     }
 
-    /** Custom OpenAI-compatible model endpoints. */
-    suspend fun listModelProviders(): List<ModelProviderInfo> =
-        decode(send("list_model_providers", encode(EmptyBody)), ListSerializer(ModelProviderInfo.serializer()))
+    /**
+     * The model providers, each element in whichever shape it came (`endpoints` present ⇒ V2,
+     * server ≥ 0.50.1). Decoded with the camelCase codec: a V2 element nests camelCase
+     * objects (`baseUrl`, `contextWindow`, `agentType`), which the snake_case codec's naming
+     * strategy would look up as `base_url` (see `CodecRulesTest`).
+     */
+    suspend fun listModelProviders(): List<ProviderView> =
+        decodeCamel(send("list_model_providers", encode(EmptyBody)), ListSerializer(ModelProviderInfo.serializer()))
+            .map { it.toView() }
 
-    suspend fun createModelProvider(name: String, apiUrl: String, apiKey: String, agentType: AgentType, model: String?) {
-        send("create_model_provider", encode(CreateModelProviderBody(name, apiUrl, apiKey, agentType, model)))
+    /** Create a provider in [schema]'s shape; a 422 that means the other shape is retried once
+     *  in it ([ProviderShapeFlip]). */
+    suspend fun createModelProvider(write: ProviderCreate, schema: ProviderSchema): ProviderWriteResult =
+        writeProvider("create_model_provider", ProviderShapeFlip.Op.CREATE, schema) { shape ->
+            when (shape) {
+                ProviderSchema.V2 -> write.v2?.let { encode(CreateModelProviderV2Body(it)) }
+                ProviderSchema.V1 -> write.v1?.let { encode(it) }
+            }
+        }
+
+    /** Update a provider in [schema]'s shape (see [createModelProvider]). */
+    suspend fun updateModelProvider(write: ProviderUpdate, schema: ProviderSchema): ProviderWriteResult =
+        writeProvider("update_model_provider", ProviderShapeFlip.Op.UPDATE, schema) { shape ->
+            when (shape) {
+                ProviderSchema.V2 -> write.v2?.let { encode(UpdateModelProviderV2Body(it)) }
+                ProviderSchema.V1 -> write.v1?.let { encode(it) }
+            }
+        }
+
+    private suspend fun writeProvider(
+        route: String,
+        op: ProviderShapeFlip.Op,
+        schema: ProviderSchema,
+        bodyFor: (ProviderSchema) -> String?,
+    ): ProviderWriteResult {
+        val first = bodyFor(schema) ?: throw IllegalArgumentException("No $schema body")
+        val (shape, text) = try {
+            schema to send(route, first)
+        } catch (e: ApiError.Server) {
+            if (!ProviderShapeFlip.shouldFlip(schema, op, e.status, e.rawBody)) throw e
+            val other = if (schema == ProviderSchema.V1) ProviderSchema.V2 else ProviderSchema.V1
+            // Refused while deserializing: nothing happened, so the other shape is safe to try.
+            val retry = bodyFor(other) ?: throw e
+            other to send(route, retry)
+        }
+        return ProviderWriteResult(shape, affectedRunningSessionsOf(text))
     }
 
-    suspend fun updateModelProvider(id: Int, name: String?, apiUrl: String?, apiKey: String?, agentType: AgentType?, model: String?) {
-        send("update_model_provider", encode(UpdateModelProviderBody(id, name, apiUrl, apiKey, agentType, model)))
-    }
+    /** `affectedRunningSessions` off an update's result (a create's has none). */
+    private fun affectedRunningSessionsOf(text: String): Int =
+        runCatching {
+            (CodegJson.camel.parseToJsonElement(text) as? JsonObject)
+                ?.get("affectedRunningSessions")?.let { (it as? JsonPrimitive)?.intOrNull }
+        }.getOrNull() ?: 0
 
     suspend fun deleteModelProvider(id: Int) {
         send("delete_model_provider", encode(IdBody(id)))
@@ -741,8 +792,11 @@ class CodegClient(
      * call (`acp_update_agent_env`) — used both by the enable toggle and the
      * detail/config editor. Pass the *live* enabled value (toggling is a separate op).
      */
-    suspend fun acpUpdateAgentEnv(agentType: AgentType, enabled: Boolean, env: Map<String, String>, modelProviderId: Int?) {
-        send("acp_update_agent_env", encode(UpdateAgentEnvBody(agentType, enabled, env, modelProviderId)))
+    suspend fun acpUpdateAgentEnv(agentType: AgentType, enabled: Boolean, env: Map<String, String>, binding: ProviderBindingArgs) {
+        send(
+            "acp_update_agent_env",
+            encode(UpdateAgentEnvBody(agentType, enabled, env, binding.providerId, binding.protocol, binding.model)),
+        )
     }
 
     /**
@@ -1285,8 +1339,12 @@ class CodegClient(
                 reason = parsed?.reason,
                 reasonDetail = parsed?.reasonDetail,
                 i18nKey = parsed?.i18nKey,
+                rawBody = body.takeIf { parsed == null && it.isNotBlank() }?.take(RAW_BODY_LIMIT),
             )
         }
+
+        /** How much of a non-envelope error body is kept ([ApiError.Server.rawBody]). */
+        private const val RAW_BODY_LIMIT = 4096
 
         /** Trim a trailing slash so `"$baseUrl/api/<name>"` never doubles up. */
         fun normalizeBaseUrl(raw: String): String =

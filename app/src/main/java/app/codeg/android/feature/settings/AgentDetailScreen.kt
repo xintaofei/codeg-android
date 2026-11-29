@@ -5,6 +5,8 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -85,7 +87,10 @@ import app.codeg.android.core.model.CursorConfig
 import app.codeg.android.core.model.CursorModelInfo
 import app.codeg.android.core.model.GeminiAuthMode
 import app.codeg.android.core.model.HermesProviderKind
-import app.codeg.android.core.model.ModelProviderInfo
+import app.codeg.android.core.model.BindingModelKeys
+import app.codeg.android.core.model.ProviderBinding
+import app.codeg.android.core.model.ProviderSchema
+import app.codeg.android.core.model.ProviderView
 import app.codeg.android.core.model.clineProviders
 import app.codeg.android.core.model.codexReasoningEffortOptions
 import app.codeg.android.core.model.hermesProvider
@@ -171,6 +176,26 @@ fun AgentDetailContent(
                 onSave = { viewModel.save(onClose) },
             )
         }
+    }
+
+    if (detail.bindingConflict) {
+        val colors = CodegTheme.colors
+        AlertDialog(
+            onDismissRequest = { viewModel.dismissBindingConflict() },
+            containerColor = colors.bgElevated,
+            title = { Text(stringResource(R.string.agents_binding_changed_title), color = colors.textPrimary) },
+            text = { Text(stringResource(R.string.agents_binding_changed_body), color = colors.textSecondary) },
+            confirmButton = {
+                TextButton(onClick = { viewModel.overwriteBinding() }) {
+                    Text(stringResource(R.string.agents_binding_overwrite), color = colors.danger)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.dismissBindingConflict() }) {
+                    Text(stringResource(R.string.agents_binding_discard), color = colors.textSecondary)
+                }
+            },
+        )
     }
 }
 
@@ -357,7 +382,10 @@ private fun SaveBar(canSave: Boolean, saving: Boolean, error: String?, onSave: (
 @Composable
 private fun ClaudeSection(state: AgentDetailState, vm: AgentsViewModel) {
     val d = state.draft
-    FormSection(stringResource(R.string.agents_section_configuration), footer = stringResource(claudeFooterRes(d.claudeAuthMode))) {
+    // On a V2 server (≥ 0.50.1) the model is the binding's: the slots are edited here.
+    val bindingSlots = d.claudeAuthMode == ClaudeAuthMode.MODEL_PROVIDER && state.providerSchema == ProviderSchema.V2
+    val footer = if (bindingSlots) R.string.agents_footer_model_provider_v2 else claudeFooterRes(d.claudeAuthMode)
+    FormSection(stringResource(R.string.agents_section_configuration), footer = stringResource(footer)) {
         SelectField(
             label = stringResource(R.string.agents_field_auth_mode),
             value = d.claudeAuthMode,
@@ -376,13 +404,16 @@ private fun ClaudeSection(state: AgentDetailState, vm: AgentsViewModel) {
             ClaudeAuthMode.MODEL_PROVIDER -> ProviderPicker(state, vm)
             ClaudeAuthMode.OFFICIAL_SUBSCRIPTION -> Unit
         }
-        if (d.claudeAuthMode != ClaudeAuthMode.MODEL_PROVIDER) {
+        if (d.claudeAuthMode != ClaudeAuthMode.MODEL_PROVIDER || bindingSlots) {
             CodegTextField(d.claudeMainModel, { v -> vm.editDraft { it.copy(claudeMainModel = v) } }, stringResource(R.string.agents_field_main_model), mono = true)
             CodegTextField(d.claudeReasoningModel, { v -> vm.editDraft { it.copy(claudeReasoningModel = v) } }, stringResource(R.string.agents_field_reasoning_model), mono = true)
             ExpandableGroup(stringResource(R.string.agents_claude_default_models)) {
                 CodegTextField(d.claudeDefaultHaikuModel, { v -> vm.editDraft { it.copy(claudeDefaultHaikuModel = v) } }, stringResource(R.string.agents_claude_haiku_model), mono = true)
                 CodegTextField(d.claudeDefaultSonnetModel, { v -> vm.editDraft { it.copy(claudeDefaultSonnetModel = v) } }, stringResource(R.string.agents_claude_sonnet_model), mono = true)
                 CodegTextField(d.claudeDefaultOpusModel, { v -> vm.editDraft { it.copy(claudeDefaultOpusModel = v) } }, stringResource(R.string.agents_claude_opus_model), mono = true)
+                if (bindingSlots) {
+                    CodegTextField(d.claudeDefaultFableModel, { v -> vm.editDraft { it.copy(claudeDefaultFableModel = v) } }, stringResource(R.string.agents_claude_fable_model), mono = true)
+                }
             }
         }
         SelectField(
@@ -432,7 +463,17 @@ private fun CodexSection(state: AgentDetailState, vm: AgentsViewModel) {
                     SecretField(d.apiKey, { v -> vm.editDraft { it.copy(apiKey = v) } }, stringResource(R.string.agents_field_api_key))
                     CodegTextField(d.model, { v -> vm.editDraft { it.copy(model = v) } }, stringResource(R.string.agents_field_model), mono = true)
                 }
-                CodexAuthMode.MODEL_PROVIDER -> ProviderPicker(state, vm)
+                CodexAuthMode.MODEL_PROVIDER -> {
+                    ProviderPicker(state, vm)
+                    // A V2 binding's model list is structured (customs / catalog): shown, not
+                    // edited here, and passed back as stored.
+                    if (state.providerSchema == ProviderSchema.V2 && d.modelProviderId != null) {
+                        BindingModelKeys.codexDefaultSlug(d.bindingModelRaw)?.let {
+                            ReadonlyRow(stringResource(R.string.agents_field_model), it)
+                        }
+                        Text(stringResource(R.string.agents_codex_models_desktop_only), fontSize = 12.sp, color = colors.textTertiary)
+                    }
+                }
                 CodexAuthMode.CHATGPT_SUBSCRIPTION -> Unit
             }
         }
@@ -500,9 +541,9 @@ private fun GeminiSection(state: AgentDetailState, vm: AgentsViewModel) {
             }
             GeminiAuthMode.MODEL_PROVIDER -> ProviderPicker(state, vm)
         }
-        // In model-provider mode the provider owns the model (it's scrubbed on save),
-        // so the provider summary shows it read-only instead of an editable field.
-        if (d.geminiAuthMode != GeminiAuthMode.MODEL_PROVIDER) {
+        // On a V1 server the provider owns the model (the summary shows it read-only); on V2
+        // (≥ 0.50.1) the binding does, and it is edited here.
+        if (d.geminiAuthMode != GeminiAuthMode.MODEL_PROVIDER || state.providerSchema == ProviderSchema.V2) {
             CodegTextField(d.model, { v -> vm.editDraft { it.copy(model = v) } }, stringResource(R.string.agents_field_model), placeholder = "gemini-2.5-pro", mono = true)
         }
     }
@@ -934,28 +975,53 @@ private val CursorActionableAmber = Color(0xFFF5BD5C)
 @Composable
 private fun ColumnScope.ProviderPicker(state: AgentDetailState, vm: AgentsViewModel) {
     val colors = CodegTheme.colors
-    if (state.providers.isEmpty()) {
-        Text(
-            stringResource(R.string.agents_provider_none),
-            fontSize = 12.sp, color = colors.textTertiary,
-        )
+    state.providersError?.let { err ->
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(stringResource(R.string.providers_load_failed, err), fontSize = 12.sp, color = colors.danger, modifier = Modifier.weight(1f))
+            Text(
+                stringResource(R.string.common_retry), fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                color = colors.accent, modifier = Modifier.clickable { vm.retryProviders() },
+            )
+        }
         return
     }
-    SelectField(
-        label = stringResource(R.string.agents_field_model_provider),
-        value = state.draft.modelProviderId,
-        options = state.providers.map { it.id as Int? to it.name },
-        onSelect = { id -> vm.setModelProvider(id) },
-    )
-    state.provider?.let { p -> ProviderSummary(p) }
+    if (state.providers.isEmpty()) {
+        Text(
+            stringResource(if (state.providerSchema == ProviderSchema.V2) R.string.agents_provider_none_v2 else R.string.agents_provider_none),
+            fontSize = 12.sp, color = colors.textTertiary,
+        )
+        if (!state.providerUnusable) return
+    }
+    if (state.providers.isNotEmpty()) {
+        SelectField(
+            label = stringResource(R.string.agents_field_model_provider),
+            value = state.draft.modelProviderId,
+            options = state.providers.map { it.id as Int? to it.name },
+            onSelect = { id -> vm.setModelProvider(id) },
+        )
+    }
+    if (state.providerUnusable) {
+        Text(stringResource(R.string.agents_provider_unusable), fontSize = 12.sp, color = colors.danger)
+    }
+    state.provider?.let { p -> ProviderSummary(p, state.agentType, state.draft.modelProviderProtocol) }
 }
 
 @Composable
-private fun ProviderSummary(p: ModelProviderInfo) {
+private fun ProviderSummary(p: ProviderView, agentType: AgentType, storedProtocol: String?) {
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        ReadonlyRow(stringResource(R.string.agents_provider_endpoint), p.apiUrl)
+        when (p.schema) {
+            ProviderSchema.V2 -> {
+                // The format the binding talks now, and that endpoint's URL.
+                val protocol = ProviderBinding.effectiveProtocol(agentType, p, storedProtocol)
+                p.endpointUrl(protocol)?.let { ReadonlyRow(stringResource(R.string.agents_provider_endpoint), it) }
+                protocol?.let { ReadonlyRow(stringResource(R.string.agents_provider_format_label), providerProtocolLabel(it)) }
+            }
+            ProviderSchema.V1 -> p.legacyApiUrl?.let { ReadonlyRow(stringResource(R.string.agents_provider_endpoint), it) }
+        }
         if (p.apiKeyMasked.isNotEmpty()) ReadonlyRow(stringResource(R.string.agents_field_api_key), p.apiKeyMasked)
-        p.model?.takeIf { it.isNotBlank() }?.let { ReadonlyRow(stringResource(R.string.agents_field_model), it) }
+        if (p.schema == ProviderSchema.V1) {
+            p.legacyModel?.takeIf { it.isNotBlank() }?.let { ReadonlyRow(stringResource(R.string.agents_field_model), it) }
+        }
     }
 }
 

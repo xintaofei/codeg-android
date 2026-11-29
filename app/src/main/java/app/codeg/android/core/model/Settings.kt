@@ -20,17 +20,6 @@ data class EnabledFlag(val enabled: Boolean)
 @Serializable
 data class EnabledSettingsBody(val settings: EnabledFlag)
 
-/** A custom OpenAI-compatible model endpoint (`*_model_provider`). */
-@Serializable
-data class ModelProviderInfo(
-    val id: Int,
-    val name: String,
-    val apiUrl: String,
-    val apiKeyMasked: String = "",
-    val agentType: AgentType,
-    val model: String? = null,
-)
-
 /** Server proxy settings (`get_system_proxy_settings`; decoded snake_case → camelCase). */
 @Serializable
 data class SystemProxySettings(
@@ -309,6 +298,11 @@ data class AcpAgentInfo(
     val installedVersion: String? = null,
     val env: Map<String, String> = emptyMap(),
     val modelProviderId: Int? = null,
+    /** The bound provider's format (server ≥ 0.50.1; null on an older one), as stored —
+     *  passed back verbatim on every env write. */
+    val modelProviderProtocol: String? = null,
+    /** The binding's model value in this agent's own format (server ≥ 0.50.1), as stored. */
+    val modelProviderModel: String? = null,
     /** Latest version from the npm/GitHub registry, when known. */
     val registryVersion: String? = null,
     /** `"binary" | "npx" | "uvx" | "system"` — how the agent is distributed. */

@@ -321,12 +321,50 @@ data class UpdateModelProviderBody(
     val model: String? = null,
 )
 
+/** V2 (server ≥ 0.50.1) `create_model_provider`: `{input: {...}}`. */
+@Serializable
+data class CreateModelProviderV2Body(val input: ModelProviderInputV2)
+
+@Serializable
+data class ModelProviderInputV2(
+    val name: String,
+    val apiKey: String,
+    val endpoints: List<ProviderEndpoint>,
+    val models: List<ProviderModelEntry> = emptyList(),
+    val presetId: String? = null,
+)
+
+/** V2 `update_model_provider`: `{input: {id, …}}` — an omitted (null) field is left as it is,
+ *  so an unchanged `endpoints`/`models` is not sent (an endpoint in a format this build does
+ *  not know, or a model's server-side metadata, survives), and an unchanged key never is. */
+@Serializable
+data class UpdateModelProviderV2Body(val input: ModelProviderUpdateV2)
+
+@Serializable
+data class ModelProviderUpdateV2(
+    val id: Int,
+    val name: String? = null,
+    val apiKey: String? = null,
+    val endpoints: List<ProviderEndpoint>? = null,
+    val models: List<ProviderModelEntry>? = null,
+    /** `""` clears the preset. */
+    val presetId: String? = null,
+)
+
+/**
+ * `acp_update_agent_env`. The three binding fields go on every write: a V2 server
+ * (≥ 0.50.1) overwrites all three columns, taking an omitted model as "no model" and an
+ * omitted format as its default — so a write that carried only the id wiped the model the
+ * desktop set up. An older server ignores the two it does not know. All omitted to unbind.
+ */
 @Serializable
 data class UpdateAgentEnvBody(
     val agentType: AgentType,
     val enabled: Boolean,
     val env: Map<String, String> = emptyMap(),
     val modelProviderId: Int? = null,
+    val modelProviderProtocol: String? = null,
+    val modelProviderModel: String? = null,
 )
 
 /** `acp_preflight`. `forceRefresh` is left off: the server's only cache is the npm-environment

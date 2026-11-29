@@ -311,6 +311,27 @@
     <string name="providers_api_key_keep">API Key (leave blank to keep)</string>
     <string name="providers_agent">Agent</string>
     <string name="providers_model_optional">Model (optional)</string>
+    <string name="providers_endpoints">API endpoints</string>
+    <string name="providers_endpoints_hint">One base URL per message format the provider serves. Agents are matched to a provider by these formats.</string>
+    <string name="providers_add_endpoint">Add endpoint</string>
+    <string name="providers_remove_endpoint">Remove endpoint</string>
+    <string name="providers_protocol">Message format</string>
+    <string name="providers_base_url">Base URL</string>
+    <string name="providers_usable_by">Usable by: %1$s</string>
+    <string name="providers_usable_by_none">No agent uses this format yet.</string>
+    <string name="providers_models">Models</string>
+    <string name="providers_models_hint">The models this provider serves, offered as suggestions on each agent\'s settings page.</string>
+    <string name="providers_add_model_id">Add model ID</string>
+    <string name="providers_remove_model">Remove model</string>
+    <string name="providers_name_required">Provider name is required.</string>
+    <string name="providers_api_key_required">API Key is required.</string>
+    <string name="providers_endpoint_required">At least one endpoint with a base URL is required.</string>
+    <string name="providers_endpoint_url_invalid">A base URL must start with http:// or https:// and have no query, fragment or credentials.</string>
+    <string name="providers_load_failed">Couldn\'t load model providers: %1$s</string>
+    <plurals name="providers_affected_sessions">
+        <item quantity="one">%d running session needs to reconnect to apply the change</item>
+        <item quantity="other">%d running sessions need to reconnect to apply the change</item>
+    </plurals>
 
     <!-- ===== Settings · MCP ===== -->
     <string name="mcp_empty_title">No MCP servers</string>
@@ -631,6 +652,16 @@
     <!-- Detail · model-provider picker -->
     <string name="agents_provider_none">No model providers configured for this agent. Add one in Settings → Model Providers.</string>
     <string name="agents_provider_endpoint">Endpoint</string>
+    <string name="agents_provider_none_v2">No model provider serves a message format this agent speaks. Add one in Model Providers.</string>
+    <string name="agents_provider_unusable">The bound provider no longer serves a format this agent speaks. Pick another provider.</string>
+    <string name="agents_provider_format_label">Format</string>
+    <string name="agents_footer_model_provider_v2">Use the endpoint and API key of a configured model provider. The models are set here.</string>
+    <string name="agents_claude_fable_model">Default Fable Model</string>
+    <string name="agents_codex_models_desktop_only">This binding\'s model list is edited on the desktop app.</string>
+    <string name="agents_binding_changed_title">Binding changed elsewhere</string>
+    <string name="agents_binding_changed_body">This agent\'s model provider binding was changed elsewhere since you opened it. Overwrite it with yours, or discard your binding change?</string>
+    <string name="agents_binding_overwrite">Overwrite</string>
+    <string name="agents_binding_discard">Don\'t save</string>
     <!-- Detail · advanced raw editor -->
     <string name="agents_custom_note">This agent was registered in the codeg desktop app. You can enable or disable it here; its command, version and icon are managed there.</string>
     <string name="agents_desktop_managed_note">This agent\'s settings are managed in the codeg desktop app. You can enable or disable it here.</string>

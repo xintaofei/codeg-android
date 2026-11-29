@@ -22,7 +22,10 @@ import app.codeg.android.core.model.JsonConfig
 import app.codeg.android.core.model.KimiAuthMode
 import app.codeg.android.core.model.KimiManagedConfig
 import app.codeg.android.core.model.ProviderModelsProtocol
-import app.codeg.android.core.model.ModelProviderInfo
+import app.codeg.android.core.model.ProviderBinding
+import app.codeg.android.core.model.ProviderBindingArgs
+import app.codeg.android.core.model.ProviderSchema
+import app.codeg.android.core.model.ProviderView
 import app.codeg.android.core.model.PiCommandValidation
 import app.codeg.android.core.model.PiConfigProjection
 import app.codeg.android.core.model.UpdateKimiCodeConfigBody
@@ -124,12 +127,12 @@ class AgentsViewModel @Inject constructor(
         applyEnabled(agent.agentType, enabled) // optimistic, covers list + detail
         viewModelScope.launch {
             opMutex.withLock {
-                // Seed env/provider from the live row at execution time so a stale snapshot
-                // can't re-send (and relink) a provider the user just unlinked — falling back
-                // to the captured snapshot only when there is no live row.
-                val src = toggleWriteSource(_ui.value.agents, agent)
+                // The env and binding go back as the server has them NOW, re-read right before
+                // the write: the list may be minutes old, and a V2 server takes whatever binding
+                // the write carries — a stale one would put back a model or provider changed
+                // on the desktop since. Not version-gated: an older server ignores the fields.
                 runCatching {
-                    c.acpUpdateAgentEnv(agent.agentType, enabled, src.env, src.modelProviderId)
+                    c.writeToggle(agent.agentType, enabled)
                 }.onSuccess {
                     // Re-assert in case a concurrent reload landed the pre-toggle value.
                     applyEnabled(agent.agentType, enabled)
@@ -189,11 +192,12 @@ class AgentsViewModel @Inject constructor(
                 val listed = _ui.value.agents.firstOrNull { it.agentType == agentType }
                     ?: c.acpListAgents().firstOrNull { it.agentType == agentType }
                     ?: throw IllegalStateException("Agent not found")
-                val providers = if (agentSupportsProviders(agentType)) {
-                    runCatching { c.listModelProviders() }.getOrDefault(emptyList())
-                        .filter { it.agentType == agentType }
+                // A failed provider list is shown, not taken for "no providers": a decode failure
+                // passing as an empty picker is how the V2 shape first went unnoticed.
+                val providersResult = if (agentSupportsProviders(agentType)) {
+                    runCatching { c.listModelProviders() }
                 } else {
-                    emptyList()
+                    Result.success(emptyList())
                 }
                 if (generation != detailGeneration) return@launch
                 // Re-read the row at publish time: the provider fetch above suspends, and an
@@ -201,8 +205,16 @@ class AgentsViewModel @Inject constructor(
                 // the pre-suspend copy would visibly flip the header switch back.
                 val agent = _ui.value.agents.firstOrNull { it.agentType == agentType } ?: listed
                 val draft = AgentDraft.fromAgent(agent)
+                val all = providersResult.getOrDefault(emptyList())
                 _ui.update {
-                    it.copy(detail = AgentDetailState(agentType, agent, draft = draft, original = draft, providers = providers))
+                    it.copy(
+                        detail = AgentDetailState(
+                            agentType, agent, draft = draft, original = draft,
+                            allProviders = all,
+                            providersError = providersResult.exceptionOrNull()?.displayMessage(),
+                            providerSchema = detailSchema(all, agent),
+                        ),
+                    )
                 }
                 if (agent.isAcpAdapter) loadAdapterInfo(c, agentType, generation)
             } catch (e: Exception) {
@@ -260,7 +272,53 @@ class AgentsViewModel @Inject constructor(
         d.copy(draft = draft, saveError = null)
     }
 
-    fun setModelProvider(id: Int?) = editDraft { it.copy(modelProviderId = id) }
+    /** Re-read the provider list after it failed to load on open. */
+    fun retryProviders() {
+        val c = client ?: return
+        val agentType = _ui.value.detail?.agentType ?: return
+        val generation = detailGeneration
+        viewModelScope.launch {
+            val result = runCatching { c.listModelProviders() }
+            if (generation != detailGeneration) return@launch
+            updateDetail { d ->
+                val all = result.getOrDefault(d.allProviders)
+                d.copy(
+                    allProviders = all,
+                    providersError = result.exceptionOrNull()?.displayMessage(),
+                    providerSchema = detailSchema(all, d.agent),
+                ).takeIf { d.agentType == agentType } ?: d
+            }
+        }
+    }
+
+    /** Pick a provider: the id and the format it would talk change; the model fields stay, so
+     *  the model carries over to the new provider (the desktop's `handleModelProviderSelect`). */
+    fun setModelProvider(id: Int?) = updateDetail { d ->
+        val provider = d.allProviders.firstOrNull { it.id == id }
+        val protocol = ProviderBinding.effectiveProtocol(d.agentType, provider, d.draft.modelProviderProtocol)?.wire
+        d.copy(
+            draft = d.draft.copy(modelProviderId = id, modelProviderProtocol = protocol ?: d.draft.modelProviderProtocol)
+                .reapplied(d.agentType),
+            saveError = null,
+        )
+    }
+
+    /** The user kept their binding over the one changed elsewhere ([AgentDetailState.bindingConflict]). */
+    fun overwriteBinding() {
+        val onSuccess = pendingSaveSuccess ?: {}
+        pendingSaveSuccess = null
+        updateDetail { it.copy(bindingConflict = false) }
+        save(onSuccess, overwriteBinding = true)
+    }
+
+    /** The user dropped the save rather than overwrite a binding changed elsewhere. */
+    fun dismissBindingConflict() {
+        pendingSaveSuccess = null
+        updateDetail { it.copy(bindingConflict = false) }
+    }
+
+    /** The save waiting on [overwriteBinding]. */
+    private var pendingSaveSuccess: (() -> Unit)? = null
 
     fun setClaudeAuthMode(mode: ClaudeAuthMode) = updateDetail { d ->
         var draft = d.draft.copy(claudeAuthMode = mode)
@@ -300,11 +358,11 @@ class AgentsViewModel @Inject constructor(
         d.copy(draft = draft, saveError = null)
     }
 
-    fun save(onSuccess: () -> Unit) {
+    fun save(onSuccess: () -> Unit, overwriteBinding: Boolean = false) {
         val state = _ui.value.detail ?: return
         val c = client ?: return
         if (state.missingProvider) {
-            updateDetail { it.copy(saveError = "Select a model provider first.") }
+            updateDetail { it.copy(saveError = state.providersError ?: "Select a model provider first.") }
             return
         }
         // Reject an unparseable config.json BEFORE any write (a merge agent would otherwise
@@ -323,27 +381,59 @@ class AgentsViewModel @Inject constructor(
                         val body = hermesBody(state.draft)
                         c.acpUpdateHermesConfig(body.provider, body.model, body.apiKey, body.baseUrl)
                     } else {
-                        // Enforce the linked-provider scrub at SAVE time too.
-                        val payload = if (state.draft.modelProviderId != null) state.draft.reapplied(state.agentType) else state.draft
-                        // A structured Grok save patches the LIVE config.toml (never the
-                        // possibly-stale panel snapshot). Read it BEFORE any write so a read
-                        // failure aborts the whole save with nothing persisted — mirroring the
-                        // server, which propagates read errors rather than clobber a concurrent
-                        // edit with stale TOML. `""` (no config file yet) is a valid empty base,
-                        // distinct from `null` = "not Grok".
-                        val grokFreshToml = if (state.agentType == AgentType.GROK) {
-                            c.acpListAgents().firstOrNull { it.agentType == AgentType.GROK }?.grokConfigToml ?: ""
-                        } else {
-                            null
+                        // The row as it is now, read BEFORE any write: its binding (which may
+                        // have changed on the desktop since the panel opened), its enabled flag,
+                        // and Grok's live config.toml. A read failure aborts the whole save with
+                        // nothing persisted.
+                        val latest = c.latestRow(state.agentType)
+                        val schema = state.providerSchema ?: detailSchema(state.allProviders, latest)
+                        val decision = decideBinding(
+                            opened = ProviderBindingArgs.of(state.agent),
+                            latest = ProviderBindingArgs.of(latest),
+                            original = draftBinding(state.agentType, state.original, state.allProviders, schema),
+                            draft = draftBinding(state.agentType, state.draft, state.allProviders, schema),
+                            overwrite = overwriteBinding,
+                        )
+                        val binding = when (decision) {
+                            is BindingDecision.Write -> decision.binding
+                            BindingDecision.Conflict -> {
+                                pendingSaveSuccess = onSuccess
+                                updateDetail { it.copy(saving = false, bindingConflict = true) }
+                                return@withLock
+                            }
                         }
-                        // Use the live enabled flag (a concurrent toggle may have changed it).
-                        val liveEnabled = _ui.value.agents.firstOrNull { it.agentType == state.agentType }?.enabled ?: state.agent.enabled
-                        val envMap = EnvText.parse(payload.envText)
-                        c.acpUpdateAgentEnv(state.agentType, liveEnabled, envMap, payload.modelProviderId)
+                        // Enforce the linked-provider scrub at SAVE time too — for the binding
+                        // actually written, which may be the desktop's rather than the draft's.
+                        val payload = if (binding.providerId != null) {
+                            state.draft.copy(modelProviderId = binding.providerId).reapplied(state.agentType)
+                        } else {
+                            state.draft
+                        }
+                        // The model the server binds with — V1 takes it from the provider row,
+                        // so that row is read fresh too — and so the model keys both writes
+                        // carry. Never the draft's: it holds what was there when it opened.
+                        val modelValue = if (binding.providerId == null) null else boundModelValue(
+                            binding, schema,
+                            if (schema == ProviderSchema.V1) c.listModelProviders() else state.allProviders,
+                        )
+                        // A structured Grok save patches the LIVE config.toml (never the
+                        // possibly-stale panel snapshot), mirroring the server, which propagates
+                        // read errors rather than clobber a concurrent edit with stale TOML.
+                        // `""` (no config file yet) is a valid empty base, distinct from `null`
+                        // = "not Grok".
+                        val grokFreshToml = if (state.agentType == AgentType.GROK) latest.grokConfigToml ?: "" else null
+                        val liveEnabled = latest.enabled
+                        val envMap = EnvText.parse(payload.envText).let {
+                            if (binding.providerId != null) envWithBindingModel(it, state.agentType, modelValue) else it
+                        }
+                        c.acpUpdateAgentEnv(state.agentType, liveEnabled, envMap, binding)
                         val cfg = if (grokFreshToml != null) {
                             ConfigPayload(null, null, null, null, grokConfigTomlForSave(payload, state.agent, grokFreshToml))
                         } else {
-                            makeConfigBody(state.agentType, payload, state.agent)
+                            makeConfigBody(state.agentType, payload, state.agent).let {
+                                if (binding.providerId == null) it
+                                else it.copy(configJson = configWithBindingModel(it.configJson, state.agentType, modelValue))
+                            }
                         }
                         try {
                             c.acpUpdateAgentConfig(
@@ -362,9 +452,9 @@ class AgentsViewModel @Inject constructor(
                             // exactly as it was, then report the original failure.
                             if (state.agentType == AgentType.CURSOR) {
                                 runCatching {
-                                    c.acpUpdateAgentEnv(
-                                        state.agentType, liveEnabled, state.agent.env, state.agent.modelProviderId,
-                                    )
+                                    // With the binding as it is now (the row re-read again).
+                                    val now = c.latestRow(state.agentType)
+                                    c.acpUpdateAgentEnv(state.agentType, now.enabled, state.agent.env, ProviderBindingArgs.of(now))
                                 }
                             }
                             throw e
@@ -372,6 +462,7 @@ class AgentsViewModel @Inject constructor(
                     }
                     reload()
                 }
+                if (_ui.value.detail?.bindingConflict == true) return@launch
                 updateDetail { it.copy(saving = false) }
                 onSuccess()
             } catch (e: Exception) {
@@ -427,7 +518,9 @@ class AgentsViewModel @Inject constructor(
     suspend fun updatePiEnv(agent: AcpAgentInfo, env: Map<String, String>) {
         val c = client ?: throw IllegalStateException("Not connected")
         opMutex.withLock {
-            c.acpUpdateAgentEnv(agent.agentType, agent.enabled, env, agent.modelProviderId)
+            // The enabled flag and binding as they are now, not as this panel last saw them.
+            val latest = c.latestRow(agent.agentType)
+            c.acpUpdateAgentEnv(agent.agentType, latest.enabled, env, ProviderBindingArgs.of(latest))
             reload()
         }
     }
@@ -569,15 +662,6 @@ class AgentsViewModel @Inject constructor(
 }
 
 /**
- * The agent whose env/provider should seed an enable-toggle write: the live list
- * row if present (even when its `modelProviderId` is null), else the captured
- * snapshot. Using the live row prevents a stale snapshot from re-linking a
- * provider the user just unlinked. Extracted for unit testing.
- */
-internal fun toggleWriteSource(agents: List<AcpAgentInfo>, captured: AcpAgentInfo): AcpAgentInfo =
-    agents.firstOrNull { it.agentType == captured.agentType } ?: captured
-
-/**
  * The Kimi save body to actually send, with the reasoning declaration carried over
  * from [freshConfigJson] (the live `acp_list_agents` projection re-read at save time).
  *
@@ -682,7 +766,15 @@ data class AgentDetailState(
     val agent: AcpAgentInfo,
     val draft: AgentDraft,
     val original: AgentDraft,
-    val providers: List<ModelProviderInfo> = emptyList(),
+    /** Every provider the server listed (both shapes as [ProviderView]); the picker offers
+     *  [providers]. */
+    val allProviders: List<ProviderView> = emptyList(),
+    /** The provider list could not be read: shown with a retry, never taken for "none". */
+    val providersError: String? = null,
+    /** The shape [allProviders] came in (or the row's), null when unknown. */
+    val providerSchema: ProviderSchema? = null,
+    /** A save found the binding changed both here and elsewhere: ask before overwriting. */
+    val bindingConflict: Boolean = false,
     /** The adapter-vs-vendor-CLI split, for the two agents codeg launches through an ACP
      *  adapter. Null for every other agent, and until the preflight behind it resolves. */
     val adapter: AdapterInfo? = null,
@@ -690,7 +782,15 @@ data class AgentDetailState(
     val saveError: String? = null,
 ) {
     val dirty: Boolean get() = draft != original
-    val missingProvider: Boolean get() = AgentConfig.missingModelProvider(agentType, draft)
+    /** The providers this agent can bind: by the formats they serve (V1: its agent type). */
+    val providers: List<ProviderView> get() = ProviderBinding.compatibleProviders(agentType, allProviders)
+    /** Bound to a provider that (no longer) serves a format this agent talks. */
+    val providerUnusable: Boolean
+        get() = draft.modelProviderId != null && providersError == null && provider == null
+    val missingProvider: Boolean
+        get() = AgentConfig.missingModelProvider(agentType, draft) || providerUnusable ||
+            // A binding is written from the provider list; one that did not load cannot say it.
+            (draft.modelProviderId != null && providersError != null)
     /** A self-hosted CodeBuddy whose Base URL isn't a valid http(s) URL blocks save. */
     val missingCodeBuddyBaseUrl: Boolean get() = AgentConfig.missingCodeBuddyBaseUrl(agentType, draft)
     /** Cursor in API-key mode with no key blocks save (it would write a credential-less mode). */
@@ -700,5 +800,5 @@ data class AgentDetailState(
     val configError: String?
         get() = if (agentType in nativeRawConfigAgents) null
         else JsonConfig.parse(draft.configText).error
-    val provider: ModelProviderInfo? get() = providers.firstOrNull { it.id == draft.modelProviderId }
+    val provider: ProviderView? get() = providers.firstOrNull { it.id == draft.modelProviderId }
 }

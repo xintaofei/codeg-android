@@ -11,39 +11,11 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Regression coverage for the enable-toggle write-payload selection (provider-clobber race). */
+/** Regression coverage for the agent panels' save payloads (the toggle's binding is in `ProviderBindingTest`). */
 class AgentsViewModelTest {
 
     private fun agent(type: AgentType, env: Map<String, String> = emptyMap(), providerId: Int? = null) =
         AcpAgentInfo(agentType = type, env = env, modelProviderId = providerId)
-
-    @Test
-    fun `toggle uses the live row even when its provider id is null`() {
-        // Captured snapshot is stale-linked to provider 5; the live row was just unlinked.
-        val captured = agent(AgentType.CLAUDE_CODE, env = mapOf("OLD" to "1"), providerId = 5)
-        val liveRow = agent(AgentType.CLAUDE_CODE, env = mapOf("NEW" to "2"), providerId = null)
-
-        val src = toggleWriteSource(listOf(liveRow), captured)
-
-        // Must NOT fall back to the stale provider 5 / old env.
-        assertNull(src.modelProviderId)
-        assertEquals(mapOf("NEW" to "2"), src.env)
-    }
-
-    @Test
-    fun `toggle keeps a live provider link`() {
-        val captured = agent(AgentType.GEMINI, providerId = null)
-        val liveRow = agent(AgentType.GEMINI, providerId = 9)
-        assertEquals(9, toggleWriteSource(listOf(liveRow), captured).modelProviderId)
-    }
-
-    @Test
-    fun `toggle falls back to the captured snapshot when no live row exists`() {
-        val captured = agent(AgentType.CODEX, env = mapOf("K" to "v"), providerId = 3)
-        val src = toggleWriteSource(emptyList(), captured)
-        assertEquals(3, src.modelProviderId)
-        assertEquals(mapOf("K" to "v"), src.env)
-    }
 
     @Test
     fun `grok dropdown save patches the fresh config, preserving edits since the panel opened`() {
