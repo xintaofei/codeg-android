@@ -291,14 +291,15 @@ class ServerCapabilities internal constructor(
 
     /**
      * The known version may be stale (see [Capabilities.reconfirming]): mark it so and ask
-     * `/health` afresh — superseding a request that went out before, whose answer could
-     * predate the change. A re-check already out is not stacked.
+     * `/health` afresh. EVERY trigger supersedes the request before it — even a re-check
+     * still out: that one may have been answered by the server as it was before this
+     * trigger (a drop's check reaching the old server, then a rolled-back one behind the same
+     * address on reconnect), so only the newest request's answer is taken.
      */
     fun recheck() {
         synchronized(lock) {
             val conn = connection ?: return
             val cur = _current.value
-            if (cur.reconfirming && fetchJob?.isActive == true) return
             if (cur.status is VersionStatus.Known) _current.value = cur.copy(reconfirming = true)
             generation += 1
             fetchJob?.cancel()

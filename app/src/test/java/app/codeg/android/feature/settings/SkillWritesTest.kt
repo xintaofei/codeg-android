@@ -425,4 +425,41 @@ class SkillWritesTest {
         }
         assertTrue(sent.isEmpty())
     }
+
+    @Test
+    fun `a drop's late answer never re-enables a delete once the reconnect has asked again`() = runTest {
+        answer("acp_delete_agent_skill", sharedPlan)
+        answer("acp_list_agent_skills", listJson())
+        val a = conn()
+        val h = Harness(this, a)
+        h.health.answer(a, "0.50.1")
+        runCurrent()
+        h.writes.requestDelete(target)
+        val shown = h.writes.dialog.first { it is SkillDeleteDialog.Confirm } as SkillDeleteDialog.Confirm
+
+        val dropCheck = CompletableDeferred<String>()
+        val reconnectCheck = CompletableDeferred<String>()
+        h.health.next.addLast(dropCheck)
+        h.health.next.addLast(reconnectCheck)
+        h.refreshes.emit(Unit) // the socket drops
+        runCurrent()
+        h.refreshes.emit(Unit) // it reconnects — to a server rolled back to 0.45, same URL and token
+        runCurrent()
+        assertEquals(3, h.health.asks)
+        dropCheck.complete("0.50.1") // the drop's check reached the server as it was
+        runCurrent()
+        assertTrue(h.caps.current.value.reconfirming)
+        assertFalse(h.writes.requestDelete(target))
+        h.writes.confirm(shown)
+        h.writes.dialog.first { it is SkillDeleteDialog.Failed }
+        assertEquals(1, preflights().size)
+
+        reconnectCheck.complete("0.45.0")
+        h.caps.current.first { !it.reconfirming }
+        assertEquals(CapabilityState.UNSUPPORTED, h.writes.state())
+        assertFalse(h.writes.requestDelete(target))
+        runCurrent()
+        assertEquals(1, preflights().size)
+        assertTrue(realDeletes().isEmpty())
+    }
 }

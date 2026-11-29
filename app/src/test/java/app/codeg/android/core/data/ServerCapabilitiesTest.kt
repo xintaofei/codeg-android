@@ -251,7 +251,7 @@ class ServerCapabilitiesTest {
     }
 
     @Test
-    fun `a refresh asks again and keeps what is known meanwhile`() = runTest {
+    fun `a re-check asks again, shows what is known, and pauses gated features meanwhile`() = runTest {
         val h = harness(conn())
         h.health.answerLast("0.49.0")
         runCurrent()
@@ -259,13 +259,39 @@ class ServerCapabilitiesTest {
         runCurrent()
         assertEquals(1, h.health.pending.size)
         assertEquals(ServerVersion.of("0.49.0"), h.caps.current.value.version)
-        // A second trigger while one is out does not stack another request.
-        h.refreshes.emit(Unit)
-        runCurrent()
-        assertEquals(1, h.health.pending.size)
+        assertEquals(CapabilityState.UNKNOWN, h.caps.state(ServerFeature.SKILL_CREATE_AND_SAFE_DELETE))
         h.health.answerLast("0.50.1")
         runCurrent()
         assertEquals(ServerVersion.of("0.50.1"), h.caps.current.value.version)
+        assertEquals(CapabilityState.SUPPORTED, h.caps.state(ServerFeature.SKILL_CREATE_AND_SAFE_DELETE))
+    }
+
+    @Test
+    fun `every re-check supersedes the one still out, whose late answer is dropped`() = runTest {
+        // A drop starts a check that reaches the server as it was (0.50.1); then, behind the
+        // same address and token, a rolled-back server comes back and the reconnect checks again.
+        val h = harness(conn())
+        h.health.answerLast("0.50.1")
+        runCurrent()
+        h.refreshes.emit(Unit) // drop
+        runCurrent()
+        h.refreshes.emit(Unit) // reconnect
+        runCurrent()
+        // Counterfactual: a reconnect that skips /health while the drop's check is out lets
+        // that check's 0.50.1 answer re-enable gated writes.
+        assertEquals(2, h.health.pending.size)
+        h.health.answer(0, "0.50.1")
+        runCurrent()
+        assertTrue(h.caps.current.value.reconfirming)
+        assertEquals(CapabilityState.UNKNOWN, h.caps.state(ServerFeature.SKILL_CREATE_AND_SAFE_DELETE))
+        h.health.answerLast("0.45.0")
+        runCurrent()
+        assertFalse(h.caps.current.value.reconfirming)
+        assertEquals(CapabilityState.UNSUPPORTED, h.caps.state(ServerFeature.SKILL_CREATE_AND_SAFE_DELETE))
+        // A third trigger (foreground) also asks afresh.
+        h.refreshes.emit(Unit)
+        runCurrent()
+        assertEquals(1, h.health.pending.size)
     }
 
     // --- 501 marks --------------------------------------------------------------
