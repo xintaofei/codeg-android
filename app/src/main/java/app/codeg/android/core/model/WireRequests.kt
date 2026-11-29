@@ -348,10 +348,23 @@ data class SkillSaveBody(
     val content: String,
     val workspacePath: String? = null,
     val layout: String? = null,
+    /** A new skill: the server refuses a taken id (`id_taken`) instead of overwriting it.
+     *  Server ≥ 0.46 only (an older one ignores it and overwrites) — version-gated; omitted
+     *  when null. */
+    val create: Boolean? = null,
 )
 
+/** [preflight] / [ack]: the two-step delete (server ≥ 0.46 only — an older server ignores
+ *  both and deletes on the preflight). Omitted when null. */
 @Serializable
-data class SkillDeleteBody(val agentType: AgentType, val scope: String, val skillId: String, val workspacePath: String? = null)
+data class SkillDeleteBody(
+    val agentType: AgentType,
+    val scope: String,
+    val skillId: String,
+    val workspacePath: String? = null,
+    val preflight: Boolean? = null,
+    val ack: String? = null,
+)
 
 @Serializable
 data class ExpertLinkOp(val expertId: String, val agentType: AgentType, val enable: Boolean)

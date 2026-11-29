@@ -71,8 +71,81 @@ data class AgentSkillItem(
     val layout: String = "markdown_file",
     val path: String = "",
     val description: String? = null,
+    /** A skill of the agent CLI itself; also what an older server's only read-only mark is. */
     val readOnly: Boolean = false,
-)
+    /** Where the entry's link points, when it is a link (server ≥ 0.46). */
+    val linkTarget: String? = null,
+    /** Whose skill this is (server ≥ 0.46): `agent` | `linked_elsewhere` | `custom` | `pack` |
+     *  `harness` | `broken`. A string so a newer value reads as read-only, not as a failure;
+     *  null on an older server, where [readOnly] alone decides. */
+    val owner: String? = null,
+    /** The pack, when [owner] is `pack`. */
+    val pack: String? = null,
+    /** A copy Codeg made where no link could be made (Windows). */
+    val codegCopy: Boolean = false,
+    /** A Harness plugin's member skill: the plugin's install name (server ≥ 0.48). */
+    val plugin: String? = null,
+) {
+    /**
+     * Whether this page may edit it — by [owner] when the server sends one (the desktop's
+     * `agent-view.tsx`): Codeg's own links (`custom`, `pack`, `harness`) are edited in Codeg
+     * on the desktop, and the server does not mark them [readOnly], so a write would hit
+     * `store_link_read_only`. Without an owner (an older server) [readOnly] decides.
+     */
+    val editable: Boolean
+        get() = when {
+            plugin != null -> false
+            owner == null -> !readOnly
+            owner == SkillOwner.AGENT || owner == SkillOwner.LINKED_ELSEWHERE -> !readOnly
+            else -> false
+        }
+
+    /**
+     * Whether this page offers to delete it. A link elsewhere loses only the link; a link to
+     * Codeg's store can be removed from a project, not from the agent's global folder.
+     */
+    val deletable: Boolean
+        get() = when {
+            plugin != null -> false
+            owner == null -> !readOnly
+            owner == SkillOwner.AGENT -> !readOnly
+            owner == SkillOwner.LINKED_ELSEWHERE -> true
+            owner == SkillOwner.CUSTOM || owner == SkillOwner.PACK || owner == SkillOwner.HARNESS -> scope == "project"
+            else -> false
+        }
+
+    /** Managed by Codeg (a link into its store): edited on the desktop's Harness page. */
+    val managedInCodeg: Boolean
+        get() = plugin != null || owner == SkillOwner.CUSTOM || owner == SkillOwner.PACK || owner == SkillOwner.HARNESS
+}
+
+/** [AgentSkillItem.owner] values (`AgentSkillOwner`, snake_case). */
+object SkillOwner {
+    const val PACK = "pack"
+    const val HARNESS = "harness"
+    const val CUSTOM = "custom"
+    const val AGENT = "agent"
+    const val LINKED_ELSEWHERE = "linked_elsewhere"
+    const val BROKEN = "broken"
+}
+
+/**
+ * What deleting a skill does — or, for a preflight, would do (`SkillPageDeleteResult`,
+ * snake_case; server ≥ 0.46). [sharedWith] are the OTHER agents that read the same folder
+ * and lose it too; [ack] is present iff they are not empty and must go back with the real
+ * delete.
+ */
+@Serializable
+data class SkillDeletePlan(
+    val deleted: Boolean = false,
+    val path: String = "",
+    /** `folder` | `file` | `link` | `broken_link`. */
+    val kind: String = "",
+    val sharedWith: List<AgentType> = emptyList(),
+    val ack: String? = null,
+) {
+    val isLink: Boolean get() = kind == "link" || kind == "broken_link"
+}
 
 /** `acp_list_agent_skills` result. */
 @Serializable

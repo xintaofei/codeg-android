@@ -1,5 +1,11 @@
 package app.codeg.android.feature.settings
 
+import androidx.compose.ui.platform.LocalContext
+import app.codeg.android.core.data.CapabilitySnapshot
+import app.codeg.android.core.data.CapabilityState
+import app.codeg.android.core.model.SkillOwner
+import app.codeg.android.core.network.ApiError
+import app.codeg.android.core.network.userMessage
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -31,6 +37,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Lock
+import android.content.Context
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -79,7 +86,8 @@ import kotlinx.coroutines.launch
 
 /** Editor target: a new skill, or an existing one to edit/view. */
 private sealed interface SkillEditTarget {
-    data object Add : SkillEditTarget
+    /** A new skill, written to the connection [snapshot] was taken for. */
+    data class Add(val snapshot: CapabilitySnapshot) : SkillEditTarget
     data class Edit(val skill: AgentSkillItem) : SkillEditTarget
 }
 
@@ -87,14 +95,18 @@ private sealed interface SkillEditTarget {
 @Composable
 fun SkillsContent(viewModel: SkillsViewModel = hiltViewModel()) {
     val ui by viewModel.ui.collectAsStateWithLifecycle()
+    var editor by remember { mutableStateOf<SkillEditTarget?>(null) }
+    val writeState by viewModel.writeState.collectAsStateWithLifecycle()
+    val deleteDialog by viewModel.deleteDialog.collectAsStateWithLifecycle()
+    val canWrite = writeState == CapabilityState.SUPPORTED
+    // Creating is offered only when the server is known to refuse a taken id (≥ 0.46).
+    val onAdd: () -> Unit = { viewModel.beginCreate()?.let { editor = SkillEditTarget.Add(it) } }
     // Server-side changes refetch the page only while it is on screen.
     LifecycleStartEffect(viewModel) {
         viewModel.setVisible(true)
         onStopOrDispose { viewModel.setVisible(false) }
     }
     val colors = CodegTheme.colors
-    var editor by remember { mutableStateOf<SkillEditTarget?>(null) }
-    var pendingDelete by remember { mutableStateOf<Pair<AgentSkillItem, AgentType>?>(null) }
 
     Box(Modifier.fillMaxSize()) {
         when {
@@ -112,9 +124,10 @@ fun SkillsContent(viewModel: SkillsViewModel = hiltViewModel()) {
                 AgentFilterBar(ui.agents, ui.selectedAgent) { viewModel.select(it) }
                 SkillsArea(
                     ui = ui,
-                    onAdd = { editor = SkillEditTarget.Add },
+                    writeState = writeState,
+                    onAdd = onAdd,
                     onOpen = { editor = SkillEditTarget.Edit(it) },
-                    onDelete = { skill -> ui.resultAgent?.let { pendingDelete = skill to it } },
+                    onDelete = { skill -> ui.resultAgent?.let { viewModel.requestDelete(skill, it) } },
                     onRetry = { viewModel.reloadCurrent() },
                     onDismissError = { viewModel.dismissRefreshError() },
                 )
@@ -124,9 +137,9 @@ fun SkillsContent(viewModel: SkillsViewModel = hiltViewModel()) {
         // Floating "add" button — only when the agent supports skills.
         if (ui.selectedAgent != null && ui.result?.supported == true) {
             FloatingActionButton(
-                onClick = { editor = SkillEditTarget.Add },
+                onClick = onAdd,
                 modifier = Modifier.align(Alignment.BottomEnd).padding(20.dp),
-                containerColor = colors.accent,
+                containerColor = if (canWrite) colors.accent else colors.textTertiary.copy(alpha = 0.3f),
                 contentColor = colors.onAccent,
             ) { Icon(Icons.Rounded.Add, contentDescription = stringResource(R.string.skills_new_skill)) }
         }
@@ -139,26 +152,118 @@ fun SkillsContent(viewModel: SkillsViewModel = hiltViewModel()) {
                 target = target,
                 agent = agent,
                 loadContent = { viewModel.content(it, agent) },
-                onSave = { id, scope, content, layout -> viewModel.save(id, scope, content, layout, agent) },
+                onSave = { id, scope, content, layout ->
+                    when (target) {
+                        is SkillEditTarget.Add -> viewModel.create(target.snapshot, id, scope, content, layout, agent)
+                        is SkillEditTarget.Edit -> viewModel.save(id, scope, content, layout, agent)
+                    }
+                },
                 onDismiss = { editor = null },
             )
         }
     }
 
-    pendingDelete?.let { (skill, agent) ->
-        AlertDialog(
-            onDismissRequest = { pendingDelete = null },
-            containerColor = colors.bgElevated,
-            title = { Text(stringResource(R.string.skills_delete_title), color = colors.textPrimary) },
-            text = { Text(stringResource(R.string.skills_delete_confirm, skill.id), color = colors.textSecondary) },
-            confirmButton = {
-                TextButton(onClick = { viewModel.delete(skill, agent); pendingDelete = null }) {
-                    Text(stringResource(R.string.common_delete), color = colors.danger)
-                }
-            },
-            dismissButton = { TextButton(onClick = { pendingDelete = null }) { Text(stringResource(R.string.common_cancel), color = colors.textSecondary) } },
+    deleteDialog?.let { dialog ->
+        SkillDeleteDialogView(
+            dialog = dialog,
+            onConfirm = { viewModel.confirmDelete(it) },
+            onDismiss = { viewModel.dismissDelete() },
         )
     }
+}
+
+/** Why creating and deleting are not offered right now, or null when they are. */
+@Composable
+private fun skillWritesNote(state: CapabilityState): String? = when (state) {
+    CapabilityState.SUPPORTED -> null
+    CapabilityState.UNKNOWN -> stringResource(R.string.server_version_checking)
+    CapabilityState.UNSUPPORTED -> stringResource(R.string.skills_writes_unsupported)
+}
+
+/** The two-step delete: what it would delete, asked before anything is. */
+@Composable
+private fun SkillDeleteDialogView(
+    dialog: SkillDeleteDialog,
+    onConfirm: (SkillDeleteDialog.Confirm) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = CodegTheme.colors
+    val context = LocalContext.current
+    val target = dialog.target
+    val agentName = target.agent.displayName
+    val isLink = (dialog as? SkillDeleteDialog.Confirm)?.plan?.isLink == true ||
+        (dialog as? SkillDeleteDialog.Deleting)?.plan?.isLink == true
+    AlertDialog(
+        onDismissRequest = { if (dialog !is SkillDeleteDialog.Deleting) onDismiss() },
+        containerColor = colors.bgElevated,
+        title = {
+            Text(
+                if (isLink) stringResource(R.string.skills_delete_title_link, target.skill.id, agentName)
+                else stringResource(R.string.skills_delete_title_agent, target.skill.id, agentName),
+                color = colors.textPrimary,
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                when (dialog) {
+                    is SkillDeleteDialog.Checking, is SkillDeleteDialog.Deleting -> Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        CircularProgressIndicator(color = colors.accent, modifier = Modifier.size(18.dp))
+                        Text(stringResource(R.string.skills_delete_checking), fontSize = 14.sp, color = colors.textSecondary)
+                    }
+                    is SkillDeleteDialog.Confirm -> {
+                        val plan = dialog.plan
+                        if (dialog.changed) {
+                            Text(
+                                stringResource(if (dialog.changedElsewhere) R.string.skills_delete_changed_elsewhere else R.string.skills_delete_changed),
+                                fontSize = 13.sp, color = colors.danger,
+                            )
+                        }
+                        if (plan.isLink) {
+                            Text(stringResource(R.string.skills_delete_link_reach), fontSize = 14.sp, color = colors.textSecondary)
+                        } else {
+                            Text(stringResource(R.string.skills_delete_agent_reach), fontSize = 14.sp, color = colors.textSecondary)
+                            Text(plan.path, fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = colors.textTertiary)
+                        }
+                        if (plan.sharedWith.isNotEmpty()) {
+                            Text(
+                                stringResource(R.string.skills_delete_shared_reach, plan.sharedWith.joinToString(", ") { it.displayName }),
+                                fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = colors.danger,
+                            )
+                        } else {
+                            Text(stringResource(R.string.skills_delete_only_this, agentName), fontSize = 14.sp, color = colors.textSecondary)
+                        }
+                        Text(stringResource(R.string.skills_delete_undo), fontSize = 13.sp, color = colors.textTertiary)
+                    }
+                    is SkillDeleteDialog.Failed -> {
+                        val e = dialog.error
+                        Text(
+                            if (e is SkillChangedException) stringResource(R.string.skills_delete_changed_elsewhere)
+                            else e.userMessage(context),
+                            fontSize = 14.sp, color = colors.danger,
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (dialog is SkillDeleteDialog.Confirm) {
+                TextButton(onClick = { onConfirm(dialog) }) { Text(stringResource(R.string.common_delete), color = colors.danger) }
+            }
+        },
+        dismissButton = {
+            if (dialog !is SkillDeleteDialog.Deleting) {
+                TextButton(onClick = onDismiss) {
+                    Text(
+                        stringResource(if (dialog is SkillDeleteDialog.Failed) R.string.skills_close else R.string.common_cancel),
+                        color = colors.textSecondary,
+                    )
+                }
+            }
+        },
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -196,6 +301,7 @@ private fun AgentFilterBar(agents: List<AgentType>, selected: AgentType?, onSele
 @Composable
 private fun SkillsArea(
     ui: SkillsUiState,
+    writeState: CapabilityState,
     onAdd: () -> Unit,
     onOpen: (AgentSkillItem) -> Unit,
     onDelete: (AgentSkillItem) -> Unit,
@@ -204,6 +310,7 @@ private fun SkillsArea(
 ) {
     val colors = CodegTheme.colors
     val result = ui.result
+    val writesNote = skillWritesNote(writeState)
     when {
         ui.skillsLoading && result == null ->
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { LoadingView(stringResource(R.string.skills_loading_skills)) }
@@ -217,7 +324,11 @@ private fun SkillsArea(
             }
         ui.grouped.isEmpty() ->
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                EmptyState(Icons.Rounded.Description, stringResource(R.string.skills_no_skills), stringResource(R.string.skills_create_hint), actionLabel = stringResource(R.string.skills_new_skill), onAction = onAdd)
+                if (writeState == CapabilityState.SUPPORTED) {
+                    EmptyState(Icons.Rounded.Description, stringResource(R.string.skills_no_skills), stringResource(R.string.skills_create_hint), actionLabel = stringResource(R.string.skills_new_skill), onAction = onAdd)
+                } else {
+                    EmptyState(Icons.Rounded.Description, stringResource(R.string.skills_no_skills), skillWritesNote(writeState).orEmpty())
+                }
             }
         else -> LazyColumn(
             Modifier.fillMaxSize(),
@@ -226,6 +337,14 @@ private fun SkillsArea(
         ) {
             if (ui.refreshError != null) {
                 item("err") { RefreshErrorBanner(ui.refreshError, onRetry, onDismissError) }
+            }
+            writesNote?.let { note ->
+                item("writes") {
+                    Text(
+                        note, fontSize = 12.sp, color = colors.textTertiary,
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(colors.textPrimary.copy(alpha = 0.05f)).padding(horizontal = 12.dp, vertical = 10.dp),
+                    )
+                }
             }
             for ((scope, rows) in ui.grouped) {
                 item("h-$scope") {
@@ -236,7 +355,7 @@ private fun SkillsArea(
                     )
                 }
                 items(rows, key = { "$scope-${it.id}" }) { skill ->
-                    SkillRow(skill, onClick = { onOpen(skill) }, onDelete = { onDelete(skill) })
+                    SkillRow(skill, canDelete = writeState == CapabilityState.SUPPORTED, onClick = { onOpen(skill) }, onDelete = { onDelete(skill) })
                 }
             }
         }
@@ -245,18 +364,24 @@ private fun SkillsArea(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun SkillRow(skill: AgentSkillItem, onClick: () -> Unit, onDelete: () -> Unit) {
+private fun SkillRow(skill: AgentSkillItem, canDelete: Boolean, onClick: () -> Unit, onDelete: () -> Unit) {
     val colors = CodegTheme.colors
     val isDir = skill.layout == "skill_directory"
     Column(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(colors.bgElevated.copy(alpha = 0.5f))
-            .combinedClickable(onClick = onClick, onLongClick = { if (!skill.readOnly) onDelete() }).padding(14.dp),
+            .combinedClickable(onClick = onClick, onLongClick = { if (canDelete && skill.deletable) onDelete() }).padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
             Icon(if (isDir) Icons.Rounded.Folder else Icons.Rounded.Description, null, tint = colors.accent, modifier = Modifier.size(15.dp))
             Text(skill.name.ifEmpty { skill.id }, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-            if (skill.readOnly) {
+            skillOwnerLabel(skill)?.let { label ->
+                Text(
+                    label, fontSize = 9.sp, fontWeight = FontWeight.Bold, color = colors.textTertiary, maxLines = 1,
+                    modifier = Modifier.clip(RoundedCornerShape(50)).background(colors.textPrimary.copy(alpha = 0.06f)).padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+            }
+            if (!skill.editable) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.clip(RoundedCornerShape(50)).background(colors.textPrimary.copy(alpha = 0.06f)).padding(horizontal = 6.dp, vertical = 2.dp)) {
                     Icon(Icons.Rounded.Lock, null, tint = colors.textTertiary, modifier = Modifier.size(9.dp))
                     Text(stringResource(R.string.skills_read_only), fontSize = 9.sp, fontWeight = FontWeight.Bold, color = colors.textTertiary)
@@ -270,6 +395,23 @@ private fun SkillRow(skill: AgentSkillItem, onClick: () -> Unit, onDelete: () ->
         }
         Text(skill.path, fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = colors.textTertiary, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
+}
+
+/** The owner badge (server ≥ 0.46): whose skill it is, when it is not simply the agent's. */
+@Composable
+private fun skillOwnerLabel(skill: AgentSkillItem): String? {
+    skill.plugin?.let { return stringResource(R.string.skills_owner_plugin, it) }
+    val owner = when (skill.owner) {
+        null, SkillOwner.AGENT -> null
+        SkillOwner.PACK -> stringResource(R.string.skills_owner_pack, skill.pack.orEmpty())
+        SkillOwner.HARNESS -> stringResource(R.string.skills_owner_harness)
+        SkillOwner.CUSTOM -> stringResource(R.string.skills_owner_custom)
+        SkillOwner.LINKED_ELSEWHERE -> stringResource(R.string.skills_owner_linked_elsewhere)
+        SkillOwner.BROKEN -> stringResource(R.string.skills_owner_broken)
+        else -> stringResource(R.string.skills_owner_unknown)
+    }
+    val copy = if (skill.codegCopy) stringResource(R.string.skills_owner_copy) else null
+    return listOfNotNull(owner, copy).joinToString(" · ").ifEmpty { null }
 }
 
 @Composable
@@ -297,7 +439,8 @@ private fun SkillEditorDialog(
     val colors = CodegTheme.colors
     val scope = rememberCoroutineScope()
     val existing = (target as? SkillEditTarget.Edit)?.skill
-    val isReadOnly = existing?.readOnly == true
+    val context = LocalContext.current
+    val isReadOnly = existing?.editable == false
     val skillScope = existing?.scope ?: "global"
     val layout = existing?.layout ?: "skill_directory"
 
@@ -339,7 +482,7 @@ private fun SkillEditorDialog(
                                 scope.launch {
                                     runCatching { onSave(skillId.trim(), skillScope, content, layout) }
                                         .onSuccess { onDismiss() }
-                                        .onFailure { error = it.message; saving = false }
+                                        .onFailure { error = skillSaveError(it, context, agent); saving = false }
                                 }
                             },
                         ) {
@@ -357,6 +500,8 @@ private fun SkillEditorDialog(
                 )
                 if (existing == null) {
                     CodegTextField(skillId, { skillId = it }, label = stringResource(R.string.skills_skill_id), placeholder = stringResource(R.string.skills_skill_id_placeholder), mono = true)
+                    // A taken id is said right under the field; the editor stays open.
+                    error?.let { Text(it, fontSize = 13.sp, color = colors.danger) }
                 } else {
                     Text("ID: ${skillId}", fontSize = 13.sp, fontFamily = FontFamily.Monospace, color = colors.textSecondary)
                 }
@@ -372,9 +517,25 @@ private fun SkillEditorDialog(
                     }
                     else -> CodegTextField(content, { content = it }, label = stringResource(R.string.skills_content_markdown), mono = true, singleLine = false)
                 }
-                error?.let { Text(it, fontSize = 13.sp, color = colors.danger) }
+                if (existing != null) error?.let { Text(it, fontSize = 13.sp, color = colors.danger) }
+                if (existing != null && existing.managedInCodeg) {
+                    Text(stringResource(R.string.skills_managed_in_codeg), fontSize = 12.sp, color = colors.textTertiary)
+                }
+                existing?.linkTarget?.takeIf { existing.owner == SkillOwner.LINKED_ELSEWHERE }?.let {
+                    Text("→ $it", fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = colors.textTertiary)
+                }
                 Spacer(Modifier.height(24.dp))
             }
         }
     }
+}
+
+/** A failed save in the app's own words: a taken id (`id_taken`), an agent with no folder
+ *  of its own (`no_own_directory`), the rest as [userMessage] says. */
+private fun skillSaveError(e: Throwable, context: Context, agent: AgentType): String {
+    val server = e as? ApiError.Server
+    if (server?.reason == "no_own_directory") {
+        return context.getString(R.string.skills_no_own_directory, agent.displayName, server.reasonDetail.orEmpty())
+    }
+    return e.userMessage(context)
 }

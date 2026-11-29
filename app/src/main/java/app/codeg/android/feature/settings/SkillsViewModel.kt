@@ -2,7 +2,10 @@ package app.codeg.android.feature.settings
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import app.codeg.android.core.data.CapabilitySnapshot
+import app.codeg.android.core.data.CapabilityState
 import app.codeg.android.core.data.HubChannels
+import app.codeg.android.core.data.ServerCapabilities
 import app.codeg.android.core.data.ServerEventHub
 import app.codeg.android.core.data.ServerRepository
 import app.codeg.android.core.data.changedPayloadConcerns
@@ -14,9 +17,12 @@ import app.codeg.android.core.network.CodegClient
 import app.codeg.android.core.network.displayMessage
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -32,10 +38,25 @@ import javax.inject.Inject
 class SkillsViewModel @Inject constructor(
     private val repository: ServerRepository,
     hub: ServerEventHub,
+    capabilities: ServerCapabilities,
 ) : ViewModel() {
 
     private val _ui = MutableStateFlow(SkillsUiState())
     val ui: StateFlow<SkillsUiState> = _ui.asStateFlow()
+
+    /** Creating and the two-step delete: version-gated, bound to their connection. */
+    private val writes = SkillWrites(viewModelScope, capabilities, repository::client) { agent ->
+        if (agent == _ui.value.selectedAgent) loadSkills(agent)
+    }
+
+    /** Whether creating and deleting are possible on the selected server now (they pause
+     *  while its version is unknown, and are off below the minimum). */
+    val writeState: StateFlow<CapabilityState> = capabilities.current
+        .map { it.state(SkillWrites.FEATURE) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, capabilities.state(SkillWrites.FEATURE))
+
+    /** The open two-step delete, if any. */
+    val deleteDialog: StateFlow<SkillDeleteDialog?> = writes.dialog
 
     private var client: CodegClient? = null
     private var loadToken = 0
@@ -112,25 +133,31 @@ class SkillsViewModel @Inject constructor(
         return c.readAgentSkill(agent, skill.scope, skill.id).content
     }
 
-    /** Save (create or overwrite) a skill, then refresh if its agent is still selected. */
+    /** Save an existing skill (overwrite in place), then refresh if its agent is still selected. */
     suspend fun save(skillId: String, scope: String, content: String, layout: String?, agent: AgentType) {
         val c = client ?: return
         c.saveAgentSkill(agent, scope, skillId, content, layout)
         if (agent == _ui.value.selectedAgent) loadSkills(agent)
     }
 
-    fun delete(skill: AgentSkillItem, agent: AgentType) {
-        val c = client ?: return
-        viewModelScope.launch {
-            try {
-                c.deleteAgentSkill(agent, skill.scope, skill.id)
-                if (agent == _ui.value.selectedAgent) loadSkills(agent)
-            } catch (e: Exception) {
-                // Don't surface A's failure on B's view if the user switched mid-delete.
-                if (agent == _ui.value.selectedAgent) _ui.update { it.copy(refreshError = e.displayMessage()) }
-            }
-        }
+    /** The connection a new-skill editor writes to, or null when creating is not possible
+     *  now (see [writeState]). Taken when the editor opens. */
+    fun beginCreate(): CapabilitySnapshot? = writes.beginCreate()
+
+    /** Create a skill on [snapshot]'s connection: a taken id is refused (`id_taken`), never
+     *  overwritten. Throws without sending when the connection changed since the editor
+     *  opened, or creating is no longer known to be possible. */
+    suspend fun create(snapshot: CapabilitySnapshot, skillId: String, scope: String, content: String, layout: String?, agent: AgentType) =
+        writes.create(snapshot, agent, skillId, scope, content, layout)
+
+    /** Start the two-step delete of [skill]: preflight, then the dialog. */
+    fun requestDelete(skill: AgentSkillItem, agent: AgentType) {
+        writes.requestDelete(SkillDeleteTarget(agent, skill))
     }
+
+    fun confirmDelete(shown: SkillDeleteDialog.Confirm) = writes.confirm(shown)
+
+    fun dismissDelete() = writes.dismiss()
 
     fun dismissRefreshError() = _ui.update { it.copy(refreshError = null) }
 }

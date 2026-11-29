@@ -125,6 +125,7 @@ import app.codeg.android.core.model.WorkspaceSearchRequest
 import app.codeg.android.core.model.SkillReadBody
 import app.codeg.android.core.model.SkillSaveBody
 import app.codeg.android.core.model.SkillDeleteBody
+import app.codeg.android.core.model.SkillDeletePlan
 import app.codeg.android.core.model.ExpertListItem
 import app.codeg.android.core.model.ExpertInstallStatus
 import app.codeg.android.core.model.ExpertApplyLinksBody
@@ -956,12 +957,43 @@ class CodegClient(
     suspend fun readAgentSkill(agentType: AgentType, scope: String, skillId: String): AgentSkillContent =
         decode(send("acp_read_agent_skill", encode(SkillReadBody(agentType, scope, skillId))), AgentSkillContent.serializer())
 
-    suspend fun saveAgentSkill(agentType: AgentType, scope: String, skillId: String, content: String, layout: String?) {
-        send("acp_save_agent_skill", encode(SkillSaveBody(agentType, scope, skillId, content, layout = layout)))
+    /**
+     * Write a skill. [create] (a new skill) asks the server to refuse a taken id
+     * (`id_taken`) instead of overwriting it — server ≥ 0.46 only, so the caller gates it
+     * on the version (an older server ignores it and overwrites).
+     */
+    suspend fun saveAgentSkill(
+        agentType: AgentType,
+        scope: String,
+        skillId: String,
+        content: String,
+        layout: String?,
+        create: Boolean = false,
+    ) {
+        send(
+            "acp_save_agent_skill",
+            encode(SkillSaveBody(agentType, scope, skillId, content, layout = layout, create = true.takeIf { create })),
+        )
     }
 
-    suspend fun deleteAgentSkill(agentType: AgentType, scope: String, skillId: String) {
-        send("acp_delete_agent_skill", encode(SkillDeleteBody(agentType, scope, skillId)))
+    /**
+     * The two-step skill delete (server ≥ 0.46 — the caller gates it on the version: an
+     * older server ignores [preflight] and deletes). With [preflight] nothing is deleted and
+     * the plan says what would be; the real delete sends back the plan's [ack].
+     */
+    suspend fun deleteAgentSkill(
+        agentType: AgentType,
+        scope: String,
+        skillId: String,
+        preflight: Boolean,
+        ack: String? = null,
+    ): SkillDeletePlan? {
+        val text = send(
+            "acp_delete_agent_skill",
+            encode(SkillDeleteBody(agentType, scope, skillId, preflight = preflight, ack = ack)),
+        )
+        if (text.isBlank() || text.trim() == "null") return null
+        return decode(text, SkillDeletePlan.serializer())
     }
 
     // region Composer (`/` menu skills, `@` file search)
