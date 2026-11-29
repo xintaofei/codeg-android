@@ -843,4 +843,8 @@ data class AgentDetailState(
         get() = if (agentType in nativeRawConfigAgents) null
         else JsonConfig.parse(draft.configText).error
     val provider: ProviderView? get() = providers.firstOrNull { it.id == draft.modelProviderId }
+    /** The bound V2 provider's model ids, offered under the binding's model fields (the
+     *  desktop's "the models this provider serves, offered as suggestions"). */
+    val modelSuggestions: List<String>
+        get() = provider?.takeIf { it.schema == ProviderSchema.V2 }?.models?.map { it.id }?.filter { it.isNotBlank() }.orEmpty()
 }

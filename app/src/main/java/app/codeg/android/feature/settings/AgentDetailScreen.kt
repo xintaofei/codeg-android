@@ -5,6 +5,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.TextButton
 import androidx.compose.foundation.layout.Arrangement
@@ -406,14 +407,16 @@ private fun ClaudeSection(state: AgentDetailState, vm: AgentsViewModel) {
             ClaudeAuthMode.OFFICIAL_SUBSCRIPTION -> Unit
         }
         if (d.claudeAuthMode != ClaudeAuthMode.MODEL_PROVIDER || bindingSlots) {
-            CodegTextField(d.claudeMainModel, { v -> vm.editDraft { it.copy(claudeMainModel = v) } }, stringResource(R.string.agents_field_main_model), mono = true)
-            CodegTextField(d.claudeReasoningModel, { v -> vm.editDraft { it.copy(claudeReasoningModel = v) } }, stringResource(R.string.agents_field_reasoning_model), mono = true)
+            // Bound: the provider's models are offered under each slot.
+            val suggestions = if (bindingSlots) state.modelSuggestions else emptyList()
+            ModelField(d.claudeMainModel, { v -> vm.editDraft { it.copy(claudeMainModel = v) } }, stringResource(R.string.agents_field_main_model), suggestions)
+            ModelField(d.claudeReasoningModel, { v -> vm.editDraft { it.copy(claudeReasoningModel = v) } }, stringResource(R.string.agents_field_reasoning_model), suggestions)
             ExpandableGroup(stringResource(R.string.agents_claude_default_models)) {
-                CodegTextField(d.claudeDefaultHaikuModel, { v -> vm.editDraft { it.copy(claudeDefaultHaikuModel = v) } }, stringResource(R.string.agents_claude_haiku_model), mono = true)
-                CodegTextField(d.claudeDefaultSonnetModel, { v -> vm.editDraft { it.copy(claudeDefaultSonnetModel = v) } }, stringResource(R.string.agents_claude_sonnet_model), mono = true)
-                CodegTextField(d.claudeDefaultOpusModel, { v -> vm.editDraft { it.copy(claudeDefaultOpusModel = v) } }, stringResource(R.string.agents_claude_opus_model), mono = true)
+                ModelField(d.claudeDefaultHaikuModel, { v -> vm.editDraft { it.copy(claudeDefaultHaikuModel = v) } }, stringResource(R.string.agents_claude_haiku_model), suggestions)
+                ModelField(d.claudeDefaultSonnetModel, { v -> vm.editDraft { it.copy(claudeDefaultSonnetModel = v) } }, stringResource(R.string.agents_claude_sonnet_model), suggestions)
+                ModelField(d.claudeDefaultOpusModel, { v -> vm.editDraft { it.copy(claudeDefaultOpusModel = v) } }, stringResource(R.string.agents_claude_opus_model), suggestions)
                 if (bindingSlots) {
-                    CodegTextField(d.claudeDefaultFableModel, { v -> vm.editDraft { it.copy(claudeDefaultFableModel = v) } }, stringResource(R.string.agents_claude_fable_model), mono = true)
+                    ModelField(d.claudeDefaultFableModel, { v -> vm.editDraft { it.copy(claudeDefaultFableModel = v) } }, stringResource(R.string.agents_claude_fable_model), suggestions)
                 }
             }
         }
@@ -499,7 +502,7 @@ private fun CodexSection(state: AgentDetailState, vm: AgentsViewModel) {
                             Text(stringResource(R.string.agents_codex_models_desktop_only), fontSize = 12.sp, color = colors.textTertiary)
                         } else {
                             // A plain slug (or none yet): the binding's model, edited here.
-                            CodegTextField(d.model, { v -> vm.editDraft { it.copy(model = v) } }, stringResource(R.string.agents_field_model), mono = true)
+                            ModelField(d.model, { v -> vm.editDraft { it.copy(model = v) } }, stringResource(R.string.agents_field_model), state.modelSuggestions)
                         }
                     }
                 }
@@ -583,7 +586,11 @@ private fun GeminiSection(state: AgentDetailState, vm: AgentsViewModel) {
         // On a V1 server the provider owns the model (the summary shows it read-only); on V2
         // (≥ 0.50.1) the binding does, and it is edited here.
         if (d.geminiAuthMode != GeminiAuthMode.MODEL_PROVIDER || state.providerSchema == ProviderSchema.V2) {
-            CodegTextField(d.model, { v -> vm.editDraft { it.copy(model = v) } }, stringResource(R.string.agents_field_model), placeholder = "gemini-2.5-pro", mono = true)
+            ModelField(
+                d.model, { v -> vm.editDraft { it.copy(model = v) } }, stringResource(R.string.agents_field_model),
+                suggestions = if (d.geminiAuthMode == GeminiAuthMode.MODEL_PROVIDER) state.modelSuggestions else emptyList(),
+                placeholder = "gemini-2.5-pro",
+            )
         }
     }
 }
@@ -1154,6 +1161,45 @@ private fun kindLabelRes(kind: HermesProviderKind): Int = when (kind) {
     HermesProviderKind.OAUTH -> R.string.agents_hermes_kind_oauth
     HermesProviderKind.AWS -> R.string.agents_hermes_kind_aws
 }
+
+/**
+ * A model id field, with the bound provider's models offered under it as chips (those the
+ * typed text matches, the current value aside); tapping one fills the field. No chips when
+ * there is nothing to suggest.
+ */
+@Composable
+private fun ModelField(
+    value: String,
+    onChange: (String) -> Unit,
+    label: String,
+    suggestions: List<String>,
+    placeholder: String? = null,
+) {
+    val colors = CodegTheme.colors
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        CodegTextField(value, onChange, label, placeholder = placeholder, mono = true)
+        val query = value.trim().lowercase()
+        val offered = suggestions.filter { it != value.trim() && (query.isEmpty() || query in it.lowercase()) }.take(MAX_MODEL_SUGGESTIONS)
+        if (offered.isNotEmpty()) {
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                for (id in offered) {
+                    Text(
+                        id, fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = colors.textSecondary, maxLines = 1,
+                        modifier = Modifier.clip(RoundedCornerShape(50)).background(colors.textPrimary.copy(alpha = 0.06f))
+                            .clickable(onClickLabel = stringResource(R.string.providers_choose_models)) { onChange(id) }
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+private const val MAX_MODEL_SUGGESTIONS = 24
 
 @Composable
 private fun ToggleRow(title: String, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
