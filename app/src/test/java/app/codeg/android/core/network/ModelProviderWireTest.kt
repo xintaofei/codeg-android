@@ -320,6 +320,39 @@ class ModelProviderWireTest {
         assertNull(two.v1)
     }
 
+    @Test
+    fun `a 422 that shows a rolled-back V1 server reopens the editor as V1`() = runTest {
+        // The list once showed V2; the server was rolled back to an empty V1 one. A V2 create
+        // with two endpoints has no lossless V1 form.
+        val sent = mutableListOf<Sent>()
+        val c = client(
+            sent,
+            HttpStatusCode.UnprocessableEntity to "${prefix}missing field `name` at line 1 column 150",
+            HttpStatusCode.OK to """{"id":1,"name":"GW","api_url":"https://a","api_key_masked":"","agent_type":"claude_code"}""",
+        )
+        val writes = app.codeg.android.feature.settings.ProviderWrites { true }
+        writes.adopt(decode(v2Json))
+        assertEquals(ProviderSchema.V2, writes.writeSchema())
+        val two = ProviderForms.create(ProviderFormV2("GW", "sk", listOf(
+            ProviderEndpoint(ProviderProtocol.AnthropicMessages, "https://a"), ProviderEndpoint(ProviderProtocol.Gemini, "https://g"),
+        ), emptyList()))
+        try {
+            writes.create(c, two)
+            fail("expected the shape change")
+        } catch (e: app.codeg.android.core.model.ProviderShapeChangedException) {
+            assertEquals(ProviderSchema.V1, e.detected)
+        }
+        // Exactly one request: no lossy retry.
+        assertEquals(1, sent.size)
+        // The list read again is empty; the shape the 422 showed is kept, even though the
+        // version still says V2. Counterfactual: keeping the cached V2 reopens the V2 editor.
+        writes.adopt(emptyList())
+        assertEquals(ProviderSchema.V1, writes.writeSchema())
+        val result = writes.create(c, ProviderForms.create(ProviderFormV1("GW", "https://a", "sk", AgentType.CLAUDE_CODE, null)))
+        assertEquals(ProviderSchema.V1, result.schema)
+        assertEquals("""{"name":"GW","apiUrl":"https://a","apiKey":"sk","agentType":"claude_code"}""", sent[1].body)
+    }
+
     @Suppress("unused")
     private fun view(): ProviderView = existing
 }

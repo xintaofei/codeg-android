@@ -703,7 +703,7 @@ class CodegClient(
             val other = if (schema == ProviderSchema.V1) ProviderSchema.V2 else ProviderSchema.V1
             // Refused while deserializing: nothing happened, so the other shape is safe to try —
             // when this edit can be said in it without loss.
-            val retry = bodyFor(other) ?: throw ProviderShapeChangedException(e)
+            val retry = bodyFor(other) ?: throw ProviderShapeChangedException(e, other)
             other to send(route, retry)
         }
         return ProviderWriteResult(shape, affectedRunningSessionsOf(text))

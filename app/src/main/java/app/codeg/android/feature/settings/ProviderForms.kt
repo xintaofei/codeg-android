@@ -12,6 +12,11 @@ import app.codeg.android.core.model.ProviderProtocol
 import app.codeg.android.core.model.ProviderUpdate
 import app.codeg.android.core.model.ProviderView
 import app.codeg.android.core.model.UpdateModelProviderBody
+import app.codeg.android.core.model.ProviderSchema
+import app.codeg.android.core.model.ProviderShapeChangedException
+import app.codeg.android.core.model.ProviderWriteResult
+import app.codeg.android.core.model.sniffedSchema
+import app.codeg.android.core.network.CodegClient
 
 /** A display name for a message format (not translated, as on the desktop). */
 fun providerProtocolLabel(protocol: ProviderProtocol): String = when (protocol) {
@@ -172,4 +177,35 @@ object ProviderForms {
         }
         return ProviderUpdate(v2, v1)
     }
+}
+
+/**
+ * The shape provider writes go in, per server connection, and the writes themselves: the
+ * list's shape when it shows one, else what the last write learned, else the version's. A
+ * write that went through in a shape, or a 422 that showed the server has the other one,
+ * teaches it — so after a rollback to an empty V1 server the editor reopens as V1 instead of
+ * failing the same way again.
+ */
+class ProviderWrites(private val versionSaysV2: () -> Boolean) {
+    var schema: ProviderSchema? = null
+        private set
+
+    /** A fresh list: its shape, when it shows one (an empty list says nothing). */
+    fun adopt(list: List<ProviderView>) {
+        schema = list.sniffedSchema() ?: schema
+    }
+
+    fun writeSchema(): ProviderSchema = schema ?: if (versionSaysV2()) ProviderSchema.V2 else ProviderSchema.V1
+
+    suspend fun create(c: CodegClient, write: ProviderCreate): ProviderWriteResult = learning { c.createModelProvider(write, writeSchema()) }
+
+    suspend fun update(c: CodegClient, write: ProviderUpdate): ProviderWriteResult = learning { c.updateModelProvider(write, writeSchema()) }
+
+    private suspend fun learning(send: suspend () -> ProviderWriteResult): ProviderWriteResult =
+        try {
+            send().also { schema = it.schema }
+        } catch (e: ProviderShapeChangedException) {
+            schema = e.detected
+            throw e
+        }
 }

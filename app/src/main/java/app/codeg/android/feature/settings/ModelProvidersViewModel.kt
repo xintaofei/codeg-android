@@ -44,6 +44,10 @@ class ModelProvidersViewModel @Inject constructor(
 
     private var client: CodegClient? = null
 
+    private val writes = ProviderWrites {
+        capabilities.state(ServerFeature.MODEL_PROVIDER_V2) == CapabilityState.SUPPORTED
+    }
+
     init { load() }
 
     fun load() {
@@ -54,16 +58,10 @@ class ModelProvidersViewModel @Inject constructor(
                 val c = repository.client(profile) ?: throw IllegalStateException("Missing token")
                 client = c
                 val providers = c.listModelProviders()
-                _ui.update {
-                    it.copy(
-                        loading = false,
-                        providers = providers,
-                        // A list that shows a shape settles it; an empty one keeps what a write
-                        // last learned.
-                        schema = providers.sniffedSchema() ?: it.schema,
-                        error = null,
-                    )
-                }
+                // A list that shows a shape settles it; an empty one keeps what a write last
+                // learned (a 422 included).
+                writes.adopt(providers)
+                _ui.update { it.copy(loading = false, providers = providers, schema = writes.schema, error = null) }
             } catch (e: Exception) {
                 _ui.update { it.copy(loading = false, error = e.userMessage(appContext)) }
             }
@@ -72,8 +70,7 @@ class ModelProvidersViewModel @Inject constructor(
 
     /** The shape to write in: the list's, else the version's (V2 from 0.50.1), else V1. A
      *  wrong guess costs one 422 and a retry. */
-    private fun writeSchema(): ProviderSchema = _ui.value.schema
-        ?: if (capabilities.state(ServerFeature.MODEL_PROVIDER_V2) == CapabilityState.SUPPORTED) ProviderSchema.V2 else ProviderSchema.V1
+    private fun writeSchema(): ProviderSchema = writes.writeSchema()
 
     /** The editor to show: the shape a write would go in. */
     val editorSchema: ProviderSchema get() = writeSchema()
@@ -81,15 +78,15 @@ class ModelProvidersViewModel @Inject constructor(
     fun saveV2(existing: ProviderView?, form: ProviderFormV2, onResult: (String?) -> Unit) {
         ProviderForms.problem(form, creating = existing == null)?.let { return onResult(problemText(it)) }
         write(onResult) { c ->
-            if (existing == null) c.createModelProvider(ProviderForms.create(form), writeSchema())
-            else c.updateModelProvider(ProviderForms.update(existing, form), writeSchema())
+            if (existing == null) writes.create(c, ProviderForms.create(form))
+            else writes.update(c, ProviderForms.update(existing, form))
         }
     }
 
     fun saveV1(existing: ProviderView?, form: ProviderFormV1, onResult: (String?) -> Unit) {
         write(onResult) { c ->
-            if (existing == null) c.createModelProvider(ProviderForms.create(form), writeSchema())
-            else c.updateModelProvider(ProviderForms.update(existing, form), writeSchema())
+            if (existing == null) writes.create(c, ProviderForms.create(form))
+            else writes.update(c, ProviderForms.update(existing, form))
         }
     }
 
@@ -100,7 +97,7 @@ class ModelProvidersViewModel @Inject constructor(
                 val result = send(c)
                 _ui.update {
                     it.copy(
-                        schema = result.schema,
+                        schema = writes.schema,
                         notice = result.affectedRunningSessions.takeIf { n -> n > 0 }?.let { n ->
                             appContext.resources.getQuantityString(R.plurals.providers_affected_sessions, n, n)
                         },
@@ -109,7 +106,9 @@ class ModelProvidersViewModel @Inject constructor(
                 load()
                 onResult(null)
             } catch (e: ProviderShapeChangedException) {
-                // Read the list again so the editor reopens on the server's shape.
+                // The 422 showed the server's shape ([writes] learned it): the list read again
+                // keeps it when empty, so the editor reopens in that shape.
+                _ui.update { it.copy(schema = writes.schema) }
                 load()
                 onResult(appContext.getString(R.string.providers_shape_changed))
             } catch (e: Exception) {
