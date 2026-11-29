@@ -14,6 +14,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChangedBy
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -162,6 +165,13 @@ data class Capabilities(
     val status: VersionStatus,
     /** Routes a codeg 501 showed missing, for this identity and version. */
     val unsupportedRoutes: Set<String> = emptySet(),
+    /**
+     * The known version may be stale: the socket dropped, reconnected, or the app came back
+     * to the foreground — the same address and token can now be a rolled-back server — and
+     * `/health` has not answered since. [version] still shows the last answer, but every
+     * version decision ([atLeast], a gated [state]) is [CapabilityState.UNKNOWN] until it does.
+     */
+    val reconfirming: Boolean = false,
 ) {
     val version: ServerVersion? get() = (status as? VersionStatus.Known)?.version
 
@@ -170,6 +180,7 @@ data class Capabilities(
 
     /** [CapabilityState.UNKNOWN] — not false — while the version is not known. */
     fun atLeast(min: ServerVersion): CapabilityState {
+        if (reconfirming) return CapabilityState.UNKNOWN
         val v = version ?: return CapabilityState.UNKNOWN
         return if (v >= min) CapabilityState.SUPPORTED else CapabilityState.UNSUPPORTED
     }
@@ -182,6 +193,7 @@ data class Capabilities(
         if (feature.routes.any { it in unsupportedRoutes }) return CapabilityState.UNSUPPORTED
         if (isBelowMinimum) return CapabilityState.UNSUPPORTED
         if (!feature.gated) return CapabilityState.SUPPORTED
+        if (reconfirming) return CapabilityState.UNKNOWN
         return atLeast(feature.since ?: return CapabilityState.SUPPORTED)
     }
 
@@ -209,7 +221,9 @@ class FeatureUnavailableException(val feature: ServerFeature, val state: Capabil
  * The selected server's capabilities (sync plan §3.1).
  *
  * - The version comes from `/health`, fetched when a connection is selected, when the event
- *   hub reconnects, and when the app returns to the foreground — and by [retry].
+ *   hub drops or reconnects, and when the app returns to the foreground — and by [retry].
+ *   Those three triggers also make what is known [Capabilities.reconfirming]: gated writes
+ *   pause until the fresh answer, since the server behind the same identity may have changed.
  * - It is held for one [ConnectionIdentity] (profile id + base URL + token). The moment the
  *   identity changes everything is [VersionStatus.Checking] again — nothing carries over,
  *   not even for a profile id seen before — and a `/health` answer for an earlier identity,
@@ -221,7 +235,8 @@ class FeatureUnavailableException(val feature: ServerFeature, val state: Capabil
 class ServerCapabilities internal constructor(
     private val scope: CoroutineScope,
     connections: Flow<ServerConnection?>,
-    refreshTriggers: Flow<Unit>,
+    /** When the known version may have gone stale: re-check it, pausing gated writes. */
+    recheckTriggers: Flow<Unit>,
     private val fetchVersion: suspend (ServerConnection) -> String,
 ) {
     @Inject constructor(
@@ -232,7 +247,12 @@ class ServerCapabilities internal constructor(
     ) : this(
         scope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
         connections = repository.selectedConnection,
-        refreshTriggers = merge(hub.reconnects, foreground.returns),
+        recheckTriggers = merge(
+            hub.reconnects,
+            foreground.returns,
+            // The socket going down: whatever comes back may be another server version.
+            hub.connected.drop(1).filter { up -> !up }.map { },
+        ),
         fetchVersion = { c -> factory.client(c.profile.baseUrl, c.token).health().version },
     )
 
@@ -252,7 +272,7 @@ class ServerCapabilities internal constructor(
         scope.launch {
             connections.distinctUntilChangedBy { it?.identity }.collect { onConnection(it) }
         }
-        scope.launch { refreshTriggers.collect { refresh() } }
+        scope.launch { recheckTriggers.collect { recheck() } }
     }
 
     fun state(feature: ServerFeature): CapabilityState = current.value.state(feature)
@@ -265,6 +285,23 @@ class ServerCapabilities internal constructor(
         synchronized(lock) {
             val conn = connection ?: return
             if (fetchJob?.isActive == true) return
+            startFetch(conn)
+        }
+    }
+
+    /**
+     * The known version may be stale (see [Capabilities.reconfirming]): mark it so and ask
+     * `/health` afresh — superseding a request that went out before, whose answer could
+     * predate the change. A re-check already out is not stacked.
+     */
+    fun recheck() {
+        synchronized(lock) {
+            val conn = connection ?: return
+            val cur = _current.value
+            if (cur.reconfirming && fetchJob?.isActive == true) return
+            if (cur.status is VersionStatus.Known) _current.value = cur.copy(reconfirming = true)
+            generation += 1
+            fetchJob?.cancel()
             startFetch(conn)
         }
     }

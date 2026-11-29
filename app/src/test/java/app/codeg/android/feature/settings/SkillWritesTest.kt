@@ -74,9 +74,14 @@ class SkillWritesTest {
     private inner class Health {
         val versions = mutableMapOf<ConnectionIdentity, CompletableDeferred<String>>()
         var down = false
+        /** Answers for the next asks, in order, before [versions] (a re-check held open). */
+        val next = ArrayDeque<CompletableDeferred<String>>()
+        var asks = 0
 
         suspend fun fetch(c: ServerConnection): String {
+            asks += 1
             if (down) throw ApiError.Transport("connection refused")
+            next.removeFirstOrNull()?.let { return it.await() }
             return versions.getOrPut(c.identity) { CompletableDeferred() }.await()
         }
 
@@ -304,5 +309,61 @@ class SkillWritesTest {
         } catch (_: ConnectionChangedException) {
         }
         assertTrue(sent.isEmpty())
+    }
+
+    @Test
+    fun `after a reconnect a confirmed delete waits for a fresh version, and never preflights a rolled-back server`() = runTest {
+        // Same address and token; between the first preflight and the confirmation the server
+        // was rolled back to 0.45, where a preflight deletes for real.
+        answer("acp_delete_agent_skill", sharedPlan)
+        answer("acp_list_agent_skills", listJson())
+        val a = conn()
+        val h = Harness(this, a)
+        h.health.answer(a, "0.50.1")
+        runCurrent()
+        assertTrue(h.writes.requestDelete(target))
+        val shown = h.writes.dialog.first { it is SkillDeleteDialog.Confirm } as SkillDeleteDialog.Confirm
+        assertEquals(1, preflights().size)
+
+        // The socket reconnects (or the app comes back): /health is asked again and held open.
+        val fresh = CompletableDeferred<String>()
+        h.health.next.addLast(fresh)
+        h.refreshes.emit(Unit)
+        runCurrent()
+        assertTrue(h.caps.current.value.reconfirming)
+        // The last answer still shows, but nothing gated goes by it.
+        assertEquals("0.50.1", h.caps.current.value.version.toString())
+        assertEquals(CapabilityState.UNKNOWN, h.writes.state())
+        assertNull(h.writes.beginCreate())
+        assertFalse(h.writes.requestDelete(target))
+
+        // Counterfactual: with the cached 0.50.1 still authorising, this sends the second
+        // preflight to the 0.45 server, which deletes the skill.
+        h.writes.confirm(shown)
+        val failed = h.writes.dialog.first { it is SkillDeleteDialog.Failed } as SkillDeleteDialog.Failed
+        assertTrue(failed.error is FeatureUnavailableException)
+        assertEquals(1, preflights().size)
+        assertTrue(realDeletes().isEmpty())
+
+        fresh.complete("0.45.0")
+        h.caps.current.first { !it.reconfirming && it.version.toString() == "0.45.0" }
+        assertEquals(CapabilityState.UNSUPPORTED, h.writes.state())
+        assertFalse(h.writes.requestDelete(target))
+        runCurrent()
+        assertEquals(1, preflights().size)
+    }
+
+    @Test
+    fun `a dropped socket pauses gated writes until health answers again`() = runTest {
+        val a = conn()
+        val h = Harness(this, a)
+        h.health.answer(a, "0.50.1")
+        runCurrent()
+        assertEquals(CapabilityState.SUPPORTED, h.writes.state())
+        h.caps.recheck()
+        // The answer for this identity is the same version: writes resume once it is in.
+        h.caps.current.first { !it.reconfirming }
+        assertEquals(CapabilityState.SUPPORTED, h.writes.state())
+        assertEquals(2, h.health.asks)
     }
 }
