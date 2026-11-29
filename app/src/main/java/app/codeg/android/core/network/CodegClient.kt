@@ -166,7 +166,6 @@ import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -594,7 +593,7 @@ class CodegClient(
 
     /** Decode a camelCase-wire response (e.g. `list_directory_with_files`). */
     private fun <T> decodeCamel(text: String, deserializer: DeserializationStrategy<T>): T =
-        runCatching { camelJson.decodeFromString(deserializer, text) }
+        runCatching { CodegJson.camel.decodeFromString(deserializer, text) }
             .getOrElse { throw ApiError.Decoding(it.message ?: "Failed to decode response") }
 
     // endregion
@@ -1275,11 +1274,5 @@ class CodegClient(
             return s.isEmpty() || s == "null"
         }
 
-        /** Codec for camelCase-wire responses (e.g. `list_directory_with_files`). */
-        private val camelJson = Json {
-            ignoreUnknownKeys = true
-            isLenient = true
-            coerceInputValues = true
-        }
     }
 }
