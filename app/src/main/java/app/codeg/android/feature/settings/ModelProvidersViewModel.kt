@@ -72,8 +72,9 @@ class ModelProvidersViewModel @Inject constructor(
      *  wrong guess costs one 422 and a retry. */
     private fun writeSchema(): ProviderSchema = writes.writeSchema()
 
-    /** The editor to show: the shape a write would go in. */
-    val editorSchema: ProviderSchema get() = writeSchema()
+    /** Open an editor for [existing] (null: a new provider), in the shape a write would go in
+     *  now — fixed for as long as it is open. */
+    fun openEditor(existing: ProviderView?): ProviderEditorSession = ProviderEditorSession.open(existing, writes)
 
     fun saveV2(existing: ProviderView?, form: ProviderFormV2, onResult: (String?) -> Unit) {
         ProviderForms.problem(form, creating = existing == null)?.let { return onResult(problemText(it)) }

@@ -333,6 +333,9 @@ class ModelProviderWireTest {
         val writes = app.codeg.android.feature.settings.ProviderWrites { true }
         writes.adopt(decode(v2Json))
         assertEquals(ProviderSchema.V2, writes.writeSchema())
+        // The create editor opens as V2, and stays V2 while it is open.
+        val open = app.codeg.android.feature.settings.ProviderEditorSession.open(null, writes)
+        assertEquals(ProviderSchema.V2, open.schema)
         val two = ProviderForms.create(ProviderFormV2("GW", "sk", listOf(
             ProviderEndpoint(ProviderProtocol.AnthropicMessages, "https://a"), ProviderEndpoint(ProviderProtocol.Gemini, "https://g"),
         ), emptyList()))
@@ -348,6 +351,13 @@ class ModelProviderWireTest {
         // version still says V2. Counterfactual: keeping the cached V2 reopens the V2 editor.
         writes.adopt(emptyList())
         assertEquals(ProviderSchema.V1, writes.writeSchema())
+        // Counterfactual: deriving the open editor's shape from what the page learned swaps
+        // the two-endpoint draft for a blank V1 form. The open one keeps its shape (and so its
+        // draft and the error); the next one opens as V1.
+        assertEquals(ProviderSchema.V2, open.schema)
+        assertEquals(ProviderSchema.V1, app.codeg.android.feature.settings.ProviderEditorSession.open(null, writes).schema)
+        // An existing provider's editor is in that provider's own shape.
+        assertEquals(ProviderSchema.V2, app.codeg.android.feature.settings.ProviderEditorSession.open(existing, writes).schema)
         val result = writes.create(c, ProviderForms.create(ProviderFormV1("GW", "https://a", "sk", AgentType.CLAUDE_CODE, null)))
         assertEquals(ProviderSchema.V1, result.schema)
         assertEquals("""{"name":"GW","apiUrl":"https://a","apiKey":"sk","agentType":"claude_code"}""", sent[1].body)

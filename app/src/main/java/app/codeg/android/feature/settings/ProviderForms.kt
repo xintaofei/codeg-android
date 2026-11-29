@@ -209,3 +209,16 @@ class ProviderWrites(private val versionSaysV2: () -> Boolean) {
             throw e
         }
 }
+
+/**
+ * One open provider editor: the provider (null for a new one) and the shape it edits in,
+ * fixed when it opened. Whatever the page learns meanwhile — a 422 showing the server has the
+ * other shape — the open editor keeps its draft and shows why the save failed; the learned
+ * shape is for the next editor opened.
+ */
+data class ProviderEditorSession(val provider: ProviderView?, val schema: ProviderSchema) {
+    companion object {
+        fun open(existing: ProviderView?, writes: ProviderWrites): ProviderEditorSession =
+            ProviderEditorSession(existing, existing?.schema ?: writes.writeSchema())
+    }
+}

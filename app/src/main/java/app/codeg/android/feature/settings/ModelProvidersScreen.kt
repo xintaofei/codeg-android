@@ -70,7 +70,7 @@ import app.codeg.android.core.model.ProviderView
 fun ModelProvidersContent(viewModel: ModelProvidersViewModel = hiltViewModel()) {
     val ui by viewModel.ui.collectAsStateWithLifecycle()
     val colors = CodegTheme.colors
-    var editor by remember { mutableStateOf<ProviderEditorTarget?>(null) }
+    var editor by remember { mutableStateOf<ProviderEditorSession?>(null) }
     val v2 = ui.providers.filter { it.schema == ProviderSchema.V2 }.sortedBy { it.name.lowercase() }
     val v1 = ui.providers.filter { it.schema == ProviderSchema.V1 }
 
@@ -99,7 +99,7 @@ fun ModelProvidersContent(viewModel: ModelProvidersViewModel = hiltViewModel()) 
                     item("empty") { Box(Modifier.fillMaxWidth().padding(40.dp), contentAlignment = Alignment.Center) { EmptyState(Icons.Rounded.Memory, stringResource(R.string.providers_empty_title), stringResource(R.string.providers_empty_subtitle)) } }
                 }
                 // V2: one flat list — a provider is for whichever agents talk its formats.
-                items(v2, key = { "v2-${it.id}" }) { p -> ProviderRow(p, onEdit = { editor = ProviderEditorTarget(p) }, onDelete = { viewModel.delete(p) }) }
+                items(v2, key = { "v2-${it.id}" }) { p -> ProviderRow(p, onEdit = { editor = viewModel.openEditor(p) }, onDelete = { viewModel.delete(p) }) }
                 // V1: one provider per agent type, grouped by it.
                 for (agent in ui.supportedAgents) {
                     val group = v1.filter { it.legacyAgentType == agent }
@@ -107,14 +107,14 @@ fun ModelProvidersContent(viewModel: ModelProvidersViewModel = hiltViewModel()) 
                         item("h-${agent.wire}") {
                             Text(agent.displayName, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = colors.textTertiary, modifier = Modifier.padding(start = 8.dp, top = 8.dp))
                         }
-                        items(group, key = { "v1-${it.id}" }) { p -> ProviderRow(p, onEdit = { editor = ProviderEditorTarget(p) }, onDelete = { viewModel.delete(p) }) }
+                        items(group, key = { "v1-${it.id}" }) { p -> ProviderRow(p, onEdit = { editor = viewModel.openEditor(p) }, onDelete = { viewModel.delete(p) }) }
                     }
                 }
             }
         }
         if (!(ui.loading && ui.providers.isEmpty())) {
             FloatingActionButton(
-                onClick = { editor = ProviderEditorTarget(null) },
+                onClick = { editor = viewModel.openEditor(null) },
                 modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
                 containerColor = colors.accent,
                 contentColor = colors.onAccent,
@@ -122,9 +122,10 @@ fun ModelProvidersContent(viewModel: ModelProvidersViewModel = hiltViewModel()) 
         }
     }
 
+    // The editor's shape is the one it opened in: a shape learned while it is open (a 422)
+    // keeps it as it is — draft and error shown — and applies to the next one opened.
     editor?.let { target ->
-        val schema = target.provider?.schema ?: viewModel.editorSchema
-        when (schema) {
+        when (target.schema) {
             ProviderSchema.V2 -> ProviderEditorV2(
                 existing = target.provider,
                 onDismiss = { editor = null },
@@ -140,7 +141,6 @@ fun ModelProvidersContent(viewModel: ModelProvidersViewModel = hiltViewModel()) 
     }
 }
 
-private data class ProviderEditorTarget(val provider: ProviderView?)
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
