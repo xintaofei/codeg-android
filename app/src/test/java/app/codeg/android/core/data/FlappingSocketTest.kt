@@ -26,7 +26,8 @@ class FlappingSocketTest {
     @Test
     fun `repeated short-lived connections still let a slow health check restore gated writes`() = runTest {
         val connection = ServerConnection(ServerProfile("p1", "Server", "https://a"), "tok")
-        val target = MutableStateFlow<ServerConnection?>(connection)
+        // Nothing selected until every collector is subscribed: the hub's events do not replay.
+        val target = MutableStateFlow<ServerConnection?>(null)
         var opens = 0
         val hub = ServerEventHub(
             scope = backgroundScope,
@@ -35,6 +36,10 @@ class FlappingSocketTest {
             open = { flow { opens += 1; emit(StreamFrame.Ready) } },
             now = { testScheduler.currentTime },
         )
+        var reconnects = 0
+        var drops = 0
+        backgroundScope.launch { hub.reconnects.collect { reconnects++ } }
+        backgroundScope.launch { hub.drops.collect { drops++ } }
         var asks = 0
         val caps = ServerCapabilities(
             backgroundScope,
@@ -46,21 +51,25 @@ class FlappingSocketTest {
             caps.current.collect { states += it.state(ServerFeature.SKILL_CREATE_AND_SAFE_DELETE) }
         }
         runCurrent()
+        target.value = connection
+        runCurrent()
         advanceTimeBy(5_000)
         runCurrent()
         val pausedSince = states.lastIndexOf(CapabilityState.UNKNOWN)
         advanceTimeBy(60_000)
         runCurrent()
 
-        // Each drop and reconnect asked afresh…
-        assertTrue("asks=$asks opens=$opens", asks > opens)
+        // Both re-check triggers came for every short-lived connection…
+        assertTrue("opens=$opens reconnects=$reconnects", opens > 0 && reconnects == opens)
+        assertTrue("opens=$opens drops=$drops", drops == opens)
+        // …the version was asked again (a re-check superseded in the same tick before it
+        // started never reaches /health, which is fine: the newest one always does)…
+        assertTrue("asks=$asks opens=$opens", asks > 1)
         // …and the backoff escalated (1, 2, 5, 10, 30 s) instead of retrying every second.
         assertTrue("opens=$opens", opens <= 8)
         // Counterfactual: with the backoff reset on every `__ready__` the socket retries each
         // second, every 1.5 s check is superseded, and this never turns SUPPORTED again.
-        assertTrue(states, pausedSince >= 0 && states.drop(pausedSince + 1).contains(CapabilityState.SUPPORTED))
+        assertTrue("states=$states", pausedSince >= 0 && states.drop(pausedSince + 1).contains(CapabilityState.SUPPORTED))
+        assertTrue(caps.current.value.version != null)
     }
-
-    private fun assertTrue(states: List<CapabilityState>, value: Boolean) =
-        assertTrue("states=$states", value)
 }
