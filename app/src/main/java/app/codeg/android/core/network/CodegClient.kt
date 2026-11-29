@@ -208,6 +208,11 @@ class CodegClient(
         decode(send("list_open_folder_details", encode(EmptyBody)), ListSerializer(FolderDetail.serializer()))
 
     /** Conversations, optionally filtered by folder / status / search text. */
+    /**
+     * Every conversation list in the app comes through here, so this is the one place a
+     * personal assistant's dispatches are dropped ([ConversationSummary.isAssistantWork]).
+     * The server's `search` still applies; the filter runs on what it returned.
+     */
     suspend fun listConversations(
         folderIds: List<Int>? = null,
         status: String? = null,
@@ -227,7 +232,7 @@ class CodegClient(
                 ),
             ),
             ListSerializer(ConversationSummary.serializer()),
-        )
+        ).let(::listedConversations)
 
     /**
      * Session detail incl. message history. [window] asks for a slice instead of
@@ -1286,3 +1291,7 @@ class CodegClient(
 
     }
 }
+
+/** What a conversation list shows of what the server listed: no personal-assistant work. */
+internal fun listedConversations(all: List<ConversationSummary>): List<ConversationSummary> =
+    all.filterNot { it.isAssistantWork }

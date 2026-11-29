@@ -63,7 +63,7 @@ object FolderVisibility {
      */
     fun visibleFolders(open: List<FolderDetail>): List<FolderDetail> {
         val hidden = childToParent(open)
-        return open.filter { it.id !in hidden && !it.isChatFolder }
+        return open.filter { it.id !in hidden && !it.isChatFolder && !it.isPersonalFolder }
     }
 
     /** The folder a conversation in [folderId] counts toward: its root's, when its worktree row is hidden. */

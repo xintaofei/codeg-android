@@ -79,7 +79,7 @@ class TagsManagerViewModel @Inject constructor(
                     val folders = async { runCatching { c.listOpenFolders() }.getOrDefault(emptyList()) }
                     Triple(tags.await(), branch.await(), folders.await())
                 }
-                val roots = FolderVisibility.filterTopLevel(folders).filterNot { it.isChatFolder }
+                val roots = FolderVisibility.filterTopLevel(folders).filterNot { it.isChatFolder || it.isPersonalFolder }
                 if (generation != started) {
                     _ui.update { it.copy(loading = false) }
                     return@launch

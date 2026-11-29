@@ -9,6 +9,9 @@ import java.time.Instant
  * Mutable-feeling optimistic fields on iOS (`title`, `status`, `pinnedAt`) are
  * `val`s here; the UI layer holds optimistic copies in its state.
  */
+/** [ConversationSummary.source] of a personal assistant's dispatch (`SOURCE_PERSONAL_AGENT`). */
+const val SOURCE_PERSONAL_AGENT = "personal_agent"
+
 @Serializable
 data class ConversationSummary(
     val id: Int,
@@ -28,14 +31,23 @@ data class ConversationSummary(
      * `updated_at` — the "Pinned" group sorts by this instead. */
     @Serializable(with = InstantSerializer::class)
     val pinnedAt: Instant? = null,
-    /** `regular`, `chat`, `loop` or `delegate`; absent on an older server. */
+    /** `regular`, `chat`, `loop`, `delegate`, `ask`, `check` or `personal`; absent on an
+     *  older server. */
     val kind: String? = null,
     /** The delegating conversation, on a delegation child (a sub-session). */
     val parentId: Int? = null,
     /** The tags on this conversation, ascending; absent on the wire when none. May name a tag
      *  since deleted — an id no tag list has is skipped. */
     val tagIds: List<Int> = emptyList(),
+    /** Who started it: `personal_agent` (a personal assistant's dispatch, server ≥ 0.49),
+     *  `cli` (codeg-cli); absent for an ordinary conversation. */
+    val source: String? = null,
 ) {
+    /** Dispatched by a personal assistant. The mobile app has no assistant surface, so these
+     *  stay out of every list (the desktop sidebar hides them by default too); a deep link
+     *  still opens one. */
+    val isAssistantWork: Boolean get() = source == SOURCE_PERSONAL_AGENT
+
     /** Non-empty, trimmed user title, or null for an unnamed session. Render
      * verbatim (user data); fall back to a localized "Untitled session" only
      * when this is null. */

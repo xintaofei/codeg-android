@@ -321,6 +321,10 @@ object SessionGrouping {
      * One group per folder (in [sortedFolders] order) holding that folder's
      * non-pinned conversations, newest-first. With no search every folder is
      * included; when searching, folders with no match are dropped.
+     *
+     * Never a group: the personal assistant's folder, nor a chat's hidden folder left with
+     * nothing in it (one chat per folder — with its chat hidden, e.g. an assistant's
+     * dispatch, there is nothing to head).
      */
     fun folderGroups(
         folders: List<FolderDetail>,
@@ -330,9 +334,10 @@ object SessionGrouping {
         val searching = search.trim().isNotEmpty()
         val unpinnedByFolder = conversations.filter { !it.isPinned }.groupBy { it.folderId }
         return sortedFolders(folders).mapNotNull { folder ->
+            if (folder.isPersonalFolder) return@mapNotNull null
             val convs = matching(unpinnedByFolder[folder.id] ?: emptyList(), search)
                 .sortedByDescending { it.updatedAt }
-            if (searching && convs.isEmpty()) null else FolderGroup(folder, convs)
+            if ((searching || folder.isChatFolder) && convs.isEmpty()) null else FolderGroup(folder, convs)
         }
     }
 
