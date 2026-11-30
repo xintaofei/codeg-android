@@ -223,8 +223,23 @@ data class TaskEditorState(
     val replacesConversation: Boolean = false,
     /** Bumped when the draft's text changes other than by typing (a template), so the fields re-seed. */
     val revision: Int = 0,
+    /** A template save or delete is out. */
+    val templateBusy: Boolean = false,
+    /** A template action waiting for the user's yes. */
+    val templateConfirm: TemplateConfirm? = null,
+    val templateError: Throwable? = null,
 ) {
     val conflict: Boolean get() = error is TaskChangedElsewhereException
+}
+
+/** A template action the editor asks about first. */
+sealed interface TemplateConfirm {
+    val template: WorkTaskTemplate
+
+    /** Saving under [template]'s name replaces it. */
+    data class Overwrite(override val template: WorkTaskTemplate) : TemplateConfirm
+
+    data class Delete(override val template: WorkTaskTemplate) : TemplateConfirm
 }
 
 /** Something to tell the user once. */
@@ -927,6 +942,76 @@ class TaskWrites(
             val list = runCatching { clientFor(open.snapshot.connection).workTaskTemplateList() }
             editEditor(open.id) { s ->
                 s.copy(templatesLoading = false, templates = list.getOrNull() ?: s.templates, error = list.exceptionOrNull() ?: s.error)
+            }
+        }
+    }
+
+    /**
+     * Save the draft as a template, named by its title. The list is read again first: a template
+     * of that name — someone else's, maybe made since — is replaced only after the user says so.
+     */
+    fun saveTemplate(overwrite: Boolean = false) {
+        val open = boundEditor.value ?: return
+        val s = open.value
+        if (s.saving || s.templateBusy) return
+        when (val p = s.draft.problem()) {
+            DraftProblem.TITLE, DraftProblem.DESCRIPTION -> return editEditor(open.id) { it.copy(problem = p) }
+            else -> Unit
+        }
+        val body = s.draft.templateBody()
+        editEditor(open.id) { it.copy(templateBusy = true, templateConfirm = null, templateError = null) }
+        scope.launch {
+            try {
+                gate(open.snapshot)
+                ensureLive(open.snapshot)
+                val client = clientFor(open.snapshot.connection)
+                val existing = client.workTaskTemplateList()
+                ensureLive(open.snapshot)
+                val clash = existing.firstOrNull { it.name == body.name }
+                if (clash != null && !overwrite) {
+                    editEditor(open.id) { it.copy(templateBusy = false, templates = existing, templateConfirm = TemplateConfirm.Overwrite(clash)) }
+                    return@launch
+                }
+                capabilities.gatedWrite(ServerFeature.WORK_TASKS, open.snapshot) { client.workTaskTemplateSave(body) }
+                val list = runCatching { client.workTaskTemplateList() }.getOrNull()
+                editEditor(open.id) { it.copy(templateBusy = false, templates = list ?: it.templates) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                editEditor(open.id) { it.copy(templateBusy = false, templateError = e) }
+            }
+        }
+    }
+
+    fun requestDeleteTemplate(template: WorkTaskTemplate) =
+        editEditor(boundEditor.value?.id) { if (it.templateBusy) it else it.copy(templateConfirm = TemplateConfirm.Delete(template)) }
+
+    fun dismissTemplateConfirm() = editEditor(boundEditor.value?.id) { if (it.templateBusy) it else it.copy(templateConfirm = null) }
+
+    /** Answer yes to the open template question. */
+    fun confirmTemplate() {
+        val open = boundEditor.value ?: return
+        when (val c = open.value.templateConfirm) {
+            is TemplateConfirm.Overwrite -> saveTemplate(overwrite = true)
+            is TemplateConfirm.Delete -> deleteTemplate(open.id, c.template)
+            null -> Unit
+        }
+    }
+
+    private fun deleteTemplate(id: Long, template: WorkTaskTemplate) {
+        val open = boundEditor.value?.takeIf { it.id == id } ?: return
+        if (open.value.templateBusy) return
+        editEditor(id) { it.copy(templateBusy = true, templateConfirm = null, templateError = null) }
+        scope.launch {
+            try {
+                gate(open.snapshot)
+                val client = clientFor(open.snapshot.connection)
+                capabilities.gatedWrite(ServerFeature.WORK_TASKS, open.snapshot) { client.workTaskTemplateDelete(template.id) }
+                editEditor(id) { s -> s.copy(templateBusy = false, templates = s.templates?.filter { it.id != template.id }) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                editEditor(id) { it.copy(templateBusy = false, templateError = e) }
             }
         }
     }

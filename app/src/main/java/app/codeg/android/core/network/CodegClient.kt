@@ -78,6 +78,8 @@ import app.codeg.android.core.model.WorkTaskEventsBody
 import app.codeg.android.core.model.WorkTaskListBody
 import app.codeg.android.core.model.WorkTaskReorderBody
 import app.codeg.android.core.model.WorkTaskTemplate
+import app.codeg.android.core.model.WorkTaskTemplateDraftBody
+import app.codeg.android.core.model.WorkTaskTemplateSaveBody
 import app.codeg.android.core.model.WorkTaskUpdateBody
 import app.codeg.android.core.model.workTaskScheduleBody
 import app.codeg.android.core.model.UpdateKimiCodeConfigBody
@@ -717,6 +719,14 @@ class CodegClient(
 
     suspend fun workTaskTemplateList(): List<WorkTaskTemplate> =
         decode(send("work_task_template_list", encode(EmptyBody)), ListSerializer(WorkTaskTemplate.serializer()))
+
+    /** Save a template (upsert by exact name). */
+    suspend fun workTaskTemplateSave(draft: WorkTaskTemplateDraftBody): WorkTaskTemplate =
+        decode(send("work_task_template_save", encode(WorkTaskTemplateSaveBody(draft))), WorkTaskTemplate.serializer())
+
+    suspend fun workTaskTemplateDelete(id: Int) {
+        send("work_task_template_delete", encode(IdBody(id)))
+    }
 
     suspend fun workTaskCreate(draft: WorkTaskDraftBody): WorkTask =
         decode(send("work_task_create", encode(WorkTaskCreateBody(draft))), WorkTask.serializer())

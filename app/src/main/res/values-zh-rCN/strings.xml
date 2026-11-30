@@ -2063,4 +2063,11 @@
     <string name="board_settings_stage_retry">重试执行</string>
     <string name="board_settings_stage_return">继续处理</string>
     <string name="board_settings_stage_merge">合并变更</string>
+    <string name="board_editor_template_save">存为模板</string>
+    <string name="board_editor_template_delete">删除模板</string>
+    <string name="board_editor_template_delete_title">删除模板？</string>
+    <string name="board_editor_template_delete_body">模板“%1$s”将被删除，已用它创建的待办不受影响。</string>
+    <string name="board_editor_template_overwrite_title">替换模板？</string>
+    <string name="board_editor_template_overwrite_body">已有名为“%1$s”的模板。保存会用当前待办的标题和描述替换它。</string>
+    <string name="board_editor_template_replace">替换</string>
 </resources>

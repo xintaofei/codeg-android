@@ -353,3 +353,10 @@ data class ForgeRemote(
     val provider: String = "",
     val supported: Boolean = false,
 )
+
+/** `WorkTaskTemplateDraft` (no `rename_all`): saving under an existing name replaces that template. */
+@Serializable
+data class WorkTaskTemplateDraftBody(val name: String, val title: String, val config: JsonObject)
+
+@Serializable
+data class WorkTaskTemplateSaveBody(val draft: WorkTaskTemplateDraftBody)

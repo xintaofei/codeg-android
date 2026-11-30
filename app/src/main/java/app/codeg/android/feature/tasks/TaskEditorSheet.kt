@@ -13,7 +13,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -131,7 +136,7 @@ fun TaskEditorSheet(state: TaskEditorState, writes: TaskWrites, folders: List<Fo
                 }
             }
             AgentField(state, onPick = { choice -> writes.updateDraft { it.withAgent(choice) } })
-            Templates(state, onLoad = writes::loadTemplates, onApply = writes::applyTemplate)
+            Templates(state, writes)
             state.error?.takeUnless { state.conflict }?.let { Text(taskErrorText(context, it), color = colors.danger, fontSize = 13.sp) }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, androidx.compose.ui.Alignment.End)) {
                 TextButton(onClick = writes::dismissEditor, enabled = !state.saving) { Text(stringResource(R.string.common_cancel)) }
@@ -225,21 +230,64 @@ private fun agentName(wire: String, state: TaskEditorState): String =
     state.agents?.firstOrNull { it.agentType.wire == wire }?.name?.takeIf { it.isNotBlank() } ?: AgentType.fromWire(wire).displayName
 
 @Composable
-private fun Templates(state: TaskEditorState, onLoad: () -> Unit, onApply: (app.codeg.android.core.model.WorkTaskTemplate) -> Unit) {
+private fun Templates(state: TaskEditorState, writes: TaskWrites) {
     val colors = CodegTheme.colors
+    val context = LocalContext.current
     var shown by rememberSaveable { mutableStateOf(false) }
-    TextButton(onClick = { shown = !shown; if (shown && state.templates == null) onLoad() }, enabled = !state.saving) { Text(stringResource(R.string.board_editor_templates)) }
+    val busy = state.saving || state.templateBusy
+    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+        TextButton(onClick = { shown = !shown; if (shown && state.templates == null) writes.loadTemplates() }, enabled = !state.saving) {
+            Text(stringResource(R.string.board_editor_templates))
+        }
+        TextButton(onClick = { writes.saveTemplate() }, enabled = !busy && writes.writable() == app.codeg.android.core.data.CapabilityState.SUPPORTED) {
+            Text(stringResource(R.string.board_editor_template_save))
+        }
+        if (state.templateBusy) CircularProgressIndicator(Modifier.heightIn(max = 16.dp), strokeWidth = 2.dp)
+    }
+    state.templateError?.let { Text(taskErrorText(context, it), color = colors.danger, fontSize = 12.sp) }
+    state.templateConfirm?.let { c ->
+        AlertDialog(
+            onDismissRequest = writes::dismissTemplateConfirm,
+            containerColor = colors.bgElevated,
+            title = {
+                Text(
+                    stringResource(if (c is TemplateConfirm.Delete) R.string.board_editor_template_delete_title else R.string.board_editor_template_overwrite_title),
+                    color = colors.textPrimary,
+                )
+            },
+            text = {
+                Text(
+                    stringResource(
+                        if (c is TemplateConfirm.Delete) R.string.board_editor_template_delete_body else R.string.board_editor_template_overwrite_body,
+                        c.template.name,
+                    ),
+                    color = colors.textSecondary,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = writes::confirmTemplate, enabled = !state.templateBusy) {
+                    Text(stringResource(if (c is TemplateConfirm.Delete) R.string.board_action_delete else R.string.board_editor_template_replace))
+                }
+            },
+            dismissButton = { TextButton(onClick = writes::dismissTemplateConfirm) { Text(stringResource(R.string.common_cancel)) } },
+        )
+    }
     if (!shown) return
     when {
         state.templatesLoading && state.templates == null -> CircularProgressIndicator(Modifier.heightIn(max = 20.dp), strokeWidth = 2.dp)
         state.templates.isNullOrEmpty() -> Note(stringResource(R.string.board_editor_templates_empty))
         else -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             state.templates.forEach { t ->
-                Column(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable(enabled = !state.saving) { onApply(t); shown = false }.padding(8.dp),
-                ) {
-                    Text(t.name.ifBlank { t.title }, color = colors.textPrimary, fontWeight = FontWeight.Medium)
-                    if (t.displayText.isNotBlank()) Text(t.displayText, color = colors.textSecondary, fontSize = 12.sp, maxLines = 2)
+                Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    Column(
+                        Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).clickable(enabled = !busy) { writes.applyTemplate(t); shown = false }.padding(8.dp),
+                    ) {
+                        Text(t.name.ifBlank { t.title }, color = colors.textPrimary, fontWeight = FontWeight.Medium)
+                        if (t.displayText.isNotBlank()) Text(t.displayText, color = colors.textSecondary, fontSize = 12.sp, maxLines = 2)
+                    }
+                    IconButton(onClick = { writes.requestDeleteTemplate(t) }, enabled = !busy) {
+                        Icon(Icons.Rounded.DeleteOutline, stringResource(R.string.board_editor_template_delete), tint = colors.textTertiary)
+                    }
                 }
             }
         }

@@ -2112,4 +2112,11 @@
     <string name="board_settings_stage_retry">Retry run</string>
     <string name="board_settings_stage_return">Follow-up</string>
     <string name="board_settings_stage_merge">Merge</string>
+    <string name="board_editor_template_save">Save as template</string>
+    <string name="board_editor_template_delete">Delete template</string>
+    <string name="board_editor_template_delete_title">Delete template?</string>
+    <string name="board_editor_template_delete_body">“%1$s” will be deleted. To-dos already made from it are not affected.</string>
+    <string name="board_editor_template_overwrite_title">Replace template?</string>
+    <string name="board_editor_template_overwrite_body">A template named “%1$s” already exists. Saving replaces it with this to-do\'s title and description.</string>
+    <string name="board_editor_template_replace">Replace</string>
 </resources>

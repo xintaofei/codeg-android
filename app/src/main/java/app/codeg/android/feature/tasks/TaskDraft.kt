@@ -5,6 +5,7 @@ import app.codeg.android.core.model.WorkTask
 import app.codeg.android.core.model.WorkTaskDraftBody
 import app.codeg.android.core.model.WorkTaskStatus
 import app.codeg.android.core.model.WorkTaskTemplate
+import app.codeg.android.core.model.WorkTaskTemplateDraftBody
 import app.codeg.android.core.model.WorkTaskUpdateBody
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
@@ -118,6 +119,29 @@ data class TaskDraft(
         if (DraftField.BASE_BRANCH in touched && next.baseBranchEditable) next = next.withBaseBranch(baseBranch)
         if (DraftField.AGENT in touched && !next.agentLocked(selectionReplacesConversation)) next = next.withAgent(agent)
         return next
+    }
+
+    /**
+     * A template's config from this draft (desktop `saveTemplate`): the description as it would be
+     * saved, and the agent only when one was picked (otherwise it stays inherited). Never a base
+     * branch — a template is global, and a branch of one repository means nothing in another.
+     */
+    fun templateBody(): WorkTaskTemplateDraftBody {
+        val config = LinkedHashMap<String, kotlinx.serialization.json.JsonElement>()
+        val opened = original
+        if (opened != null && DraftField.DESCRIPTION !in touched) {
+            opened.promptBlocks?.let { config["prompt_blocks"] = it }
+            config["display_text"] = JsonPrimitive(opened.displayText)
+        } else {
+            putDescription(config)
+        }
+        val agentWire = (agent as? AgentChoice.Agent)?.wire
+        config["agent_type"] = agentWire?.let(::JsonPrimitive) ?: JsonNull
+        config["mode_id"] = JsonNull
+        config["config_values"] = JsonObject(emptyMap())
+        if (agentWire != null) config["label_snapshot"] = labelSnapshot(agentWire)
+        val name = title.trim()
+        return WorkTaskTemplateDraftBody(name = name, title = name, config = JsonObject(config))
     }
 
     /** `work_task_create`'s draft. An inherited agent travels as `agent_type: null` (the server freezes it). */
