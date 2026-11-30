@@ -199,13 +199,28 @@ private fun nonReplyRoles(turns: List<MessageTurn>): List<TurnRole> =
  * text blocks joined with a newline, every whitespace run collapsed to one space.
  */
 internal fun userTurnText(turn: MessageTurn): String =
-    turn.blocks.filterIsInstance<app.codeg.android.core.model.ContentBlock.Text>()
-        .joinToString("\n") { it.text }
-        .split(WHITESPACE_RUN)
-        .filter { it.isNotEmpty() }
-        .joinToString(" ")
+    collapseWhitespace(turn.blocks.filterIsInstance<app.codeg.android.core.model.ContentBlock.Text>().joinToString("\n") { it.text })
 
-private val WHITESPACE_RUN = Regex("(?U)\\s+")
+/**
+ * Every run of Unicode whitespace as one space, ends trimmed — Rust's `split_whitespace` joined
+ * by spaces. A hand fold rather than a regex: the JVM's Unicode-class flag (inline `U`) is not ICU's, and
+ * Android's ICU engine rejects it when the pattern is compiled — at class init here, on the path
+ * every finished reply takes.
+ */
+internal fun collapseWhitespace(text: String): String {
+    val out = StringBuilder(text.length)
+    var pendingSpace = false
+    for (ch in text) {
+        if (ch.isWhitespace()) {
+            pendingSpace = out.isNotEmpty()
+        } else {
+            if (pendingSpace) out.append(' ')
+            pendingSpace = false
+            out.append(ch)
+        }
+    }
+    return out.toString()
+}
 
 /** Fill [patches] into [local]: first write wins per field, and nothing else changes. */
 internal fun applyMetadataPatches(local: List<MessageTurn>, patches: Map<Int, TurnMetadataPatch>): List<MessageTurn> {

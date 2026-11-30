@@ -136,4 +136,25 @@ class TurnMetadataTest {
         val cancel = listOf(user("u1"), parsed("turn-1", 1, 1), parsed("turn-2", 1, 1), user("u2"), user("u3"), parsed("turn-5", 1, 1))
         assertTrue(applyMetadataPatches(three, turnMetadataPatches(three, cancel)).all { it.sourceTurnId == null })
     }
+
+    @Test
+    fun `whitespace folds as the server's split_whitespace, with no regex flag Android lacks`() {
+        assertEquals("a b c", collapseWhitespace("  a\t\nb\u00A0\u3000 c  "))
+        assertEquals("", collapseWhitespace(" \n\t "))
+        assertEquals("hello world", userTurnText(MessageTurn("u", TurnRole.USER, listOf(ContentBlock.Text("hello"), ContentBlock.Text(" world ")), Instant.EPOCH)))
+    }
+
+    @Test
+    fun `no source compiles a JVM-only regex flag`() {
+        // Android's ICU regex engine rejects `(?U)` (UNICODE_CHARACTER_CLASS) when the pattern is
+        // compiled — at class init for a top-level val, which crashed every finished reply.
+        val root = java.io.File("src/main/java")
+        assertTrue("run from the app module", root.isDirectory)
+        val offenders = root.walkTopDown().filter { it.isFile && it.extension == "kt" }.flatMap { file ->
+            file.readLines().withIndex()
+                .filter { (_, line) -> line.contains("(?U)") || line.contains("(?u)") || line.contains("UNICODE_CHARACTER_CLASS") }
+                .map { (i, _) -> "${file.path}:${i + 1}" }
+        }.toList()
+        assertEquals(emptyList<String>(), offenders)
+    }
 }
