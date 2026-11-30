@@ -46,6 +46,8 @@ class PanelServer {
             val body = if (queue.size > 1) queue.removeAt(0) else queue.single()
             if (body == null) {
                 respond(ByteReadChannel("""{"code":"task_execution_failed","message":"boom"}"""), HttpStatusCode.InternalServerError, headersOf(HttpHeaders.ContentType, "application/json"))
+            } else if (body.startsWith(ERROR_500)) {
+                respond(ByteReadChannel(body.removePrefix(ERROR_500)), HttpStatusCode.InternalServerError, headersOf(HttpHeaders.ContentType, "application/json"))
             } else {
                 respond(ByteReadChannel(body), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
             }
@@ -54,6 +56,14 @@ class PanelServer {
     }
 
     fun sentTo(route: String): List<Sent> = sent.filter { it.path == route }
+
+    companion object {
+        /** An answer body starting with this fails with HTTP 500 and the rest as its envelope. */
+        const val ERROR_500 = "!500 "
+
+        /** A `database_error` whose detail is [detail] (every work-task refusal looks like this). */
+        fun dbError(detail: String) = ERROR_500 + """{"code":"database_error","message":"Database operation failed","detail":"$detail"}"""
+    }
 }
 
 fun panelConn(id: String = "p1", url: String = "https://a", token: String = "tok") =

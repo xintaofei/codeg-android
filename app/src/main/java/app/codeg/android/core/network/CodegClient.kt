@@ -56,7 +56,14 @@ import app.codeg.android.core.model.PiCommandValidation
 import app.codeg.android.core.model.PiConfigProjection
 import app.codeg.android.core.model.TaskIdBody
 import app.codeg.android.core.model.WorkTask
+import app.codeg.android.core.model.WorkTaskArchiveBody
 import app.codeg.android.core.model.WorkTaskCancelBody
+import app.codeg.android.core.model.WorkTaskCompleteBody
+import app.codeg.android.core.model.WorkTaskDeferBody
+import app.codeg.android.core.model.WorkTaskFolderBody
+import app.codeg.android.core.model.WorkTaskMergeBody
+import app.codeg.android.core.model.WorkTaskRestartBody
+import app.codeg.android.core.model.WorkTaskReturnBody
 import app.codeg.android.core.model.WorkTaskChangedFile
 import app.codeg.android.core.model.WorkTaskCreateBody
 import app.codeg.android.core.model.WorkTaskDeleteBody
@@ -734,6 +741,56 @@ class CodegClient(
     suspend fun workTaskCancel(body: WorkTaskCancelBody) {
         send("work_task_cancel", encode(body))
     }
+
+    /** failed → queued, with an optional note (and, after a confirm, past the duplicate-source guard). */
+    suspend fun workTaskRetry(body: WorkTaskRestartBody) {
+        send("work_task_retry", encode(body), timeoutMillis = DISPATCH_TIMEOUT_MS)
+    }
+
+    /** canceled → todo; `continueSession` (0.50.1+) resumes the canceled session at the next start. */
+    suspend fun workTaskRequeue(body: WorkTaskRestartBody) {
+        send("work_task_requeue", encode(body))
+    }
+
+    /** A follow-up on a reviewed task: the agent picks it back up in its own session. */
+    suspend fun workTaskReturn(body: WorkTaskReturnBody) {
+        send("work_task_return", encode(body), timeoutMillis = DISPATCH_TIMEOUT_MS)
+    }
+
+    /** Settle a run held open for its background work now (0.45+). */
+    suspend fun workTaskStopBackgroundWait(id: Int) {
+        send("work_task_stop_background_wait", encode(IdBody(id)))
+    }
+
+    /** Dispatch the merge (validation + agent spawn); `true` = it joined the project's merge queue. */
+    suspend fun workTaskMerge(body: WorkTaskMergeBody): Boolean =
+        decode(send("work_task_merge", encode(body), timeoutMillis = DISPATCH_TIMEOUT_MS), Boolean.serializer())
+
+    suspend fun workTaskMergeUnqueue(id: Int) {
+        send("work_task_merge_unqueue", encode(IdBody(id)))
+    }
+
+    /** Accept a reviewed task with nothing to merge (review → done). */
+    suspend fun workTaskComplete(body: WorkTaskCompleteBody) {
+        send("work_task_complete", encode(body), timeoutMillis = DISPATCH_TIMEOUT_MS)
+    }
+
+    suspend fun workTaskDefer(id: Int, deferred: Boolean) {
+        send("work_task_defer", encode(WorkTaskDeferBody(id, deferred)))
+    }
+
+    suspend fun workTaskArchive(id: Int, archived: Boolean) {
+        send("work_task_archive", encode(WorkTaskArchiveBody(id, archived)))
+    }
+
+    /** Remove a settled task's worktree, or retry a cleanup that failed. */
+    suspend fun workTaskCleanup(id: Int) {
+        send("work_task_cleanup", encode(IdBody(id)), timeoutMillis = DISPATCH_TIMEOUT_MS)
+    }
+
+    /** The folder's effective task settings (own row → global → built-in), raw. */
+    suspend fun workTaskSettingsEffective(folderId: Int): JsonObject =
+        decode(send("work_task_settings_effective", encode(WorkTaskFolderBody(folderId))), JsonObject.serializer())
 
     // endregion
 
@@ -1510,6 +1567,9 @@ class CodegClient(
 
         /** The server gives a vendor updater 15 minutes; outlast it (the desktop's 16). */
         private const val SYSTEM_UPDATE_TIMEOUT_MS = 16 * 60_000L
+
+        /** A board action that awaits an engine step (an agent spawn, a git operation). */
+        private const val DISPATCH_TIMEOUT_MS = 120_000L
 
         /** The backend bounds a file search's queue wait + traversal to five minutes. */
         private const val FILE_SEARCH_TIMEOUT_MS = 330_000L

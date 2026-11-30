@@ -11,6 +11,10 @@ import app.codeg.android.core.data.VersionStatus
 import app.codeg.android.core.model.AcpAgentInfo
 import app.codeg.android.core.model.WorkTask
 import app.codeg.android.core.model.WorkTaskCancelBody
+import app.codeg.android.core.model.WorkTaskCompleteBody
+import app.codeg.android.core.model.WorkTaskMergeBody
+import app.codeg.android.core.model.WorkTaskRestartBody
+import app.codeg.android.core.model.WorkTaskReturnBody
 import app.codeg.android.core.model.WorkTaskStatus
 import app.codeg.android.core.model.WorkTaskTemplate
 import app.codeg.android.core.network.CodegClient
@@ -51,7 +55,113 @@ sealed interface TaskDialog {
         val at: Instant? = task.scheduledAt,
         override val sending: Boolean = false,
     ) : TaskDialog
+
+    /**
+     * Retry a failed task or requeue a canceled one, with an optional note for the next run.
+     * [offerSession]: a requeue on 0.50.1+ of a task that has a session to continue — then
+     * [continueSession] (the default) resumes it. [duplicate]: the guard refused because another
+     * live task holds the same work item; the next confirm sends past it.
+     */
+    data class Restart(
+        override val task: WorkTask,
+        val kind: RestartKind,
+        val offerSession: Boolean = false,
+        val note: String = "",
+        val continueSession: Boolean = true,
+        val duplicate: DuplicateSource? = null,
+        override val error: Throwable? = null,
+        override val sending: Boolean = false,
+    ) : TaskDialog, Typed
+
+    /** Follow up on a reviewed task in its own session. */
+    data class FollowUp(
+        override val task: WorkTask,
+        val intent: FollowUpIntent = FollowUpIntent.REVISE,
+        val text: String = "",
+        override val error: Throwable? = null,
+        override val sending: Boolean = false,
+    ) : TaskDialog, Typed
+
+    /** Settle a run held open for background work (the desktop fires it directly; asked here). */
+    data class StopWaiting(override val task: WorkTask, override val sending: Boolean = false) : TaskDialog
+
+    /**
+     * Merge a reviewed task. [deleteWorktree] is seeded from the folder's effective
+     * `delete_worktree_default` once read ([seeded]) unless the user answered first.
+     */
+    data class Merge(
+        override val task: WorkTask,
+        val anotherMerging: Boolean = false,
+        val autoMessage: Boolean = true,
+        val message: String = task.title,
+        val instructions: String = "",
+        override val deleteWorktree: Boolean = false,
+        override val worktreeAnswered: Boolean = false,
+        override val seeded: Boolean = false,
+        override val error: Throwable? = null,
+        override val sending: Boolean = false,
+    ) : TaskDialog, Typed, SeedsWorktree
+
+    /** Accept a reviewed task that has nothing to merge. */
+    data class Complete(
+        override val task: WorkTask,
+        override val deleteWorktree: Boolean = false,
+        override val worktreeAnswered: Boolean = false,
+        override val seeded: Boolean = false,
+        override val sending: Boolean = false,
+    ) : TaskDialog, SeedsWorktree
+
+    /** Delete a settled task's worktree (and work branch). */
+    data class RemoveWorktree(override val task: WorkTask, override val sending: Boolean = false) : TaskDialog
+
+    /** A dialog holding typed text: a failure keeps it open, with the reason, instead of a toast. */
+    sealed interface Typed {
+        val error: Throwable?
+    }
+
+    /** A dialog whose "delete the worktree" box starts from the folder's default. */
+    sealed interface SeedsWorktree {
+        val deleteWorktree: Boolean
+        val worktreeAnswered: Boolean
+        val seeded: Boolean
+    }
 }
+
+/** [this] with [sending] set (every dialog has one). */
+internal fun TaskDialog.withSending(sending: Boolean): TaskDialog = when (this) {
+    is TaskDialog.Cancel -> copy(sending = sending)
+    is TaskDialog.Delete -> copy(sending = sending)
+    is TaskDialog.Schedule -> copy(sending = sending)
+    is TaskDialog.Restart -> copy(sending = sending, error = if (sending) null else error)
+    is TaskDialog.FollowUp -> copy(sending = sending, error = if (sending) null else error)
+    is TaskDialog.StopWaiting -> copy(sending = sending)
+    is TaskDialog.Merge -> copy(sending = sending, error = if (sending) null else error)
+    is TaskDialog.Complete -> copy(sending = sending)
+    is TaskDialog.RemoveWorktree -> copy(sending = sending)
+}
+
+/** The action a dialog's confirm performs (what its snapshot is compared on). */
+internal val TaskDialog.action: TaskAction
+    get() = when (this) {
+        is TaskDialog.Cancel -> TaskAction.CANCEL
+        is TaskDialog.Delete -> TaskAction.DELETE
+        is TaskDialog.Schedule -> TaskAction.SCHEDULE
+        is TaskDialog.Restart -> if (kind == RestartKind.RETRY) TaskAction.RETRY else TaskAction.REQUEUE
+        is TaskDialog.FollowUp -> TaskAction.FOLLOW_UP
+        is TaskDialog.StopWaiting -> TaskAction.STOP_WAITING
+        is TaskDialog.Merge -> TaskAction.MERGE
+        is TaskDialog.Complete -> TaskAction.COMPLETE
+        is TaskDialog.RemoveWorktree -> TaskAction.REMOVE_WORKTREE
+    }
+
+/** Whether the confirm button does anything now (a follow-up needs text unless it is a self-check, …). */
+val TaskDialog.canConfirm: Boolean
+    get() = !sending && when (this) {
+        is TaskDialog.FollowUp -> intent.accepts(text)
+        is TaskDialog.Merge -> seeded && (autoMessage || message.isNotBlank())
+        is TaskDialog.Complete -> seeded
+        else -> true
+    }
 
 /** The new / edit to-do sheet. */
 data class TaskEditorState(
@@ -83,6 +193,9 @@ sealed interface TaskNotice {
     data object NoConversation : TaskNotice
 
     data class Failed(val error: Throwable) : TaskNotice
+
+    /** The merge joined the project's queue: it starts once the current merge finishes. */
+    data object MergeQueued : TaskNotice
 }
 
 /** Where a write sends the user. */
@@ -96,8 +209,9 @@ sealed interface TaskNavigation {
 }
 
 /**
- * The board's writes (P2: create, edit, delete, reorder, schedule, start, cancel) and opening a
- * task's conversation, for one screen. Shared by the board and the detail view models.
+ * The board's writes (create, edit, delete, reorder, schedule, start, cancel; retry, requeue,
+ * follow-up, stop waiting, merge, unqueue, complete, defer, archive, worktree cleanup) and opening
+ * a task's conversation, for one screen. Shared by the board and the detail view models.
  *
  * Every write:
  * - is bound to the server session it was opened on ([CapabilitySnapshot]): a confirmation closes
@@ -107,8 +221,8 @@ sealed interface TaskNavigation {
  *   ([TaskSnapshot], sync plan §3.6) — on a mismatch the dialog closes with
  *   [TaskNotice.ChangedElsewhere] and nothing is sent;
  * - goes through [ServerCapabilities.gatedWrite] on the board's feature, so it pauses while the
- *   server's version is not confirmed; cancel adds `expectRunSeq` from 0.50.0 only, edit the
- *   selection flags from 0.48 only;
+ *   server's version is not confirmed; cancel and merge add `expectRunSeq` from 0.50.0 only, a
+ *   requeue `continueSession` from 0.50.1 only, edit the selection flags from 0.48 only;
  * - is not applied optimistically: the row stays, marked [pending], until the server's list says
  *   what happened.
  */
@@ -122,12 +236,15 @@ class TaskWrites(
     private val beforeSend: suspend (TaskAction) -> Unit = {},
     /** Milliseconds; the same clock the board stamps its list requests with. */
     private val clock: () -> Long = System::currentTimeMillis,
+    /** The board's rows as last read (whether another task of a project is merging). */
+    private val rows: () -> List<WorkTask> = { emptyList() },
 ) {
     /** One open dialog or editor: what it holds, the session it is bound to, and which one it is
      *  ([id] survives a rebind to a newer session of the same connection). */
     private class Bound<T : Any>(val value: T, val snapshot: CapabilitySnapshot, val id: Long = 0)
 
     private var editorSeq = 0L
+    private var dialogSeq = 0L
 
     private val boundDialog = MutableStateFlow<Bound<TaskDialog>?>(null)
     private val _dialog = MutableStateFlow<TaskDialog?>(null)
@@ -227,9 +344,39 @@ class TaskWrites(
 
     fun requestSchedule(task: WorkTask) = openDialog(TaskDialog.Schedule(task))
 
+    /** Retry (failed) or requeue (canceled); a requeue offers the session choice on 0.50.1+ only. */
+    fun requestRestart(task: WorkTask, kind: RestartKind) =
+        openDialog(TaskDialog.Restart(task, kind, offerSession = kind == RestartKind.REQUEUE && offersSessionChoice(task)))
+
+    fun requestFollowUp(task: WorkTask) = openDialog(TaskDialog.FollowUp(task))
+
+    fun requestStopWaiting(task: WorkTask) = openDialog(TaskDialog.StopWaiting(task))
+
+    fun requestRemoveWorktree(task: WorkTask) = openDialog(TaskDialog.RemoveWorktree(task))
+
+    fun requestMerge(task: WorkTask): Boolean {
+        if (!openDialog(TaskDialog.Merge(task, anotherMerging = isAnotherTaskMerging(rows(), task)))) return false
+        seedWorktreeDefault(task)
+        return true
+    }
+
+    fun requestComplete(task: WorkTask): Boolean {
+        if (!openDialog(TaskDialog.Complete(task))) return false
+        seedWorktreeDefault(task)
+        return true
+    }
+
+    /**
+     * Whether a requeue of [task] can continue its canceled session: it has one, and the server
+     * takes `continueSession` (0.50.1; an older one ignores it and always starts over).
+     */
+    fun offersSessionChoice(task: WorkTask): Boolean =
+        task.conversationId != null && capabilities.state(ServerFeature.WORK_TASK_CONTINUE_SESSION) == CapabilityState.SUPPORTED
+
     private fun openDialog(d: TaskDialog): Boolean {
         val snap = capabilities.snapshot() ?: return false
-        boundDialog.value = Bound(d, snap)
+        dialogSeq += 1
+        boundDialog.value = Bound(d, snap, dialogSeq)
         _dialog.value = d
         return true
     }
@@ -238,9 +385,38 @@ class TaskWrites(
     fun editDialog(transform: (TaskDialog) -> TaskDialog) {
         val open = boundDialog.value ?: return
         if (open.value.sending) return
-        val next = transform(open.value)
-        boundDialog.value = Bound(next, open.snapshot)
+        setDialog(open, transform(open.value))
+    }
+
+    private fun setDialog(open: Bound<TaskDialog>, next: TaskDialog) {
+        boundDialog.value = Bound(next, open.snapshot, open.id)
         _dialog.value = next
+    }
+
+    /**
+     * Seed the open acceptance's "delete the worktree" box from the folder's effective default —
+     * `true` when it cannot be read, as the desktop does. Lands only on the same dialog, and only
+     * on a box the user has not answered yet (a default arriving late is still only a default).
+     */
+    private fun seedWorktreeDefault(task: WorkTask) {
+        val open = boundDialog.value ?: return
+        scope.launch {
+            val settings = try {
+                clientFor(open.snapshot.connection).workTaskSettingsEffective(task.folderId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            val value = deleteWorktreeDefault(settings)
+            val now = boundDialog.value?.takeIf { it.id == open.id } ?: return@launch
+            val seeded = when (val d = now.value) {
+                is TaskDialog.Merge -> d.copy(seeded = true, deleteWorktree = if (d.worktreeAnswered) d.deleteWorktree else value)
+                is TaskDialog.Complete -> d.copy(seeded = true, deleteWorktree = if (d.worktreeAnswered) d.deleteWorktree else value)
+                else -> return@launch
+            }
+            setDialog(now, seeded)
+        }
     }
 
     fun dismissDialog() {
@@ -256,53 +432,114 @@ class TaskWrites(
     /** Confirm the open dialog. A second tap while it is sending does nothing. */
     fun confirmDialog() {
         val open = boundDialog.value ?: return
-        if (open.value.sending) return
         val d = open.value
-        val sending = when (d) {
-            is TaskDialog.Cancel -> d.copy(sending = true)
-            is TaskDialog.Delete -> d.copy(sending = true)
-            is TaskDialog.Schedule -> d.copy(sending = true)
-        }
-        boundDialog.value = Bound(sending, open.snapshot)
-        _dialog.value = sending
-        val action = when (d) {
-            is TaskDialog.Cancel -> TaskAction.CANCEL
-            is TaskDialog.Delete -> TaskAction.DELETE
-            is TaskDialog.Schedule -> TaskAction.SCHEDULE
-        }
+        if (!d.canConfirm) return
+        val sending = d.withSending(true)
+        setDialog(open, sending)
         scope.launch {
-            val ok = guarded(action, d.task, open.snapshot) { client, fresh ->
+            var kept: TaskDialog? = null
+            var queued = false
+            val ok = guarded(d.action, d.task, open.snapshot, onFailure = { e ->
+                when {
+                    // A run no longer held for background work: the stop already happened.
+                    d is TaskDialog.StopWaiting && isNotWaitingForBackgroundWork(e) -> true
+                    // The guard's refusal has a way through: say who holds the item, and let the
+                    // next confirm send past it.
+                    d is TaskDialog.Restart && duplicateActiveSource(e) != null -> {
+                        kept = d.copy(duplicate = duplicateActiveSource(e), sending = false)
+                        true
+                    }
+                    // Typed text is not thrown away with a toast: the reason shows beside it.
+                    d is TaskDialog.Restart -> { kept = d.copy(error = e, sending = false); true }
+                    d is TaskDialog.FollowUp -> { kept = d.copy(error = e, sending = false); true }
+                    d is TaskDialog.Merge -> { kept = d.copy(error = e, sending = false); true }
+                    else -> false
+                }
+            }) { client, fresh ->
                 when (d) {
                     is TaskDialog.Cancel -> cancel(client, d, fresh)
                     is TaskDialog.Delete -> client.workTaskDelete(d.task.id, d.deleteWorktree && !d.task.isWorktreeGone())
                     is TaskDialog.Schedule -> client.workTaskSchedule(d.task.id, d.at?.toString())
+                    is TaskDialog.Restart -> restart(client, d)
+                    is TaskDialog.FollowUp -> client.workTaskReturn(WorkTaskReturnBody(d.task.id, d.text.trim(), d.intent.wire))
+                    is TaskDialog.StopWaiting -> client.workTaskStopBackgroundWait(d.task.id)
+                    is TaskDialog.Merge -> queued = merge(client, d)
+                    is TaskDialog.Complete -> client.workTaskComplete(
+                        WorkTaskCompleteBody(d.task.id, d.deleteWorktree && !fresh.isWorktreeGone()),
+                    )
+                    is TaskDialog.RemoveWorktree -> client.workTaskCleanup(d.task.id)
                 }
+                Unit
             }
-            // Closed whatever happened: a refusal is told as a notice, and the row is read again.
-            if (boundDialog.value?.value === sending) closeDialog()
+            // Closed whatever happened — a refusal is told as a notice and the row is read again —
+            // unless the dialog keeps typed text, or a duplicate's override, for another try.
+            val now = boundDialog.value
+            if (now?.value === sending) {
+                val keep = kept
+                if (keep != null) setDialog(now, keep) else closeDialog()
+            }
             if (ok && d is TaskDialog.Delete) _navigation.tryEmit(TaskNavigation.Deleted(d.task.id))
+            if (ok && queued) _notices.tryEmit(TaskNotice.MergeQueued)
         }
     }
 
     /**
-     * `work_task_cancel` of the round the dialog showed. From 0.50.0 the server refuses it too when
-     * the task ran again since (`expectRunSeq`); below that only the client's comparison guards it.
+     * The round the dialog showed, for the routes that take it (cancel, merge, deliver): from
+     * 0.50.0 the server refuses one run again since; below that only the client's comparison
+     * guards it, and the field is not sent.
      */
+    private fun expectRunSeq(shown: WorkTask): Int? = when (val s = capabilities.state(ServerFeature.WORK_TASK_EXPECT_RUN_SEQ)) {
+        CapabilityState.SUPPORTED -> shown.runSeq
+        CapabilityState.UNSUPPORTED -> null
+        CapabilityState.UNKNOWN -> throw FeatureUnavailableException(ServerFeature.WORK_TASK_EXPECT_RUN_SEQ, s)
+    }
+
+    /** `work_task_cancel` of the round the dialog showed. */
     private suspend fun cancel(client: CodegClient, d: TaskDialog.Cancel, fresh: WorkTask) {
-        val expect = when (val s = capabilities.state(ServerFeature.WORK_TASK_EXPECT_RUN_SEQ)) {
-            CapabilityState.SUPPORTED -> d.task.runSeq
-            CapabilityState.UNSUPPORTED -> null
-            CapabilityState.UNKNOWN -> throw FeatureUnavailableException(ServerFeature.WORK_TASK_EXPECT_RUN_SEQ, s)
-        }
         client.workTaskCancel(
             WorkTaskCancelBody(
                 id = d.task.id,
                 reason = d.reason.trim().takeIf { it.isNotEmpty() },
                 deleteWorktree = d.deleteWorktree && !fresh.isWorktreeGone(),
-                expectRunSeq = expect,
+                expectRunSeq = expectRunSeq(d.task),
             ),
         )
     }
+
+    /**
+     * `work_task_retry` / `work_task_requeue`. A requeue's `continueSession` travels on 0.50.1+
+     * only — the choice made, or `false` when there was no session to offer; never below it.
+     */
+    private suspend fun restart(client: CodegClient, d: TaskDialog.Restart) {
+        val body = WorkTaskRestartBody(
+            id = d.task.id,
+            note = d.note.trim().takeIf { it.isNotEmpty() },
+            allowDuplicateSource = d.duplicate != null,
+        )
+        when (d.kind) {
+            RestartKind.RETRY -> client.workTaskRetry(body)
+            RestartKind.REQUEUE -> {
+                val cont = when (val s = capabilities.state(ServerFeature.WORK_TASK_CONTINUE_SESSION)) {
+                    CapabilityState.SUPPORTED -> d.offerSession && d.continueSession
+                    CapabilityState.UNSUPPORTED -> null
+                    CapabilityState.UNKNOWN -> throw FeatureUnavailableException(ServerFeature.WORK_TASK_CONTINUE_SESSION, s)
+                }
+                client.workTaskRequeue(body.copy(continueSession = cont))
+            }
+        }
+    }
+
+    /** `work_task_merge` of the round shown; whether it joined the queue. */
+    private suspend fun merge(client: CodegClient, d: TaskDialog.Merge): Boolean =
+        client.workTaskMerge(
+            WorkTaskMergeBody(
+                id = d.task.id,
+                message = if (d.autoMessage) null else d.message.trim(),
+                deleteWorktree = d.deleteWorktree,
+                instructions = d.instructions.trim().takeIf { it.isNotEmpty() },
+                expectRunSeq = expectRunSeq(d.task),
+            ),
+        )
 
     // endregion
 
@@ -313,6 +550,25 @@ class TaskWrites(
         val snap = capabilities.snapshot() ?: return
         if (task.id in _pending.value) return
         scope.launch { guarded(TaskAction.START, task, snap) { client, _ -> client.workTaskStart(task.id) } }
+    }
+
+    /**
+     * The one-tap actions — archive / unarchive, handle later / back, leave the merge queue,
+     * retry a failed cleanup — each after checking the task is still the one shown.
+     */
+    fun act(task: WorkTask, action: TaskAction) {
+        val send: suspend (CodegClient) -> Unit = when (action) {
+            TaskAction.ARCHIVE -> { c -> c.workTaskArchive(task.id, true) }
+            TaskAction.UNARCHIVE -> { c -> c.workTaskArchive(task.id, false) }
+            TaskAction.DEFER -> { c -> c.workTaskDefer(task.id, true) }
+            TaskAction.UNDEFER -> { c -> c.workTaskDefer(task.id, false) }
+            TaskAction.UNQUEUE_MERGE -> { c -> c.workTaskMergeUnqueue(task.id) }
+            TaskAction.RETRY_CLEANUP -> { c -> c.workTaskCleanup(task.id) }
+            else -> return
+        }
+        val snap = capabilities.snapshot() ?: return
+        if (task.id in _pending.value) return
+        scope.launch { guarded(action, task, snap) { client, _ -> send(client) } }
     }
 
     /**
@@ -364,6 +620,8 @@ class TaskWrites(
         action: TaskAction,
         shown: WorkTask,
         snap: CapabilitySnapshot,
+        /** A failure the caller answers itself (true): no notice is shown for it. */
+        onFailure: (Exception) -> Boolean = { false },
         send: suspend (CodegClient, WorkTask) -> Unit,
     ): Boolean {
         markInFlight(shown.id, true)
@@ -390,7 +648,7 @@ class TaskWrites(
         } catch (e: Exception) {
             // A late failure for a session that is gone is not this screen's to show.
             if (isLive(snap) || e is ConnectionChangedException) {
-                _notices.tryEmit(TaskNotice.Failed(e))
+                if (!(isLive(snap) && onFailure(e))) _notices.tryEmit(TaskNotice.Failed(e))
                 onWritten()
             }
         } finally {

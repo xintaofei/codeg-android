@@ -93,6 +93,9 @@ data class WorkTask(
     val sourceKey: String? = null,
     val sourceMeta: JsonObject? = null,
     val delivery: JsonObject? = null,
+    /** The agent's draft thread replies by item number (`BTreeMap<i64, String>`; keys are the
+     *  numbers as strings). A forge-sourced task in review only. */
+    val writebackDrafts: Map<String, String>? = null,
     val latestProgress: String? = null,
     val compacting: Boolean = false,
     val backgroundWait: WorkTaskBackgroundWait? = null,
@@ -170,6 +173,13 @@ data class WorkTaskTemplate(
     val displayText: String get() = (config["display_text"] as? JsonPrimitive)?.contentOrNull.orEmpty()
     val promptBlocks: JsonArray? get() = config["prompt_blocks"] as? JsonArray
 }
+
+/** A file the task's worktree holds uncommitted (`WorkTaskUncommittedFile`): `A`/`M`/`D`/`R`. */
+@Serializable
+data class WorkTaskUncommittedFile(
+    val file: String,
+    val status: String = "",
+)
 
 /** A `task://changed` payload (`WorkTaskChange`, unchanged since 0.44). */
 sealed interface WorkTaskChange {
@@ -257,3 +267,49 @@ fun workTaskScheduleBody(id: Int, scheduledAt: String?): JsonObject = JsonObject
         "scheduledAt" to (scheduledAt?.let(::JsonPrimitive) ?: kotlinx.serialization.json.JsonNull),
     ),
 )
+
+/**
+ * `work_task_retry` / `work_task_requeue` (`RestartParams`). [continueSession] is requeue-only
+ * and 0.50.1+: null omits it (an older server would ignore it and always start over).
+ */
+@Serializable
+data class WorkTaskRestartBody(
+    val id: Int,
+    val note: String? = null,
+    val blocks: List<JsonElement> = emptyList(),
+    val allowDuplicateSource: Boolean = false,
+    val continueSession: Boolean? = null,
+)
+
+/** `work_task_return` (a follow-up): `intent` is `revise` / `continue` / `question` / `verify`. */
+@Serializable
+data class WorkTaskReturnBody(
+    val id: Int,
+    val feedback: String,
+    val intent: String,
+    val blocks: List<JsonElement> = emptyList(),
+)
+
+/** `work_task_merge`. `deleteWorktree` is required; [message] null = the agent writes it;
+ *  [expectRunSeq] is 0.50.0+ and omitted below it. */
+@Serializable
+data class WorkTaskMergeBody(
+    val id: Int,
+    val message: String? = null,
+    val deleteWorktree: Boolean,
+    val instructions: String? = null,
+    val expectRunSeq: Int? = null,
+)
+
+/** `work_task_complete`: `deleteWorktree` is required. */
+@Serializable
+data class WorkTaskCompleteBody(val id: Int, val deleteWorktree: Boolean)
+
+@Serializable
+data class WorkTaskDeferBody(val id: Int, val deferred: Boolean)
+
+@Serializable
+data class WorkTaskArchiveBody(val id: Int, val archived: Boolean)
+
+@Serializable
+data class WorkTaskFolderBody(val folderId: Int)

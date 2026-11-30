@@ -85,7 +85,7 @@ class TaskDetailViewModel internal constructor(
     val writes = TaskWrites(viewModelScope, capabilities, clientFor, {
         tasks.refreshNow()
         reload()
-    })
+    }, rows = { tasks.state.value.tasks.orEmpty() })
 
     private val detail = MutableStateFlow(TaskDetailUi())
     private val visible = MutableStateFlow(false)

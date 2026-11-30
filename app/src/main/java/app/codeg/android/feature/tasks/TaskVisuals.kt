@@ -193,6 +193,7 @@ fun showTaskNotice(context: Context, notice: TaskNotice) {
         TaskNotice.ConversationStarting -> context.getString(R.string.board_conversation_starting)
         TaskNotice.NoConversation -> context.getString(R.string.board_conversation_none)
         is TaskNotice.Failed -> taskErrorText(context, notice.error)
+        TaskNotice.MergeQueued -> context.getString(R.string.board_merge_queued_toast)
     }
     Toast.makeText(context, text, Toast.LENGTH_LONG).show()
 }

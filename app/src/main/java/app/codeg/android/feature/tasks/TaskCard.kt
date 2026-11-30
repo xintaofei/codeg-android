@@ -1,6 +1,22 @@
 package app.codeg.android.feature.tasks
 
+import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntOffset
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -69,10 +85,12 @@ fun TaskCard(
     onAction: (TaskAction) -> Unit,
     modifier: Modifier = Modifier,
     moves: CardMoves? = null,
+    swipe: SwipeActions = SwipeActions(null, null),
 ) {
     val colors = CodegTheme.colors
     var menu by remember { mutableStateOf(false) }
     Box(modifier) {
+      SwipeReveal(swipe, onAction) {
         Column(
             Modifier
                 .fillMaxWidth()
@@ -107,6 +125,7 @@ fun TaskCard(
             ExtraLine(task, mergeRank)
             Badges(task)
         }
+      }
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
             actions.forEach { a ->
                 DropdownMenuItem(
@@ -135,6 +154,69 @@ fun TaskCard(
                 )
             }
         }
+    }
+}
+
+private val REVEAL_WIDTH = 96.dp
+
+/**
+ * Swipe the card aside to reveal [swipe]'s buttons (left: [SwipeActions.end], right:
+ * [SwipeActions.start]); a tap on one runs it and closes the card again. The swipe itself never
+ * runs anything.
+ */
+@Composable
+private fun SwipeReveal(swipe: SwipeActions, onAction: (TaskAction) -> Unit, content: @Composable () -> Unit) {
+    if (swipe.start == null && swipe.end == null) return content()
+    val width = with(LocalDensity.current) { REVEAL_WIDTH.toPx() }
+    val offset = remember { Animatable(0f) }
+    val scope = rememberCoroutineScope()
+    val min = if (swipe.end != null) -width else 0f
+    val max = if (swipe.start != null) width else 0f
+    val drag = rememberDraggableState { delta -> scope.launch { offset.snapTo((offset.value + delta).coerceIn(min, max)) } }
+    Box(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+        val shown = when {
+            offset.value > 1f -> swipe.start
+            offset.value < -1f -> swipe.end
+            else -> null
+        }
+        if (shown != null) {
+            Row(Modifier.matchParentSize(), horizontalArrangement = if (offset.value > 0) Arrangement.Start else Arrangement.End) {
+                RevealButton(shown, Modifier.width(REVEAL_WIDTH).fillMaxHeight().alpha((kotlin.math.abs(offset.value) / width).coerceIn(0f, 1f))) {
+                    scope.launch { offset.animateTo(0f) }
+                    onAction(shown)
+                }
+            }
+        }
+        Box(
+            Modifier
+                .offset { IntOffset(offset.value.roundToInt(), 0) }
+                .draggable(
+                    state = drag,
+                    orientation = Orientation.Horizontal,
+                    onDragStopped = {
+                        val target = when {
+                            offset.value <= min / 2 && min < 0f -> min
+                            offset.value >= max / 2 && max > 0f -> max
+                            else -> 0f
+                        }
+                        offset.animateTo(target)
+                    },
+                ),
+        ) { content() }
+    }
+}
+
+@Composable
+private fun RevealButton(action: TaskAction, modifier: Modifier, onClick: () -> Unit) {
+    val colors = CodegTheme.colors
+    val tint = if (action == TaskAction.CANCEL || action == TaskAction.CANCEL_TASK) colors.danger else colors.accent
+    Column(
+        modifier.padding(horizontal = 4.dp).clip(RoundedCornerShape(14.dp)).background(tint.copy(alpha = 0.16f)).clickable(onClick = onClick).padding(6.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Icon(actionIcon(action), null, tint = tint, modifier = Modifier.size(20.dp))
+        Text(stringResource(actionLabelRes(action)), color = tint, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
     }
 }
 

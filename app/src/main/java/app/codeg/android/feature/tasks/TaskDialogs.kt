@@ -56,7 +56,16 @@ fun dispatchTaskAction(writes: TaskWrites, task: WorkTask, action: TaskAction, o
         TaskAction.EDIT -> writes.openEdit(task)
         TaskAction.RESPOND, TaskAction.VIEW_SESSION -> writes.openConversation(task)
         TaskAction.OPEN_PR -> task.pullRequestUrl()?.let(openUrl)
-        else -> Unit
+        TaskAction.RETRY -> writes.requestRestart(task, RestartKind.RETRY)
+        TaskAction.REQUEUE -> writes.requestRestart(task, RestartKind.REQUEUE)
+        TaskAction.FOLLOW_UP -> writes.requestFollowUp(task)
+        TaskAction.STOP_WAITING -> writes.requestStopWaiting(task)
+        TaskAction.MERGE -> writes.requestMerge(task)
+        TaskAction.COMPLETE -> writes.requestComplete(task)
+        TaskAction.REMOVE_WORKTREE -> writes.requestRemoveWorktree(task)
+        TaskAction.ARCHIVE, TaskAction.UNARCHIVE, TaskAction.DEFER, TaskAction.UNDEFER,
+        TaskAction.UNQUEUE_MERGE, TaskAction.RETRY_CLEANUP -> writes.act(task, action)
+        TaskAction.DELIVER_PR -> Unit
     }
 }
 
@@ -75,6 +84,12 @@ fun TaskWritesHost(
         is TaskDialog.Cancel -> CancelDialog(d, writes)
         is TaskDialog.Delete -> DeleteDialog(d, writes)
         is TaskDialog.Schedule -> ScheduleDialog(d, writes)
+        is TaskDialog.Restart -> RestartDialog(d, writes)
+        is TaskDialog.FollowUp -> FollowUpDialog(d, writes)
+        is TaskDialog.StopWaiting -> StopWaitingDialog(d, writes)
+        is TaskDialog.Merge -> MergeDialog(d, writes)
+        is TaskDialog.Complete -> CompleteDialog(d, writes)
+        is TaskDialog.RemoveWorktree -> RemoveWorktreeDialog(d, writes)
         null -> Unit
     }
     val editor by writes.editor.collectAsStateWithLifecycle()
@@ -82,14 +97,14 @@ fun TaskWritesHost(
 }
 
 @Composable
-private fun ConfirmButtons(sending: Boolean, confirm: String, onConfirm: () -> Unit) {
-    TextButton(onClick = onConfirm, enabled = !sending) {
+internal fun ConfirmButtons(sending: Boolean, confirm: String, enabled: Boolean = true, onConfirm: () -> Unit) {
+    TextButton(onClick = onConfirm, enabled = !sending && enabled) {
         if (sending) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp) else Text(confirm)
     }
 }
 
 @Composable
-private fun CheckRow(checked: Boolean, label: String, enabled: Boolean, onChange: (Boolean) -> Unit) {
+internal fun CheckRow(checked: Boolean, label: String, enabled: Boolean, onChange: (Boolean) -> Unit) {
     Row(
         Modifier.fillMaxWidth().clickable(enabled = enabled) { onChange(!checked) },
         verticalAlignment = Alignment.CenterVertically,
@@ -124,7 +139,7 @@ private fun CancelDialog(d: TaskDialog.Cancel, writes: TaskWrites) {
                 }
             }
         },
-        confirmButton = { ConfirmButtons(d.sending, stringResource(R.string.board_cancel_submit), writes::confirmDialog) },
+        confirmButton = { ConfirmButtons(d.sending, stringResource(R.string.board_cancel_submit), onConfirm = writes::confirmDialog) },
         dismissButton = { TextButton(onClick = writes::dismissDialog, enabled = !d.sending) { Text(stringResource(R.string.board_cancel_keep)) } },
     )
 }
@@ -146,7 +161,7 @@ private fun DeleteDialog(d: TaskDialog.Delete, writes: TaskWrites) {
                 }
             }
         },
-        confirmButton = { ConfirmButtons(d.sending, stringResource(R.string.board_action_delete), writes::confirmDialog) },
+        confirmButton = { ConfirmButtons(d.sending, stringResource(R.string.board_action_delete), onConfirm = writes::confirmDialog) },
         dismissButton = { TextButton(onClick = writes::dismissDialog, enabled = !d.sending) { Text(stringResource(R.string.common_cancel)) } },
     )
 }

@@ -60,7 +60,7 @@ class TaskBoardViewModel @Inject constructor(
     private val filters: TaskBoardFilterStore,
 ) : ViewModel() {
 
-    val writes = TaskWrites(viewModelScope, capabilities, servers::client, tasks::refreshNow)
+    val writes = TaskWrites(viewModelScope, capabilities, servers::client, tasks::refreshNow, rows = { tasks.state.value.tasks.orEmpty() })
 
     private val fixedFolder = MutableStateFlow<Int?>(null)
     private var bound = false

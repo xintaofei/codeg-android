@@ -262,7 +262,7 @@ private fun ActionBar(task: WorkTask, ui: TaskDetailUi, pending: Boolean, onActi
     if (set.primary == null && set.secondaries.isEmpty()) return
     val canWrite = ui.writable == CapabilityState.SUPPORTED && !pending
     // Opening the conversation or the pull request is a read: never paused.
-    fun enabled(a: TaskAction) = canWrite || a == TaskAction.VIEW_SESSION || a == TaskAction.RESPOND || a == TaskAction.OPEN_PR
+    fun enabled(a: TaskAction) = canWrite || a.isRead
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         set.primary?.let { a ->
             Button(

@@ -35,6 +35,10 @@ enum class TaskAction {
     DELETE,
 }
 
+/** Opening the conversation or the pull request reads only: never paused with the writes. */
+val TaskAction.isRead: Boolean
+    get() = this == TaskAction.VIEW_SESSION || this == TaskAction.RESPOND || this == TaskAction.OPEN_PR
+
 /** One task's actions: at most one [primary], the [secondaries] in order, then the "⋯" [menu]. */
 data class TaskActionSet(
     val primary: TaskAction?,
@@ -51,18 +55,8 @@ data class TaskActionSet(
     )
 }
 
-/** The actions this phase of the port wires up (P1 + P2); the rest come with P3/P4. */
-val IMPLEMENTED_TASK_ACTIONS: Set<TaskAction> = setOf(
-    TaskAction.START,
-    TaskAction.EDIT,
-    TaskAction.SCHEDULE,
-    TaskAction.CANCEL,
-    TaskAction.CANCEL_TASK,
-    TaskAction.RESPOND,
-    TaskAction.VIEW_SESSION,
-    TaskAction.OPEN_PR,
-    TaskAction.DELETE,
-)
+/** The actions this build wires up (P1–P3); delivering to a pull request comes with P4. */
+val IMPLEMENTED_TASK_ACTIONS: Set<TaskAction> = TaskAction.entries.toSet() - TaskAction.DELIVER_PR
 
 /**
  * The action set of [task] — the appendix E §E.4 table: the desktop's `buildTaskActions`
@@ -138,4 +132,17 @@ fun taskActions(task: WorkTask): TaskActionSet {
     if (task.archivedAt == null && task.canRemoveWorktree()) menu += TaskAction.REMOVE_WORKTREE
     if (deletable) menu += TaskAction.DELETE
     return TaskActionSet(primary, secondaries, menu)
+}
+
+/** What a card's swipes reveal (appendix E §E.2.2): [end] (swipe left) the primary, [start] (swipe right) archive or "handle later". */
+data class SwipeActions(val start: TaskAction?, val end: TaskAction?)
+
+/**
+ * The swipe actions of [set]. Only revealed, never run by the swipe itself: the user taps the
+ * button, and a destructive one still asks first. Archive or "handle later" goes right unless it
+ * already is the primary.
+ */
+fun swipeActions(set: TaskActionSet): SwipeActions {
+    val aside = listOf(TaskAction.ARCHIVE, TaskAction.DEFER).firstOrNull { it in set.secondaries }
+    return SwipeActions(start = aside, end = set.primary)
 }

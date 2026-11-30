@@ -333,12 +333,18 @@ private fun ColumnList(
             val reorder = c == BoardColumn.TODO && ui.view.reorderable && ui.writable == CapabilityState.SUPPORTED
             val folderRows = if (reorder) rows.filter { it.folderId == task.folderId } else emptyList()
             val index = folderRows.indexOfFirst { it.id == task.id }
+            val set = taskActions(task).limitedTo(IMPLEMENTED_TASK_ACTIONS)
+            // Writes pause while the version is unconfirmed or a write of this task is out; opening
+            // the conversation never does.
+            val canWrite = ui.writable == CapabilityState.SUPPORTED && task.id !in pending
+            fun usable(a: TaskAction?) = a?.takeIf { canWrite || it.isRead }
             TaskCard(
                 task = task,
                 folderName = if (showFolder) names[task.folderId] else null,
                 mergeRank = ui.mergeRanks[task.id],
                 pending = task.id in pending,
-                actions = taskActions(task).limitedTo(IMPLEMENTED_TASK_ACTIONS).all,
+                actions = set.all,
+                swipe = swipeActions(set).let { SwipeActions(usable(it.start), usable(it.end)) },
                 onOpen = { onOpenTask(task.id) },
                 onAction = { a -> onAction(task, a) },
                 moves = if (reorder) CardMoves(index > 0, index in 0 until folderRows.size - 1) { by -> onMove(task, by) } else null,

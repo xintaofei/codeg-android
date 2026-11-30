@@ -104,10 +104,10 @@ class TaskActionsTest {
     }
 
     @Test
-    fun `this build offers only what P1 and P2 implement, in the same order`() {
-        assertEquals(set(START, listOf(EDIT, SCHEDULE), listOf(DELETE)), taskActions(task(Todo) { it.copy(conversationId = null) }).limitedTo(IMPLEMENTED_TASK_ACTIONS))
-        // A reviewed task's acceptances come with P3: nothing primary yet, the session stays.
-        assertEquals(set(null, listOf(VIEW_SESSION), listOf(DELETE)), taskActions(task(Review)).limitedTo(IMPLEMENTED_TASK_ACTIONS))
-        assertEquals(set(RESPOND, listOf(CANCEL_TASK), listOf(DELETE)), taskActions(task(AwaitingInput)).limitedTo(IMPLEMENTED_TASK_ACTIONS))
+    fun `this build offers every action but the pull-request delivery, which comes with P4`() {
+        assertEquals(taskActions(task(Review)), taskActions(task(Review)).limitedTo(IMPLEMENTED_TASK_ACTIONS))
+        assertEquals(taskActions(task(Failed)), taskActions(task(Failed)).limitedTo(IMPLEMENTED_TASK_ACTIONS))
+        val pr = task(Review) { it.copy(sourceKind = "forge_pr") }
+        assertEquals(null, taskActions(pr).limitedTo(IMPLEMENTED_TASK_ACTIONS).primary)
     }
 }
