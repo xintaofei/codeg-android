@@ -751,7 +751,8 @@ object AgentToml {
         next = upsertSectionBool(next, "features", "responses_websockets_v2", if (featureOn) true else null)
         next = upsertSectionBool(next, "features", "skills", if (d.codexSkills) true else null)
         next = setRootString(next, "service_tier", if (d.codexServiceTierFast) "fast" else "")
-        next = setRootBool(next, "disable_response_storage", true)
+        // `disable_response_storage` is not written: codex removed it (0.30.0) and reports it as
+        // unrecognized; a hand-written value, or its absence, is kept as it is (as on the desktop).
 
         val trimmed = next.trim()
         return if (trimmed.isEmpty()) "" else "$trimmed\n"

@@ -567,8 +567,9 @@ internal fun makeConfigBody(agentType: AgentType, draft: AgentDraft, original: A
             configJson = JsonConfig.normalize(draft.configText).takeIf { it.isNotEmpty() },
             opencodeAuthJson = null,
             codexAuthJson = draft.codexAuthJsonText,
-            // Enforce the disable_response_storage invariant even if edited out in the raw TOML.
-            codexConfigToml = AgentToml.setRootBool(draft.codexConfigTomlText, "disable_response_storage", true),
+            // As the panel has it: `disable_response_storage` is neither added nor overwritten
+            // (codex removed it; the desktop keeps its absence or value).
+            codexConfigToml = draft.codexConfigTomlText,
         )
         AgentType.OPEN_CODE -> {
             val normalized = JsonConfig.normalize(AgentConfig.ensureOpenCodeProviderNpm(draft.configText))

@@ -89,7 +89,7 @@ class AgentConfigTomlTest {
     }
 
     @Test
-    fun `patchCodex sets model, effort, provider, and forces disable_response_storage`() {
+    fun `patchCodex sets model, effort, provider, and no longer adds disable_response_storage`() {
         val draft = AgentDraft(
             model = "gpt-5-codex",
             apiBaseUrl = "https://api.example/v1",
@@ -103,7 +103,14 @@ class AgentConfigTomlTest {
         assertEquals("codeg", v.modelProvider)
         assertEquals("https://api.example/v1", v.providerBaseUrls["codeg"])
         assertEquals(true, v.providerSupportsWebsockets["codeg"])
-        assertTrue(out.contains("disable_response_storage = true"))
+        assertTrue("disable_response_storage" !in out)
+    }
+
+    @Test
+    fun `a hand-written disable_response_storage is left exactly as written`() {
+        val out = AgentToml.patchCodex("model = \"gpt-5.5\"\ndisable_response_storage = false\n", AgentDraft(model = "gpt-6-astra"))
+        assertTrue(out.contains("disable_response_storage = false"))
+        assertTrue("disable_response_storage = true" !in out)
     }
 
     @Test
@@ -187,7 +194,7 @@ class AgentConfigTomlTest {
         val v = AgentToml.extractCodexToml(r.codexConfigTomlText)
         assertEquals("gpt-5-codex", v.model)
         assertEquals(CodexReasoningEffort.HIGH, v.modelReasoningEffort)
-        assertTrue(r.codexConfigTomlText.contains("disable_response_storage = true"))
+        assertTrue("disable_response_storage" !in r.codexConfigTomlText)
         assertTrue(r.codexAuthJsonText.contains("sk-xyz"))
     }
 }

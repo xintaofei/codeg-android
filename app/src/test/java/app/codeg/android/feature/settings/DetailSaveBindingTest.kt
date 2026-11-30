@@ -202,4 +202,32 @@ class DetailSaveBindingTest {
             body("acp_update_agent_config")["codexConfigToml"]!!.jsonPrimitive.content,
         )
     }
+
+    @Test
+    fun `an ordinary Codex save neither adds nor overwrites disable_response_storage`() = runTest {
+        for ((file, kept) in listOf("model = \"a\"\n" to null, "model = \"a\"\ndisable_response_storage = false\n" to "disable_response_storage = false")) {
+            sent.clear()
+            val opened = row(CodegJson.request.encodeToString(
+                JsonObject.serializer(),
+                kotlinx.serialization.json.buildJsonObject {
+                    put("agent_type", JsonPrimitive("codex")); put("enabled", JsonPrimitive(true))
+                    put("env", JsonObject(emptyMap())); put("codex_config_toml", JsonPrimitive(file))
+                },
+            ))
+            val draft = AgentDraft.fromAgent(opened)
+            // A structured edit (the model) — the full rebuild path, not the warning-only one.
+            val state = AgentDetailState(AgentType.CODEX, opened, draft = draft.copy(model = "b").reapplied(AgentType.CODEX), original = draft)
+            val c = client(mapOf("acp_list_agents" to "[" + CodegJson.request.encodeToString(JsonObject.serializer(), CodegJson.camel.parseToJsonElement(
+                CodegJson.request.encodeToString(JsonObject.serializer(), kotlinx.serialization.json.buildJsonObject {
+                    put("agent_type", JsonPrimitive("codex")); put("enabled", JsonPrimitive(true))
+                    put("env", JsonObject(emptyMap())); put("codex_config_toml", JsonPrimitive(file))
+                }),
+            ).jsonObject) + "]"))
+            saveDetail(c, state, overwriteBinding = false, ::makeConfigBody)
+            val toml = body("acp_update_agent_config")["codexConfigToml"]!!.jsonPrimitive.content
+            assertTrue(toml, "model = \"b\"" in toml)
+            if (kept == null) assertTrue(toml, "disable_response_storage" !in toml)
+            else assertTrue(toml, kept in toml && "disable_response_storage = true" !in toml)
+        }
+    }
 }

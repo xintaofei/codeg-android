@@ -475,13 +475,9 @@ data class AgentDraft(
             val configText = agent.configJson?.takeIf { it.trim().isNotEmpty() } ?: ""
             val env = agent.env
 
-            // codex config.toml always carries disable_response_storage=true (read-side
-            // injection keeps a round-trip stable — see AgentToml).
-            val codexToml = if (agent.agentType == AgentType.CODEX) {
-                AgentToml.setRootBool(agent.codexConfigToml ?: "", "disable_response_storage", true)
-            } else {
-                agent.codexConfigToml ?: ""
-            }
+            // config.toml as it is: `disable_response_storage` is no longer injected (codex
+            // removed it; the desktop keeps its absence or value as written).
+            val codexToml = agent.codexConfigToml ?: ""
             val codexAuth = agent.codexAuthJson ?: ""
 
             val important = AgentConfig.extractImportant(agent.agentType, env, configText)
