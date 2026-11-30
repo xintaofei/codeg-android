@@ -922,9 +922,10 @@ class CodegClient(
         protocol: ProviderModelsProtocol,
         baseUrl: String,
         keySource: ModelsKeySource,
+        keyHeader: String? = null,
     ): ProviderModelList =
         decodeCamel(
-            send("list_provider_models", encode(ListProviderModelsBody(ProviderModelsParams(protocol, baseUrl, keySource)))),
+            send("list_provider_models", encode(ListProviderModelsBody(ProviderModelsParams(protocol, baseUrl, keySource, keyHeader)))),
             ProviderModelList.serializer(),
         )
 

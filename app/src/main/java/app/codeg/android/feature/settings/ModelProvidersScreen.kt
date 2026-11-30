@@ -199,7 +199,11 @@ fun ModelProvidersContent(viewModel: ModelProvidersViewModel = hiltViewModel()) 
                 supportedAgents = viewModel.supportedAgents,
                 onDismiss = { viewModel.closeEditor() },
                 onSave = { form, onErr -> viewModel.saveV1(target, form) { err -> if (err != null) onErr(err) } },
-                onFetchModels = { endpoint, key -> viewModel.fetchModels(target, endpoint, key) },
+                // The V1 editor lists models as its agent type sends the key: Claude's
+                // `ANTHROPIC_AUTH_TOKEN` is a bearer token (the desktop's V1 editor asks so).
+                onFetchModels = { endpoint, key, agent ->
+                    viewModel.fetchModels(target, endpoint, key, keyHeader = if (agent == AgentType.CLAUDE_CODE) "bearer" else null)
+                },
                 messageOf = viewModel::messageOf,
             )
         } }
@@ -265,7 +269,7 @@ private fun ProviderEditorV1(
     supportedAgents: List<AgentType>,
     onDismiss: () -> Unit,
     onSave: (ProviderFormV1, (String) -> Unit) -> Unit,
-    onFetchModels: suspend (ProviderEndpoint, String) -> ProviderModelList,
+    onFetchModels: suspend (ProviderEndpoint, String, AgentType) -> ProviderModelList,
     messageOf: (Throwable) -> String,
 ) {
     val colors = CodegTheme.colors
@@ -323,7 +327,7 @@ private fun ProviderEditorV1(
                                 fetchNote = null
                                 scope.launch {
                                     try {
-                                        val list = onFetchModels(ProviderEndpoint(protocol, url.trim()), key)
+                                        val list = onFetchModels(ProviderEndpoint(protocol, url.trim()), key, agent)
                                         fetched = list.models
                                         fetchNote = res.getQuantityString(R.plurals.providers_fetched_models, list.models.size, list.models.size)
                                     } catch (e: CancellationException) {
@@ -340,7 +344,12 @@ private fun ProviderEditorV1(
                 ) { Text(stringResource(if (fetching) R.string.providers_fetching_models else R.string.providers_fetch_models), color = colors.accent) }
                 fetchNote?.let { Text(it, fontSize = 11.sp, color = colors.textTertiary) }
                 // One model, picked: V1 keeps a single model value (Claude's as its main slot).
-                fetched.filter { it.id.isNotBlank() }.forEach { m ->
+                // A structured Codex model list stays the desktop's (U2): shown, not picked into.
+                val structured = ProviderForms.legacyModelIsStructured(agent, model)
+                if (structured && fetched.isNotEmpty()) {
+                    Text(stringResource(R.string.agents_codex_models_desktop_only), fontSize = 11.sp, color = colors.textTertiary)
+                }
+                if (!structured) fetched.filter { it.id.isNotBlank() }.forEach { m ->
                     Text(
                         m.id, fontFamily = FontFamily.Monospace, fontSize = 13.sp, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.fillMaxWidth().clickable { model = ProviderForms.legacyModelPicking(agent, model, m.id) }.padding(vertical = 6.dp),

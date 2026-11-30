@@ -88,8 +88,8 @@ class ModelProvidersViewModel @Inject constructor(
     }
 
     /** The models [editor]'s provider lists at [endpoint] (see [ProviderPage.fetchModels]). */
-    suspend fun fetchModels(editor: ProviderEditorSession, endpoint: ProviderEndpoint, apiKey: String): ProviderModelList =
-        page.fetchModels(editor, endpoint, apiKey)
+    suspend fun fetchModels(editor: ProviderEditorSession, endpoint: ProviderEndpoint, apiKey: String, keyHeader: String? = null): ProviderModelList =
+        page.fetchModels(editor, endpoint, apiKey, keyHeader)
 
     /** Delete a row shown under session [generation] (never another server's same-id one). */
     fun delete(generation: Long, provider: ProviderView) {

@@ -95,8 +95,15 @@ object ProviderForms {
         }
     }
 
-    /** A base URL as compared for [savedKeyFits]: trimmed, no trailing slash, any case. */
-    private fun comparableUrl(url: String): String = url.trim().trimEnd('/').lowercase()
+    /** A base URL as compared for [savedKeyFits]: trimmed, no trailing slash, the scheme and
+     *  host in any case — but the path and query as written (they are case-sensitive). */
+    private fun comparableUrl(url: String): String {
+        val u = url.trim().trimEnd('/')
+        val schemeEnd = u.indexOf("://")
+        if (schemeEnd < 0) return u
+        val authorityEnd = u.indexOfAny(charArrayOf('/', '?', '#'), schemeEnd + 3).let { if (it < 0) u.length else it }
+        return u.substring(0, authorityEnd).lowercase() + u.substring(authorityEnd)
+    }
 
     /**
      * Whether [existing]'s SAVED key may list models at [baseUrl]: only at a URL the provider is
@@ -113,12 +120,17 @@ object ProviderForms {
 
     /** A V1 provider's model value with [id] picked from a fetched list: Claude's slot JSON
      *  gets it as its main model (its other slots kept), every other agent type just the id. */
-    fun legacyModelPicking(agent: AgentType, current: String, id: String): String =
-        if (agent == AgentType.CLAUDE_CODE) {
-            ClaudeSlots.merge(current.ifBlank { null }, ClaudeSlots.of(current).copy(main = id)) ?: id
-        } else {
-            id
-        }
+    fun legacyModelPicking(agent: AgentType, current: String, id: String): String = when {
+        agent == AgentType.CLAUDE_CODE -> ClaudeSlots.merge(current.ifBlank { null }, ClaudeSlots.of(current).copy(main = id)) ?: id
+        // A structured Codex model list (`customs` / `catalog`) is the desktop's to edit (U2):
+        // a pick never replaces it with a slug, which would drop the list and cascade.
+        agent == AgentType.CODEX && legacyModelIsStructured(agent, current) -> current
+        else -> id
+    }
+
+    /** Whether a V1 provider's model value is one the mobile picker leaves alone. */
+    fun legacyModelIsStructured(agent: AgentType, current: String): Boolean =
+        agent == AgentType.CODEX && isStructuredCodexModel(current)
 
     /** A model id with what is known of it: the provider's stored entry first, else what a
      *  fetch in the editor said, else the bare id. */

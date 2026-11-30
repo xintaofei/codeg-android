@@ -219,19 +219,31 @@ class ProviderPage(
      * the session is gone, before or after the request: a list read from another server is no
      * suggestion for this one.
      */
-    suspend fun fetchModels(editor: ProviderEditorSession, endpoint: ProviderEndpoint, apiKey: String): ProviderModelList {
+    suspend fun fetchModels(
+        editor: ProviderEditorSession,
+        endpoint: ProviderEndpoint,
+        apiKey: String,
+        keyHeader: String? = null,
+    ): ProviderModelList {
         val s = sessionFor(editor.generation)
         val protocol = requireNotNull(endpoint.protocol.modelsProtocol) { "No model list for ${endpoint.protocol.wire}" }
         val key = apiKey.trim()
-        // The saved key only goes to a URL the provider is saved with (never to another vendor
-        // a template or a typed URL points at); elsewhere only a typed key is sent.
-        val saved = editor.provider?.takeIf { ProviderForms.savedKeyFits(it, endpoint.baseUrl) }
+        // The saved key only goes to a URL the provider is saved with NOW (never to another
+        // vendor a template or a typed URL points at): the server resolves `kind: provider` to
+        // the current key by id, so the row is read again right before, and the URL checked
+        // against it — a desktop edit of URL and key since the editor opened would otherwise
+        // send the new key to the old URL. Elsewhere only a typed key is sent.
+        val saved = editor.provider
+            ?.takeIf { key.isEmpty() || ProviderForms.savedKeyFits(it, endpoint.baseUrl) }
+            ?.let { opened -> s.client.listModelProviders().firstOrNull { it.id == opened.id } }
+            ?.takeIf { ProviderForms.savedKeyFits(it, endpoint.baseUrl) }
+        if (!isLive(s)) throw ConnectionChangedException()
         val source = when {
             saved != null -> ProviderModelsKeySource(saved.id, key.ifEmpty { null })
             key.isNotEmpty() -> InlineModelsKeySource(key)
             else -> throw ProviderKeyRequiredException()
         }
-        val list = s.client.listProviderModels(protocol, endpoint.baseUrl.trim(), source)
+        val list = s.client.listProviderModels(protocol, endpoint.baseUrl.trim(), source, keyHeader)
         if (!isLive(s)) throw ConnectionChangedException()
         return list
     }

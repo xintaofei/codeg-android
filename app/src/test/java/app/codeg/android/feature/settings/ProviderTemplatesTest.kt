@@ -148,6 +148,9 @@ class ProviderTemplatesTest {
         // A template's other vendor, or a typed URL: never the saved key.
         assertTrue(!ProviderForms.savedKeyFits(existing, "https://api.deepseek.com/anthropic"))
         assertTrue(!ProviderForms.savedKeyFits(existing, ""))
+        // Only the scheme and host are case-insensitive; the path is not.
+        assertTrue(ProviderForms.savedKeyFits(existing, "https://OPEN.BIGMODEL.CN/api/anthropic"))
+        assertTrue(!ProviderForms.savedKeyFits(existing, "https://open.bigmodel.cn/API/anthropic"))
     }
 
     @Test
@@ -156,5 +159,9 @@ class ProviderTemplatesTest {
             CodegJson.camel.parseToJsonElement(ProviderForms.legacyModelPicking(AgentType.CLAUDE_CODE, """{"main":"old","haiku":"h"}""", "glm-6")))
         assertEquals("""{"main":"glm-6"}""", ProviderForms.legacyModelPicking(AgentType.CLAUDE_CODE, "", "glm-6"))
         assertEquals("gpt-5", ProviderForms.legacyModelPicking(AgentType.CODEX, "old", "gpt-5"))
+        // A structured Codex model list is kept whole: a pick never turns it into a slug (U2).
+        val structured = """{"customs":[{"slug":"a","base":"gpt-5"}],"catalog":{"url":"https://c"},"default":"a"}"""
+        assertTrue(ProviderForms.legacyModelIsStructured(AgentType.CODEX, structured))
+        assertEquals(structured, ProviderForms.legacyModelPicking(AgentType.CODEX, structured, "gpt-5"))
     }
 }

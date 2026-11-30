@@ -635,10 +635,33 @@ class ProviderPageTest {
         val shown = h.page.state.first { it.providers.isNotEmpty() && h.caps.current.value.version != null }
         val edit = h.page.openEditor(shown.generation, shown.providers.single())!!
         assertEquals(ProviderSchema.V1, edit.schema)
-        h.page.fetchModels(edit, ProviderEndpoint(ProviderProtocol.AnthropicMessages, "https://gw"), "")
+        // Claude's V1 key is a bearer token (`ANTHROPIC_AUTH_TOKEN`), as the desktop's V1 editor asks.
+        h.page.fetchModels(edit, ProviderEndpoint(ProviderProtocol.AnthropicMessages, "https://gw"), "", keyHeader = "bearer")
         assertEquals(
-            """{"params":{"protocol":"anthropic","baseUrl":"https://gw","keySource":{"providerId":1,"kind":"provider"}}}""",
+            """{"params":{"protocol":"anthropic","baseUrl":"https://gw","keySource":{"providerId":1,"kind":"provider"},"keyHeader":"bearer"}}""",
             sent.last { it.route == "list_provider_models" }.body,
         )
+    }
+
+    @Test
+    fun `the saved key is checked against the provider as it is now, not as the editor opened it`() = runTest {
+        // The desktop moved the provider to another URL (and key) after the editor opened.
+        var moved = false
+        answers["$a list_model_providers"] = mutableListOf({
+            HttpStatusCode.OK to if (moved) boundRow.replace("https://gw", "https://other-vendor") else boundRow
+        })
+        answer(a, "list_provider_models", ok("""{"url":"u","models":[]}"""))
+        versions[conn(a).identity] = "0.50.1"
+        val h = Harness(this, conn(a))
+        runCurrent()
+        val shown = h.page.state.first { it.providers.isNotEmpty() && h.caps.current.value.version != null }
+        val edit = h.page.openEditor(shown.generation, shown.providers.single())!!
+        moved = true
+        val result = runCatching { h.page.fetchModels(edit, ProviderEndpoint(ProviderProtocol.AnthropicMessages, "https://gw"), "") }
+        // Counterfactual: judged by the opening snapshot, the new key would go to the old URL.
+        assertTrue(result.exceptionOrNull() is ProviderKeyRequiredException)
+        assertTrue(sent.none { it.route == "list_provider_models" })
+        // The row was read again right before deciding.
+        assertTrue(sent.count { it.route == "list_model_providers" } >= 2)
     }
 }

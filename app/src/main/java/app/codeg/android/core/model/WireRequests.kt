@@ -564,6 +564,9 @@ data class ProviderModelsParams(
     val protocol: ProviderModelsProtocol,
     val baseUrl: String,
     val keySource: ModelsKeySource,
+    /** How the key is sent when not the format's usual way (`bearer` | `x_api_key` |
+     *  `x_goog_api_key`, v0.44+); omitted when null. */
+    val keyHeader: String? = null,
 )
 
 /** `ModelsKeySource` — internally tagged by `kind`, camelCase fields. Encode only. */
