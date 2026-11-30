@@ -15,15 +15,20 @@ import javax.inject.Singleton
  */
 @Singleton
 class AskHandoff @Inject constructor() {
-    private class Entry(val text: String) {
+    /** An image going with the question (the composer's prepared attachment). */
+    data class Image(val id: String, val base64: String, val mimeType: String)
+
+    private class Entry(var text: String) {
+        var images: List<Image> = emptyList()
         var owner: Long? = null
 
         /** A screen started sending it; whether the server took it is not known. */
         var attempted = false
     }
 
-    /** What a claim found: the question, and whether a send of it was already started once. */
-    data class Claim(val text: String, val attempted: Boolean)
+    /** What a claim found: the question as last sent, its images, and whether a send of it was
+     *  already started once. */
+    data class Claim(val text: String, val attempted: Boolean, val images: List<Image> = emptyList())
 
     private val pending = HashMap<Pair<ConnectionIdentity, Int>, Entry>()
     private var owners = 0L
@@ -43,13 +48,22 @@ class AskHandoff @Inject constructor() {
         val entry = pending[identity to conversationId] ?: return null
         if (entry.owner != null && entry.owner != owner) return null
         entry.owner = owner
-        return Claim(entry.text, entry.attempted)
+        return Claim(entry.text, entry.attempted, entry.images)
     }
 
-    /** [owner] is sending it now: a later claim is told so, and restores it rather than resend. */
+    /**
+     * [owner] is sending the question now, as [text] with [images] — revised, maybe, after it came
+     * back to the composer. What a later claim restores is this, not what was first asked; and a
+     * later claim restores rather than resends it. False when [owner] doesn't hold it (nothing
+     * waits, or another screen does).
+     */
     @Synchronized
-    fun markAttempted(identity: ConnectionIdentity, conversationId: Int, owner: Long) {
-        pending[identity to conversationId]?.takeIf { it.owner == owner }?.attempted = true
+    fun sending(identity: ConnectionIdentity, conversationId: Int, owner: Long, text: String, images: List<Image>): Boolean {
+        val entry = pending[identity to conversationId]?.takeIf { it.owner == owner } ?: return false
+        entry.text = text
+        entry.images = images
+        entry.attempted = true
+        return true
     }
 
     /** The server took a prompt in [conversationId] (or the conversation shows it did): done. */

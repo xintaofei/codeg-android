@@ -20,7 +20,7 @@ class AskHandoffTest {
         val claim = handoff.claim(a, 41, first)!!
         assertEquals("why?", claim.text)
         assertFalse(claim.attempted)
-        handoff.markAttempted(a, 41, first)
+        handoff.sending(a, 41, first, "why?", emptyList())
         // Back cancels the send; the screen goes.
         handoff.release(first)
         val again = handoff.claim(a, 41, handoff.newOwner())!!
@@ -39,7 +39,7 @@ class AskHandoffTest {
         assertNull(handoff.claim(a, 41, second))
         // The holder may look again.
         assertEquals("why?", handoff.claim(a, 41, first)?.text)
-        handoff.markAttempted(a, 41, second)
+        assertFalse(handoff.sending(a, 41, second, "why?", emptyList()))
         assertFalse(handoff.claim(a, 41, first)!!.attempted)
     }
 
@@ -48,6 +48,30 @@ class AskHandoffTest {
         val handoff = AskHandoff()
         handoff.put(a, 41, "why?")
         assertNull(handoff.claim(b, 41, handoff.newOwner()))
+        handoff.settle(a, 41)
+        assertNull(handoff.claim(a, 41, handoff.newOwner()))
+    }
+
+    @Test
+    fun `a revised resend is what comes back, images and all, until the server takes it`() {
+        val handoff = AskHandoff()
+        handoff.put(a, 41, "why?")
+        val first = handoff.newOwner()
+        handoff.claim(a, 41, first)
+        assertTrue(handoff.sending(a, 41, first, "why?", emptyList()))
+        handoff.release(first)
+        // Reopened: restored, revised, an image added, sent again — and left mid-attach.
+        val second = handoff.newOwner()
+        assertEquals("why?", handoff.claim(a, 41, second)!!.text)
+        val image = AskHandoff.Image("img-1", "aGk=", "image/png")
+        assertTrue(handoff.sending(a, 41, second, "why, exactly?", listOf(image)))
+        handoff.release(second)
+        val third = handoff.claim(a, 41, handoff.newOwner())!!
+        assertEquals("why, exactly?", third.text)
+        assertEquals(listOf(image), third.images)
+        assertTrue(third.attempted)
+        // A screen that doesn't hold it can't rewrite it.
+        assertFalse(handoff.sending(a, 41, first, "other", emptyList()))
         handoff.settle(a, 41)
         assertNull(handoff.claim(a, 41, handoff.newOwner()))
     }

@@ -584,6 +584,7 @@ class SessionDetailViewModel @Inject constructor(
         val trimmed = text.trim()
         if ((trimmed.isEmpty() && attachments.isEmpty()) || _ui.value.isInFlight) return
         sendEpoch += 1
+        stashAskQuestion(trimmed, attachments)
 
         // Supersede any post-turn reconcile still running for the previous turn so it can't
         // wipe the turn we're about to start (its identity guard is the backstop).
@@ -653,8 +654,8 @@ class SessionDetailViewModel @Inject constructor(
         // The server echoes it as this turn's `user_message` id, which proves the turn is ours.
         ownClientMessageId = clientMessageId
         // The ask question's own send: its echo settles it too.
-        if (askQuestionText != null && text == askQuestionText) {
-            askQuestionText = null
+        if (askQuestionSend) {
+            askQuestionSend = false
             askQuestionMessageId = clientMessageId
         }
         // The EXACT conversation this send created up front (a first send), so a rollback deletes
@@ -3180,10 +3181,14 @@ class SessionDetailViewModel @Inject constructor(
         val claim = askHandoff.claim(identity, id, askOwner) ?: return
         when (AskResume.decide(claim, detail)) {
             AskResume.Step.SETTLE -> askHandoff.settle(identity, id)
-            AskResume.Step.RESTORE -> _ui.update { if (it.restoreDraft == null) it.copy(restoreDraft = claim.text) else it }
+            AskResume.Step.RESTORE -> _ui.update {
+                it.copy(
+                    restoreDraft = it.restoreDraft ?: claim.text,
+                    // Its images too, as they went with the last send of it.
+                    attachments = it.attachments.ifEmpty { claim.images.map { i -> Attachment(i.id, i.base64, i.mimeType) } },
+                )
+            }
             AskResume.Step.SEND -> {
-                askHandoff.markAttempted(identity, id, askOwner)
-                askQuestionText = claim.text.trim()
                 send(claim.text)
             }
         }
@@ -3191,8 +3196,18 @@ class SessionDetailViewModel @Inject constructor(
 
     /** The ask question this screen is sending, and the `clientMessageId` it went out as: the
      *  server's `user_message` echo of it proves it was taken, even if the send's answer is lost. */
-    private var askQuestionText: String? = null
+    private var askQuestionSend = false
     private var askQuestionMessageId: String? = null
+
+    /** A send while this conversation's ask question still waits for the server: it is that
+     *  question, as the user now has it. The handoff keeps this text and these images until the
+     *  server takes it, so leaving mid-send restores what was sent, not what was first asked. */
+    private fun stashAskQuestion(text: String, attachments: List<Attachment>) {
+        val identity = serverIdentity ?: return
+        val id = conversationId ?: return
+        val images = attachments.map { AskHandoff.Image(it.id, it.base64, it.mimeType) }
+        if (askHandoff.sending(identity, id, askOwner, text, images)) askQuestionSend = true
+    }
 
     /** A `user_message` that echoes the ask question this screen sent: it was taken. */
     private fun onAskQuestionEcho(messageId: String) {
