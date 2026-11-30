@@ -126,7 +126,7 @@ fun TaskDetailScreen(
                     InlineError(Icons.Rounded.Inbox, stringResource(R.string.board_detail_load_failed), ui.error!!.userMessage(context), viewModel::reload, retryLabel = stringResource(R.string.common_retry))
                 }
                 task == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { LoadingView(stringResource(R.string.common_loading)) }
-                else -> PullToRefreshBox(isRefreshing = false, onRefresh = viewModel::reload, modifier = Modifier.fillMaxSize()) {
+                else -> PullToRefreshBox(isRefreshing = false, onRefresh = viewModel::refresh, modifier = Modifier.fillMaxSize()) {
                     DetailBody(task, ui, task.id in pending, viewModel, onAction = { a -> dispatchTaskAction(viewModel.writes, task, a, openUrl) })
                 }
             }

@@ -8,6 +8,7 @@ import app.codeg.android.core.data.CapabilityState
 import app.codeg.android.core.data.HubChannels
 import app.codeg.android.core.data.ServerCapabilities
 import app.codeg.android.core.data.ServerEventHub
+import app.codeg.android.core.data.ServerConnection
 import app.codeg.android.core.data.ServerFeature
 import app.codeg.android.core.data.ServerRepository
 import app.codeg.android.core.data.whileVisible
@@ -16,6 +17,7 @@ import app.codeg.android.core.model.WorkTaskChange
 import app.codeg.android.core.model.WorkTaskChangedFile
 import app.codeg.android.core.model.WorkTaskEvent
 import app.codeg.android.core.network.ApiError
+import app.codeg.android.core.network.CodegClient
 import app.codeg.android.core.network.isWorkTaskNotFound
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
@@ -62,17 +64,25 @@ data class TaskDetailUi(
  * one server session at a time.
  */
 @HiltViewModel
-class TaskDetailViewModel @Inject constructor(
+class TaskDetailViewModel internal constructor(
     savedStateHandle: SavedStateHandle,
     private val tasks: WorkTaskRepository,
     private val capabilities: ServerCapabilities,
-    private val servers: ServerRepository,
+    private val clientFor: (ServerConnection) -> CodegClient,
     hub: ServerEventHub,
 ) : ViewModel() {
 
+    @Inject constructor(
+        savedStateHandle: SavedStateHandle,
+        tasks: WorkTaskRepository,
+        capabilities: ServerCapabilities,
+        servers: ServerRepository,
+        hub: ServerEventHub,
+    ) : this(savedStateHandle, tasks, capabilities, servers::client, hub)
+
     val taskId: Int = savedStateHandle.get<Int>("id") ?: -1
 
-    val writes = TaskWrites(viewModelScope, capabilities, servers::client, {
+    val writes = TaskWrites(viewModelScope, capabilities, clientFor, {
         tasks.refreshNow()
         reload()
     })
@@ -132,6 +142,15 @@ class TaskDetailViewModel @Inject constructor(
         tasks.setVisible(this, v)
     }
 
+    /**
+     * Pull to refresh: the task, and the board's rows with the project list — the Edit sheet's
+     * project picker reads that list, so a project added elsewhere shows up there too.
+     */
+    fun refresh() {
+        tasks.refreshNow()
+        reload()
+    }
+
     /** Read the task, its timeline and its files again. One read at a time; a newer one replaces it. */
     fun reload() {
         val snap = session ?: capabilities.snapshot() ?: return
@@ -140,7 +159,7 @@ class TaskDetailViewModel @Inject constructor(
         // Stamped before it goes out: a write acknowledged before this read is settled by its answer.
         val issuedAt = writes.now()
         loadJob = viewModelScope.launch {
-            val client = servers.client(snap.connection)
+            val client = clientFor(snap.connection)
             try {
                 val (task, events, files) = coroutineScope {
                     val t = async { client.workTaskGet(taskId) }
@@ -167,7 +186,7 @@ class TaskDetailViewModel @Inject constructor(
         diffJob?.cancel()
         detail.update { it.copy(diff = TaskDiffState(file)) }
         diffJob = viewModelScope.launch {
-            val result = runCatching { servers.client(snap.connection).workTaskDiff(taskId, file) }
+            val result = runCatching { clientFor(snap.connection).workTaskDiff(taskId, file) }
             if (!isLive(snap)) return@launch
             detail.update { d ->
                 if (d.diff?.file != file) d
