@@ -1,0 +1,566 @@
+package app.codeg.android.feature.tasks
+
+import app.codeg.android.core.data.CapabilitySnapshot
+import app.codeg.android.core.data.CapabilityState
+import app.codeg.android.core.data.ConnectionChangedException
+import app.codeg.android.core.data.FeatureUnavailableException
+import app.codeg.android.core.data.ServerCapabilities
+import app.codeg.android.core.data.ServerConnection
+import app.codeg.android.core.data.ServerFeature
+import app.codeg.android.core.model.AcpAgentInfo
+import app.codeg.android.core.model.WorkTask
+import app.codeg.android.core.model.WorkTaskCancelBody
+import app.codeg.android.core.model.WorkTaskStatus
+import app.codeg.android.core.model.WorkTaskTemplate
+import app.codeg.android.core.network.CodegClient
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.time.Instant
+
+/** A board confirmation. Each was opened on one row as shown — what its confirm is checked against. */
+sealed interface TaskDialog {
+    val task: WorkTask
+    val sending: Boolean
+
+    data class Cancel(
+        override val task: WorkTask,
+        val reason: String = "",
+        val deleteWorktree: Boolean = false,
+        override val sending: Boolean = false,
+    ) : TaskDialog
+
+    data class Delete(
+        override val task: WorkTask,
+        val deleteWorktree: Boolean = false,
+        override val sending: Boolean = false,
+    ) : TaskDialog
+
+    /** Plan a to-do's start; [at] null clears the plan. */
+    data class Schedule(
+        override val task: WorkTask,
+        val at: Instant? = task.scheduledAt,
+        override val sending: Boolean = false,
+    ) : TaskDialog
+}
+
+/** The new / edit to-do sheet. */
+data class TaskEditorState(
+    val draft: TaskDraft,
+    val saving: Boolean = false,
+    /** Why the last save did not happen (a [TaskChangedElsewhereException] keeps the draft for a rebase). */
+    val error: Throwable? = null,
+    val problem: DraftProblem? = null,
+    /** Agents the selector offers (enabled ones), once read. */
+    val agents: List<AcpAgentInfo>? = null,
+    val templates: List<WorkTaskTemplate>? = null,
+    val templatesLoading: Boolean = false,
+    /** `conversation_selection.replaces_conversation` of the row as last read (unlocks the agent). */
+    val replacesConversation: Boolean = false,
+    /** Bumped when the draft's text changes other than by typing (a template), so the fields re-seed. */
+    val revision: Int = 0,
+) {
+    val conflict: Boolean get() = error is TaskChangedElsewhereException
+}
+
+/** Something to tell the user once. */
+sealed interface TaskNotice {
+    /** The task moved since the dialog opened; nothing was sent. */
+    data object ChangedElsewhere : TaskNotice
+
+    /** The task is queued / preparing: its conversation may still change. */
+    data object ConversationStarting : TaskNotice
+
+    data object NoConversation : TaskNotice
+
+    data class Failed(val error: Throwable) : TaskNotice
+}
+
+/** Where a write sends the user. */
+sealed interface TaskNavigation {
+    data class OpenConversation(val conversationId: Int, val taskId: Int) : TaskNavigation
+
+    /** The task shown was deleted (by this client). */
+    data class Deleted(val taskId: Int) : TaskNavigation
+
+    data class Created(val taskId: Int) : TaskNavigation
+}
+
+/**
+ * The board's writes (P2: create, edit, delete, reorder, schedule, start, cancel) and opening a
+ * task's conversation, for one screen. Shared by the board and the detail view models.
+ *
+ * Every write:
+ * - is bound to the server session it was opened on ([CapabilitySnapshot]): a confirmation closes
+ *   on any new session, the editor on a change of connection; a request for an outdated session
+ *   is never sent, and its late answer is dropped;
+ * - reads the task again (`work_task_get`) right before sending and compares what the user saw
+ *   ([TaskSnapshot], sync plan §3.6) — on a mismatch the dialog closes with
+ *   [TaskNotice.ChangedElsewhere] and nothing is sent;
+ * - goes through [ServerCapabilities.gatedWrite] on the board's feature, so it pauses while the
+ *   server's version is not confirmed; cancel adds `expectRunSeq` from 0.50.0 only, edit the
+ *   selection flags from 0.48 only;
+ * - is not applied optimistically: the row stays, marked [pending], until the server's list says
+ *   what happened.
+ */
+class TaskWrites(
+    private val scope: CoroutineScope,
+    private val capabilities: ServerCapabilities,
+    private val clientFor: (ServerConnection) -> CodegClient,
+    /** A write landed: the board should read its rows again. */
+    private val onWritten: () -> Unit,
+    /** Test hook: runs after the re-read compared clean, right before the request. */
+    private val beforeSend: suspend (TaskAction) -> Unit = {},
+) {
+    private class Bound<T : Any>(val value: T, val snapshot: CapabilitySnapshot)
+
+    private val boundDialog = MutableStateFlow<Bound<TaskDialog>?>(null)
+    private val _dialog = MutableStateFlow<TaskDialog?>(null)
+    val dialog: StateFlow<TaskDialog?> = _dialog.asStateFlow()
+
+    private val boundEditor = MutableStateFlow<Bound<TaskEditorState>?>(null)
+    private val _editor = MutableStateFlow<TaskEditorState?>(null)
+    val editor: StateFlow<TaskEditorState?> = _editor.asStateFlow()
+
+    private val inFlight = MutableStateFlow<Set<Int>>(emptySet())
+    /** Acknowledged writes waiting for a list newer than the ack. */
+    private val acked = MutableStateFlow<Map<Int, Instant>>(emptyMap())
+    private val _pending = MutableStateFlow<Set<Int>>(emptySet())
+
+    /** Tasks with a write out, or acknowledged and not yet seen in a fresh list. */
+    val pending: StateFlow<Set<Int>> = _pending.asStateFlow()
+
+    private val _notices = MutableSharedFlow<TaskNotice>(extraBufferCapacity = 8, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    val notices: SharedFlow<TaskNotice> = _notices.asSharedFlow()
+
+    private val _navigation = MutableSharedFlow<TaskNavigation>(extraBufferCapacity = 4, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    val navigation: SharedFlow<TaskNavigation> = _navigation.asSharedFlow()
+
+    init {
+        scope.launch {
+            capabilities.current.collect { now ->
+                boundDialog.value?.let { open ->
+                    if (open.snapshot.capabilities.session != now.session || open.snapshot.identity != now.identity) closeDialog()
+                }
+                boundEditor.value?.let { open ->
+                    if (open.snapshot.identity != now.identity) closeEditor()
+                }
+            }
+        }
+    }
+
+    // region Sessions
+
+    private fun isLive(snap: CapabilitySnapshot): Boolean =
+        capabilities.isCurrent(snap) && capabilities.isCurrentSession(snap.capabilities.session)
+
+    private fun ensureLive(snap: CapabilitySnapshot) {
+        if (!isLive(snap)) throw ConnectionChangedException()
+    }
+
+    /** Writes are possible on the selected server now (known version, at least the board's minimum). */
+    fun writable(): CapabilityState = capabilities.state(ServerFeature.WORK_TASKS)
+
+    // endregion
+
+    // region Pending marks
+
+    private fun markInFlight(id: Int, on: Boolean) {
+        inFlight.update { if (on) it + id else it - id }
+        republishPending()
+    }
+
+    private fun markAcked(id: Int) {
+        acked.update { it + (id to Instant.now()) }
+        republishPending()
+    }
+
+    /** The board read its rows again ([at] = when): writes acknowledged before it are settled. */
+    fun onListUpdated(at: Instant?) {
+        if (at == null) return
+        acked.update { m -> m.filterValues { it.isAfter(at) } }
+        republishPending()
+    }
+
+    private fun republishPending() {
+        _pending.value = inFlight.value + acked.value.keys
+    }
+
+    // endregion
+
+    // region Confirmations
+
+    fun requestCancel(task: WorkTask) = openDialog(TaskDialog.Cancel(task))
+
+    fun requestDelete(task: WorkTask) = openDialog(TaskDialog.Delete(task))
+
+    fun requestSchedule(task: WorkTask) = openDialog(TaskDialog.Schedule(task))
+
+    private fun openDialog(d: TaskDialog): Boolean {
+        val snap = capabilities.snapshot() ?: return false
+        boundDialog.value = Bound(d, snap)
+        _dialog.value = d
+        return true
+    }
+
+    /** Change the open dialog's fields (reason, checkbox, time) — not while it is sending. */
+    fun editDialog(transform: (TaskDialog) -> TaskDialog) {
+        val open = boundDialog.value ?: return
+        if (open.value.sending) return
+        val next = transform(open.value)
+        boundDialog.value = Bound(next, open.snapshot)
+        _dialog.value = next
+    }
+
+    fun dismissDialog() {
+        if (boundDialog.value?.value?.sending == true) return
+        closeDialog()
+    }
+
+    private fun closeDialog() {
+        boundDialog.value = null
+        _dialog.value = null
+    }
+
+    /** Confirm the open dialog. A second tap while it is sending does nothing. */
+    fun confirmDialog() {
+        val open = boundDialog.value ?: return
+        if (open.value.sending) return
+        val d = open.value
+        val sending = when (d) {
+            is TaskDialog.Cancel -> d.copy(sending = true)
+            is TaskDialog.Delete -> d.copy(sending = true)
+            is TaskDialog.Schedule -> d.copy(sending = true)
+        }
+        boundDialog.value = Bound(sending, open.snapshot)
+        _dialog.value = sending
+        val action = when (d) {
+            is TaskDialog.Cancel -> TaskAction.CANCEL
+            is TaskDialog.Delete -> TaskAction.DELETE
+            is TaskDialog.Schedule -> TaskAction.SCHEDULE
+        }
+        scope.launch {
+            val ok = guarded(action, d.task, open.snapshot) { client, fresh ->
+                when (d) {
+                    is TaskDialog.Cancel -> cancel(client, d, fresh)
+                    is TaskDialog.Delete -> client.workTaskDelete(d.task.id, d.deleteWorktree && !d.task.isWorktreeGone())
+                    is TaskDialog.Schedule -> client.workTaskSchedule(d.task.id, d.at?.toString())
+                }
+            }
+            // Closed whatever happened: a refusal is told as a notice, and the row is read again.
+            if (boundDialog.value?.value === sending) closeDialog()
+            if (ok && d is TaskDialog.Delete) _navigation.tryEmit(TaskNavigation.Deleted(d.task.id))
+        }
+    }
+
+    /**
+     * `work_task_cancel` of the round the dialog showed. From 0.50.0 the server refuses it too when
+     * the task ran again since (`expectRunSeq`); below that only the client's comparison guards it.
+     */
+    private suspend fun cancel(client: CodegClient, d: TaskDialog.Cancel, fresh: WorkTask) {
+        val expect = when (val s = capabilities.state(ServerFeature.WORK_TASK_EXPECT_RUN_SEQ)) {
+            CapabilityState.SUPPORTED -> d.task.runSeq
+            CapabilityState.UNSUPPORTED -> null
+            CapabilityState.UNKNOWN -> throw FeatureUnavailableException(ServerFeature.WORK_TASK_EXPECT_RUN_SEQ, s)
+        }
+        client.workTaskCancel(
+            WorkTaskCancelBody(
+                id = d.task.id,
+                reason = d.reason.trim().takeIf { it.isNotEmpty() },
+                deleteWorktree = d.deleteWorktree && !fresh.isWorktreeGone(),
+                expectRunSeq = expect,
+            ),
+        )
+    }
+
+    // endregion
+
+    // region Direct actions
+
+    /** Start a to-do — after checking it is still the to-do shown. */
+    fun start(task: WorkTask) {
+        val snap = capabilities.snapshot() ?: return
+        if (task.id in _pending.value) return
+        scope.launch { guarded(TaskAction.START, task, snap) { client, _ -> client.workTaskStart(task.id) } }
+    }
+
+    /**
+     * Move [task] one place up ([by] -1) or down (+1) among its folder's to-dos, sending the
+     * whole order of [todoColumn] (the column as shown: one folder, no search, any time). Not
+     * applied ahead: the rows keep their place, marked pending, until the server's order is read.
+     */
+    fun move(task: WorkTask, by: Int, todoColumn: List<WorkTask>) {
+        val snap = capabilities.snapshot() ?: return
+        val ids = reorderedTodoIds(todoColumn, task.folderId, task.id, by) ?: return
+        if (ids.any { it in _pending.value }) return
+        scope.launch {
+            ids.forEach { markInFlight(it, true) }
+            try {
+                ensureLive(snap)
+                capabilities.gatedWrite(ServerFeature.WORK_TASKS, snap) {
+                    clientFor(snap.connection).workTaskReorder(task.folderId, ids)
+                }
+                ids.forEach(::markAcked)
+                onWritten()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (isLive(snap)) _notices.tryEmit(TaskNotice.Failed(e))
+            } finally {
+                ids.forEach { markInFlight(it, false) }
+            }
+        }
+    }
+
+    /**
+     * Read the task again, compare what [action] was decided on, then [send] through the
+     * board's gate. Returns whether it was sent and acknowledged.
+     */
+    private suspend fun guarded(
+        action: TaskAction,
+        shown: WorkTask,
+        snap: CapabilitySnapshot,
+        send: suspend (CodegClient, WorkTask) -> Unit,
+    ): Boolean {
+        markInFlight(shown.id, true)
+        try {
+            ensureLive(snap)
+            gate(snap)
+            val client = clientFor(snap.connection)
+            val fresh = client.workTaskGet(shown.id)
+            ensureLive(snap)
+            val changed = TaskSnapshot.of(shown, action).changedIn(fresh)
+            if (changed.isNotEmpty()) throw TaskChangedElsewhereException(changed)
+            beforeSend(action)
+            capabilities.gatedWrite(ServerFeature.WORK_TASKS, snap) { send(client, fresh) }
+            markAcked(shown.id)
+            onWritten()
+            return true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: TaskChangedElsewhereException) {
+            if (isLive(snap)) {
+                _notices.tryEmit(TaskNotice.ChangedElsewhere)
+                onWritten()
+            }
+        } catch (e: Exception) {
+            // A late failure for a session that is gone is not this screen's to show.
+            if (isLive(snap) || e is ConnectionChangedException) {
+                _notices.tryEmit(TaskNotice.Failed(e))
+                onWritten()
+            }
+        } finally {
+            markInFlight(shown.id, false)
+        }
+        return false
+    }
+
+    /** Refuse before reading anything when the board cannot be written now. */
+    private fun gate(snap: CapabilitySnapshot) {
+        capabilities.ensureCurrent(snap)
+        val s = capabilities.state(ServerFeature.WORK_TASKS)
+        if (s != CapabilityState.SUPPORTED) throw FeatureUnavailableException(ServerFeature.WORK_TASKS, s)
+    }
+
+    // endregion
+
+    // region Conversation
+
+    /**
+     * Open [task]'s conversation as it is bound NOW (desktop `use-open-task-conversation`): a
+     * fresh `work_task_get`; a task still starting has none to open yet; from 0.48 the server's
+     * `conversation_selection` names it (absent = none: deleted, or a run that will start a new
+     * one); an older server only has `conversation_id`.
+     */
+    fun openConversation(task: WorkTask) {
+        if (task.status == WorkTaskStatus.Queued || task.status == WorkTaskStatus.Preparing) {
+            _notices.tryEmit(TaskNotice.ConversationStarting)
+            return
+        }
+        val snap = capabilities.snapshot() ?: return
+        scope.launch {
+            try {
+                val fresh = clientFor(snap.connection).workTaskGet(task.id)
+                if (!isLive(snap)) return@launch
+                if (fresh.status == WorkTaskStatus.Queued || fresh.status == WorkTaskStatus.Preparing) {
+                    _notices.tryEmit(TaskNotice.ConversationStarting)
+                    return@launch
+                }
+                val id = conversationToOpen(fresh, capabilities.current.value.atLeast(SELECTION_SINCE))
+                if (id == null) _notices.tryEmit(TaskNotice.NoConversation)
+                else _navigation.tryEmit(TaskNavigation.OpenConversation(id, task.id))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (isLive(snap)) _notices.tryEmit(TaskNotice.Failed(e))
+            }
+        }
+    }
+
+    // endregion
+
+    // region Editor
+
+    fun openNew(folderId: Int?) {
+        val snap = capabilities.snapshot() ?: return
+        bindEditor(TaskEditorState(TaskDraft.forNew(folderId)), snap)
+        loadAgents()
+    }
+
+    fun openEdit(task: WorkTask) {
+        val snap = capabilities.snapshot() ?: return
+        bindEditor(TaskEditorState(TaskDraft.forEdit(task)), snap)
+        loadAgents()
+        // The row as the server has it now: whether its agent is unlocked (a legacy replacement).
+        scope.launch {
+            val fresh = runCatching { clientFor(snap.connection).workTaskGet(task.id) }.getOrNull() ?: return@launch
+            editEditor(snap) { it.copy(replacesConversation = fresh.conversationSelection?.replacesConversation == true) }
+        }
+    }
+
+    private fun bindEditor(state: TaskEditorState, snap: CapabilitySnapshot) {
+        boundEditor.value = Bound(state, snap)
+        _editor.value = state
+    }
+
+    private fun editEditor(snap: CapabilitySnapshot? = null, transform: (TaskEditorState) -> TaskEditorState) {
+        val open = boundEditor.value ?: return
+        if (snap != null && open.snapshot !== snap) return
+        val next = transform(open.value)
+        boundEditor.value = Bound(next, open.snapshot)
+        _editor.value = next
+    }
+
+    /** Change the draft (typing, picking) — kept while a save is out, so nothing typed is lost. */
+    fun updateDraft(transform: (TaskDraft) -> TaskDraft) = editEditor { s ->
+        if (s.saving) s else s.copy(draft = transform(s.draft), problem = null)
+    }
+
+    fun closeEditor() {
+        boundEditor.value = null
+        _editor.value = null
+    }
+
+    /** Close unless a save is out (it keeps the sheet until it answers). */
+    fun dismissEditor() {
+        if (boundEditor.value?.value?.saving == true) return
+        closeEditor()
+    }
+
+    private fun loadAgents() {
+        val open = boundEditor.value ?: return
+        scope.launch {
+            val agents = runCatching { clientFor(open.snapshot.connection).acpListAgents() }.getOrNull() ?: return@launch
+            editEditor(open.snapshot) { it.copy(agents = agents.filter { a -> a.enabled }) }
+        }
+    }
+
+    fun loadTemplates() {
+        val open = boundEditor.value ?: return
+        if (open.value.templatesLoading) return
+        editEditor { it.copy(templatesLoading = true) }
+        scope.launch {
+            val list = runCatching { clientFor(open.snapshot.connection).workTaskTemplateList() }
+            editEditor(open.snapshot) { s ->
+                s.copy(templatesLoading = false, templates = list.getOrNull() ?: s.templates, error = list.exceptionOrNull() ?: s.error)
+            }
+        }
+    }
+
+    fun applyTemplate(template: WorkTaskTemplate) = editEditor { s ->
+        if (s.saving) s else s.copy(draft = s.draft.withTemplate(template), problem = null, revision = s.revision + 1)
+    }
+
+    /**
+     * Save the draft. A new task is created as typed; an edit is merged onto the row read right
+     * now ([TaskDraft.updateBody]) — refused, keeping the draft, when a field it changes was
+     * changed elsewhere or the task can no longer be edited.
+     */
+    fun saveEditor() {
+        val open = boundEditor.value ?: return
+        val state = open.value
+        if (state.saving) return
+        state.draft.problem()?.let { p -> return editEditor { it.copy(problem = p) } }
+        editEditor { it.copy(saving = true, error = null, problem = null) }
+        val snap = open.snapshot
+        val draft = state.draft
+        scope.launch {
+            try {
+                ensureLive(snap)
+                gate(snap)
+                val client = clientFor(snap.connection)
+                val original = draft.original
+                if (original == null) {
+                    val created = capabilities.gatedWrite(ServerFeature.WORK_TASKS, snap) { client.workTaskCreate(draft.createBody()) }
+                    closeEditor()
+                    onWritten()
+                    _navigation.tryEmit(TaskNavigation.Created(created.id))
+                    return@launch
+                }
+                val fresh = client.workTaskGet(original.id)
+                ensureLive(snap)
+                val flags = when (val s = capabilities.state(ServerFeature.WORK_TASK_SELECTION_UNTOUCHED)) {
+                    CapabilityState.SUPPORTED -> true
+                    CapabilityState.UNSUPPORTED -> false
+                    CapabilityState.UNKNOWN -> throw FeatureUnavailableException(ServerFeature.WORK_TASK_SELECTION_UNTOUCHED, s)
+                }
+                val replaces = fresh.conversationSelection?.replacesConversation == true
+                val body = draft.updateBody(fresh, selectionFlags = flags, selectionReplacesConversation = replaces)
+                beforeSend(TaskAction.EDIT)
+                capabilities.gatedWrite(ServerFeature.WORK_TASKS, snap) { client.workTaskUpdate(body) }
+                closeEditor()
+                markAcked(original.id)
+                onWritten()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                editEditor(snap) { it.copy(saving = false, error = e) }
+                if (e is TaskChangedElsewhereException) onWritten()
+            }
+        }
+    }
+
+    /**
+     * After "changed elsewhere": re-read the task and carry this draft's changes over onto it,
+     * so the next save applies them to what is there now — knowingly, since the user saw why.
+     */
+    fun rebaseEditor() {
+        val open = boundEditor.value ?: return
+        val original = open.value.draft.original ?: return
+        if (open.value.saving) return
+        editEditor { it.copy(saving = true) }
+        scope.launch {
+            val fresh = runCatching { clientFor(open.snapshot.connection).workTaskGet(original.id) }
+            editEditor(open.snapshot) { s ->
+                fresh.fold(
+                    onSuccess = { row -> s.copy(saving = false, error = null, draft = s.draft.copy(original = row), replacesConversation = row.conversationSelection?.replacesConversation == true) },
+                    onFailure = { e -> s.copy(saving = false, error = e) },
+                )
+            }
+        }
+    }
+
+    // endregion
+
+    companion object {
+        /** `conversation_selection` exists from 0.48. */
+        const val SELECTION_SINCE = "0.48.0"
+    }
+}
+
+/**
+ * Which conversation opening [fresh] leads to. From 0.48 ([selection] SUPPORTED) only the
+ * server's `conversation_selection` counts — absent means there is none to open (it was deleted;
+ * the next run starts a new one). Older, or not yet known: `conversation_id`, the only record.
+ */
+fun conversationToOpen(fresh: WorkTask, selection: CapabilityState): Int? =
+    fresh.conversationSelection?.conversationId
+        ?: if (selection == CapabilityState.SUPPORTED) null else fresh.conversationId

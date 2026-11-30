@@ -1,0 +1,141 @@
+package app.codeg.android.feature.tasks
+
+import app.codeg.android.core.model.WorkTask
+import app.codeg.android.core.model.WorkTaskStatus
+
+/**
+ * Everything a task can offer. The names are shared with the iOS port (`TaskAction`) so the
+ * two state-machine tables read case for case.
+ */
+enum class TaskAction {
+    UNARCHIVE,
+    START,
+    EDIT,
+    SCHEDULE,
+    CANCEL,
+    /** "Cancel task", spelled out beside "Respond". */
+    CANCEL_TASK,
+    /** Open the conversation to answer a permission, question or plan approval. */
+    RESPOND,
+    STOP_WAITING,
+    VIEW_SESSION,
+    UNQUEUE_MERGE,
+    FOLLOW_UP,
+    DEFER,
+    UNDEFER,
+    COMPLETE,
+    DELIVER_PR,
+    MERGE,
+    RETRY,
+    ARCHIVE,
+    REQUEUE,
+    OPEN_PR,
+    RETRY_CLEANUP,
+    REMOVE_WORKTREE,
+    DELETE,
+}
+
+/** One task's actions: at most one [primary], the [secondaries] in order, then the "⋯" [menu]. */
+data class TaskActionSet(
+    val primary: TaskAction?,
+    val secondaries: List<TaskAction>,
+    val menu: List<TaskAction>,
+) {
+    val all: List<TaskAction> get() = listOfNotNull(primary) + secondaries + menu
+
+    /** Only what this build implements, keeping the order (a filtered primary becomes none). */
+    fun limitedTo(implemented: Set<TaskAction>): TaskActionSet = TaskActionSet(
+        primary = primary?.takeIf { it in implemented },
+        secondaries = secondaries.filter { it in implemented },
+        menu = menu.filter { it in implemented },
+    )
+}
+
+/** The actions this phase of the port wires up (P1 + P2); the rest come with P3/P4. */
+val IMPLEMENTED_TASK_ACTIONS: Set<TaskAction> = setOf(
+    TaskAction.START,
+    TaskAction.EDIT,
+    TaskAction.SCHEDULE,
+    TaskAction.CANCEL,
+    TaskAction.CANCEL_TASK,
+    TaskAction.RESPOND,
+    TaskAction.VIEW_SESSION,
+    TaskAction.OPEN_PR,
+    TaskAction.DELETE,
+)
+
+/**
+ * The action set of [task] — the appendix E §E.4 table: the desktop's `buildTaskActions`
+ * (card) plus its detail sheet, plus the server's own refusals (no delete while merging, archive
+ * only of finished tasks, schedule only of to-dos, edit only of todo / failed / canceled).
+ *
+ * The session viewer is always last among the secondaries once a session exists, unless the
+ * primary already opens it ("Respond"). A failed worktree cleanup adds "retry cleanup".
+ */
+fun taskActions(task: WorkTask): TaskActionSet {
+    val secondaries = ArrayList<TaskAction>()
+    val menu = ArrayList<TaskAction>()
+    var primary: TaskAction? = null
+    var primaryOpensSession = false
+    var deletable = true
+
+    if (task.archivedAt != null) {
+        primary = TaskAction.UNARCHIVE
+    } else {
+        when (task.status) {
+            WorkTaskStatus.Todo -> {
+                primary = TaskAction.START
+                secondaries += TaskAction.EDIT
+                secondaries += TaskAction.SCHEDULE
+            }
+            WorkTaskStatus.Queued, WorkTaskStatus.Preparing, WorkTaskStatus.Running -> primary = TaskAction.CANCEL
+            WorkTaskStatus.AwaitingInput -> if (task.conversationId != null) {
+                primary = TaskAction.RESPOND
+                secondaries += TaskAction.CANCEL_TASK
+                primaryOpensSession = true
+            } else {
+                primary = TaskAction.CANCEL
+            }
+            WorkTaskStatus.Review -> when {
+                task.isMergeQueued() -> secondaries += TaskAction.UNQUEUE_MERGE
+                task.isDeferred() -> {
+                    primary = TaskAction.FOLLOW_UP
+                    secondaries += TaskAction.UNDEFER
+                }
+                else -> {
+                    primary = when {
+                        task.hasNothingToMerge() -> TaskAction.COMPLETE
+                        task.mustDeliverToPr() -> TaskAction.DELIVER_PR
+                        else -> TaskAction.MERGE
+                    }
+                    if (task.canDefer()) secondaries += TaskAction.DEFER
+                    secondaries += TaskAction.FOLLOW_UP
+                }
+            }
+            WorkTaskStatus.Merging -> deletable = false
+            WorkTaskStatus.Failed -> {
+                primary = TaskAction.RETRY
+                secondaries += TaskAction.EDIT
+                if (task.isDeferred()) secondaries += TaskAction.UNDEFER else if (task.canDefer()) secondaries += TaskAction.DEFER
+                secondaries += TaskAction.ARCHIVE
+            }
+            WorkTaskStatus.Done -> {
+                primary = TaskAction.ARCHIVE
+                if (task.pullRequestUrl() != null) secondaries += TaskAction.OPEN_PR
+            }
+            WorkTaskStatus.Canceled -> {
+                primary = TaskAction.REQUEUE
+                secondaries += TaskAction.ARCHIVE
+                secondaries += TaskAction.EDIT
+            }
+            is WorkTaskStatus.Unknown -> Unit
+        }
+    }
+    // A turn held open for its background work: the way out when it never finishes by itself.
+    if (task.archivedAt == null && task.backgroundWait != null) secondaries += TaskAction.STOP_WAITING
+    if (task.cleanupState == "failed") secondaries += TaskAction.RETRY_CLEANUP
+    if (task.conversationId != null && !primaryOpensSession) secondaries += TaskAction.VIEW_SESSION
+    if (task.archivedAt == null && task.canRemoveWorktree()) menu += TaskAction.REMOVE_WORKTREE
+    if (deletable) menu += TaskAction.DELETE
+    return TaskActionSet(primary, secondaries, menu)
+}
