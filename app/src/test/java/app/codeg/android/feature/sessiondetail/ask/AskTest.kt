@@ -142,4 +142,38 @@ class AskTest {
         assertFalse(failed.sending)
         assertTrue(failed.startSubmit() != null)
     }
+
+    // region The question waiting for a new ask
+
+    private fun detail(status: ConversationStatus, messages: Int = 0, vararg turns: app.codeg.android.core.model.MessageTurn) =
+        app.codeg.android.core.model.ConversationDetail(
+            summary = ConversationSummary(
+                id = 41, folderId = 5, agentType = AgentType.CODEX, status = status, messageCount = messages,
+                createdAt = Instant.EPOCH, updatedAt = Instant.EPOCH, kind = "ask", parentId = 9,
+            ),
+            turns = turns.toList(),
+        )
+
+    @Test
+    fun `a fresh ask row is in_progress with nothing sent, and its question goes out`() {
+        // The server creates every row `in_progress` (`conversation_service::create_inner`):
+        // that status is no sign the question arrived.
+        val fresh = detail(ConversationStatus.IN_PROGRESS)
+        assertEquals(AskResume.Step.SEND, AskResume.decide(app.codeg.android.core.data.AskHandoff.Claim("why?", attempted = false), fresh))
+        // Tried once and cut short, with still nothing to show for it: back into the composer.
+        assertEquals(AskResume.Step.RESTORE, AskResume.decide(app.codeg.android.core.data.AskHandoff.Claim("why?", attempted = true), fresh))
+    }
+
+    @Test
+    fun `a persisted user message settles it`() {
+        val prompt = app.codeg.android.core.model.MessageTurn(
+            "turn-0", app.codeg.android.core.model.TurnRole.USER,
+            listOf(app.codeg.android.core.model.ContentBlock.Text("why?")), Instant.EPOCH,
+        )
+        val claim = app.codeg.android.core.data.AskHandoff.Claim("why?", attempted = true)
+        assertEquals(AskResume.Step.SETTLE, AskResume.decide(claim, detail(ConversationStatus.IN_PROGRESS, 1, prompt)))
+        assertEquals(AskResume.Step.SETTLE, AskResume.decide(claim, detail(ConversationStatus.COMPLETED, messages = 2)))
+    }
+
+    // endregion
 }

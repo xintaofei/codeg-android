@@ -51,6 +51,7 @@ import app.codeg.android.core.network.rewindRefusedReason
 import app.codeg.android.core.model.WorkspaceSearchRequest
 import app.codeg.android.feature.sessiondetail.composer.ComposerReferenceCodec
 import app.codeg.android.feature.sessiondetail.ask.AskQuote
+import app.codeg.android.feature.sessiondetail.ask.AskResume
 import app.codeg.android.feature.sessiondetail.composer.ComposerSuggestions
 import app.codeg.android.feature.sessiondetail.interactive.ParsedPermission
 import app.codeg.android.feature.sessiondetail.interactive.PermissionMerge
@@ -206,6 +207,9 @@ class SessionDetailViewModel @Inject constructor(
 
     /** The edit on its way, from its first check to the server's answer. */
     private var editJob: Job? = null
+
+    /** Bumped by every send and edit: what an earlier reattach attempt checks it wasn't overtaken by. */
+    private var sendEpoch = 0
     private var agent: AgentType = AgentType.CLAUDE_CODE
     private var externalId: String? = null
     /**
@@ -579,6 +583,7 @@ class SessionDetailViewModel @Inject constructor(
     private fun send(text: String, attachments: List<Attachment>, origin: SendOrigin) {
         val trimmed = text.trim()
         if ((trimmed.isEmpty() && attachments.isEmpty()) || _ui.value.isInFlight) return
+        sendEpoch += 1
 
         // Supersede any post-turn reconcile still running for the previous turn so it can't
         // wipe the turn we're about to start (its identity guard is the backstop).
@@ -647,6 +652,11 @@ class SessionDetailViewModel @Inject constructor(
         val clientMessageId = UUID.randomUUID().toString()
         // The server echoes it as this turn's `user_message` id, which proves the turn is ours.
         ownClientMessageId = clientMessageId
+        // The ask question's own send: its echo settles it too.
+        if (askQuestionText != null && text == askQuestionText) {
+            askQuestionText = null
+            askQuestionMessageId = clientMessageId
+        }
         // The EXACT conversation this send created up front (a first send), so a rollback deletes
         // that row and not whatever conversationId happens to be by the time the failure lands.
         var createdId: Int? = null
@@ -798,6 +808,7 @@ class SessionDetailViewModel @Inject constructor(
             timestamp = Instant.now(),
         )
         val clientMessageId = UUID.randomUUID().toString()
+        sendEpoch += 1
         val builder = LiveTurnBuilder()
         liveBuilder = builder
         ownTurnStarted = false
@@ -1236,14 +1247,20 @@ class SessionDetailViewModel @Inject constructor(
     private fun reattachIfLive() {
         val c = client ?: return
         val convId = conversationId ?: return
+        // A send started meanwhile owns the turn from then on — an ask's first question right
+        // after its row, which the server creates `in_progress` with nothing running, is one.
+        // Reattaching to its connection would take the turn from under it.
+        val epoch = sendEpoch
         viewModelScope.launch {
             // The live ACP connection may not be discoverable the instant the turn is
             // reported live; retry a few times with a short backoff (iOS parity).
             var info: ConversationConnectionInfo? = null
             for (attempt in 0 until 4) {
                 info = runCatching { c.findConnection(convId, externalId, agent) }.getOrNull()
+                if (sendEpoch != epoch) return@launch
                 if (info != null) break
                 delay(400L * (attempt + 1))
+                if (sendEpoch != epoch) return@launch
             }
             val found = info ?: run {
                 // Server said live but no connection surfaced — the turn likely just
@@ -1566,6 +1583,7 @@ class SessionDetailViewModel @Inject constructor(
             // anything submitted before it would be accepted and then wiped unread.
             is AcpEvent.UserMessage -> {
                 onEditEcho(event.messageId)
+                onAskQuestionEcho(event.messageId)
                 notes.clear()
                 _ui.update { it.copy(noteTurnOpen = true) }
                 // Another client's prompt: show it above the reply it starts. The transcript
@@ -3160,16 +3178,27 @@ class SessionDetailViewModel @Inject constructor(
     private fun resumeAskQuestion(id: Int, detail: ConversationDetail) {
         val identity = serverIdentity ?: return
         val claim = askHandoff.claim(identity, id, askOwner) ?: return
-        val arrived = detail.turns.any { it.role == TurnRole.USER } || detail.inFlightUserTurnId != null ||
-            detail.summary.status.isLive || detail.summary.messageCount > 0
-        when {
-            arrived -> askHandoff.settle(identity, id)
-            claim.attempted -> _ui.update { if (it.restoreDraft == null) it.copy(restoreDraft = claim.text) else it }
-            else -> {
+        when (AskResume.decide(claim, detail)) {
+            AskResume.Step.SETTLE -> askHandoff.settle(identity, id)
+            AskResume.Step.RESTORE -> _ui.update { if (it.restoreDraft == null) it.copy(restoreDraft = claim.text) else it }
+            AskResume.Step.SEND -> {
                 askHandoff.markAttempted(identity, id, askOwner)
+                askQuestionText = claim.text.trim()
                 send(claim.text)
             }
         }
+    }
+
+    /** The ask question this screen is sending, and the `clientMessageId` it went out as: the
+     *  server's `user_message` echo of it proves it was taken, even if the send's answer is lost. */
+    private var askQuestionText: String? = null
+    private var askQuestionMessageId: String? = null
+
+    /** A `user_message` that echoes the ask question this screen sent: it was taken. */
+    private fun onAskQuestionEcho(messageId: String) {
+        if (askQuestionMessageId == null || messageId != askQuestionMessageId) return
+        askQuestionMessageId = null
+        settleAskQuestion()
     }
 
     private fun settleAskQuestion() {
