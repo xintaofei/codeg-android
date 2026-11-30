@@ -175,4 +175,49 @@ class CacheAndWarningSwitchTest {
         val out = AgentToml.upsertSectionBool(text, "features", "skills", true)
         assertEquals("[features]\nskills = true\nother = true", out)
     }
+
+    @Test
+    fun `a multi-line base_url is read whole, and an unrelated edit keeps it`() {
+        for ((written, value) in listOf(
+            "base_url = \"\"\"\nhttps://ml.example/v1\"\"\"" to "https://ml.example/v1",
+            "base_url = \'\'\'\nhttps://lit.example/v1\'\'\'" to "https://lit.example/v1",
+            "base_url = \"\"\"https://a.example/\\\n    v1\"\"\"" to "https://a.example/v1",
+            "base_url = \"https://esc.example/\\u00761\"" to "https://esc.example/v1",
+        )) {
+            val text = "model = \"a\"\nmodel_provider = \"mine\"\n\n[model_providers.mine]\nname = \"Mine\"\n$written\n"
+            // Counterfactual: read only off its opening line, the URL came back empty.
+            assertEquals(written, value, AgentToml.extractCodexToml(text).providerBaseUrls["mine"])
+            val values = AgentToml.extractCodex("", text)
+            assertEquals(value, values.apiBaseUrl)
+            // A model edit re-bakes the file: the URL is still there.
+            val out = AgentDraft(model = "b", apiBaseUrl = values.apiBaseUrl, codexConfigTomlText = text).reapplied(AgentType.CODEX).codexConfigTomlText
+            assertEquals(out, value, AgentToml.extractCodexToml(out).providerBaseUrls["mine"])
+        }
+    }
+
+    @Test
+    fun `headers and keys are read as TOML segments`() {
+        assertEquals(listOf("a", "b.c"), AgentToml.sectionPath("[a.\"b.c\"]"))
+        assertEquals(listOf("a", "b"), AgentToml.sectionPath("[ a . b ]"))
+        assertEquals(listOf("profiles", "work[1]"), AgentToml.sectionPath("[profiles.\"work[1]\"] # mine"))
+        assertEquals(listOf("model_providers", "mine"), AgentToml.sectionPath("[model_providers.'mine']"))
+        assertNull(AgentToml.sectionPath("[[arrays]]"))
+        assertTrue(AgentToml.isSectionHeader("[[arrays]] # x"))
+        assertTrue(AgentToml.isSectionHeader("[profiles.\"work[1]\"]"))
+        assertEquals(listOf("model_providers", "x", "base_url"), AgentToml.assignmentPath("model_providers . \"x\" . base_url = \"u\""))
+        assertEquals(listOf("a.b"), AgentToml.assignmentPath("\"a.b\" = 1"))
+    }
+
+    @Test
+    fun `a quoted provider header is the provider's table - a save writes into it, never a second one`() {
+        val text = "model = \"a\"\nmodel_provider = \"mine\"\n\n[model_providers.\"mine\"] # local\nname = \"Mine\"\nbase_url = \"https://old\"\n\n[profiles.\"work[1]\"]\nmodel = \"w\"\n"
+        assertEquals("https://old", AgentToml.extractCodexToml(text).providerBaseUrls["mine"])
+        val out = AgentDraft(model = "a", apiBaseUrl = "https://new", codexConfigTomlText = text).reapplied(AgentType.CODEX).codexConfigTomlText
+        // Counterfactual: missing the quoted header appended `[model_providers.mine]` — a
+        // duplicate table, and a file codex refuses.
+        assertTrue(out, "[model_providers.mine]" !in out)
+        assertEquals(1, Regex("model_providers").findAll(out).count())
+        assertTrue(out, "base_url = \"https://new\"" in out && "https://old" !in out)
+        assertEquals("a", AgentToml.extractCodexToml(out).model)
+    }
 }

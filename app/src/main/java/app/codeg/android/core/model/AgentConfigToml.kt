@@ -51,68 +51,202 @@ object AgentToml {
 
     // region TOML scalar parsing
 
-    private fun parseAssignmentKey(rawLine: String): String? {
-        val line = rawLine.trim()
-        if (line.isEmpty() || line.startsWith("#")) return null
-        val eq = line.indexOf('=')
-        if (eq <= 0) return null
-        val key = line.substring(0, eq).trim()
-        if (key.isEmpty() || !Regex("^[A-Za-z0-9_.-]+$").matches(key)) return null
-        return key
+    // A small TOML tokenizer for keys and string values, so every reader and writer agrees on
+    // what a line names: a dotted key is segments — bare (`A-Za-z0-9_-`), "basic" (with
+    // escapes) or 'literal' — with whitespace allowed around the dots, and
+    // `[model_providers."mine"]` is the same table as `[model_providers.mine]`.
+
+    private fun isBareKeyChar(c: Char): Boolean = (c.isLetterOrDigit() && c.code < 128) || c == '_' || c == '-'
+
+    /** A basic escape at [text]`[i]` (just past the backslash): its text and the index after. */
+    private fun readEscape(text: String, i: Int): Pair<String, Int>? {
+        if (i >= text.length) return null
+        return when (text[i]) {
+            'b' -> "\b" to i + 1
+            't' -> "\t" to i + 1
+            'n' -> "\n" to i + 1
+            'f' -> "\u000C" to i + 1
+            'r' -> "\r" to i + 1
+            'e' -> "\u001B" to i + 1
+            '"' -> "\"" to i + 1
+            '\\' -> "\\" to i + 1
+            'u', 'U' -> {
+                val len = if (text[i] == 'u') 4 else 8
+                val hex = text.substring(i + 1, minOf(text.length, i + 1 + len))
+                if (hex.length != len) return null
+                val code = hex.toIntOrNull(16)?.takeIf { Character.isValidCodePoint(it) } ?: return null
+                String(Character.toChars(code)) to i + 1 + len
+            }
+            else -> null
+        }
     }
 
-    private fun jsonDecodeStringLiteral(literal: String): String? = try {
-        lenientJson.parseToJsonElement(literal).asStringOrNull()
-    } catch (_: Exception) {
-        null
-    }
-
-    private fun parseStringLiteral(raw: String): String? {
-        val text = raw.trim()
-        if (text.isEmpty()) return null
-        if (text[0] == '"') {
-            var escaped = false
-            var i = 1
-            while (i < text.length) {
-                val ch = text[i]
-                if (escaped) { escaped = false; i++; continue }
-                if (ch == '\\') { escaped = true; i++; continue }
-                if (ch == '"') {
-                    val literal = text.substring(0, i + 1)
-                    return jsonDecodeStringLiteral(literal) ?: text.substring(1, i)
+    /** A single-line "basic" string at [text]`[i]` (the opening quote): its value and the index
+     *  after the closing quote. */
+    private fun readBasicString(text: String, i: Int): Pair<String, Int>? {
+        val sb = StringBuilder()
+        var j = i + 1
+        while (j < text.length) {
+            val c = text[j]
+            when {
+                c == '"' -> return sb.toString() to j + 1
+                c == '\n' -> return null
+                c == '\\' -> {
+                    val (t, next) = readEscape(text, j + 1) ?: return null
+                    sb.append(t)
+                    j = next
                 }
-                i++
+                else -> { sb.append(c); j++ }
+            }
+        }
+        return null
+    }
+
+    /**
+     * A string value at [text]`[i]` in any of TOML's four forms — basic, literal, multi-line
+     * basic (a newline right after the opening delimiter is dropped, a line-ending backslash
+     * joins lines) and multi-line literal — with the index after it; null for no string.
+     */
+    internal fun readStringValue(text: String, i: Int): Pair<String, Int>? {
+        if (i >= text.length) return null
+        fun skipOpeningNewline(j: Int): Int = when {
+            text.startsWith("\r\n", j) -> j + 2
+            text.startsWith("\n", j) -> j + 1
+            else -> j
+        }
+        // The closing run's length (3 to 5: up to two quotes may sit just inside it), 0 if none.
+        fun closing(j: Int, quote: Char): Int {
+            var n = 0
+            while (j + n < text.length && text[j + n] == quote && n < 5) n++
+            return if (n >= 3) n else 0
+        }
+        val tripleBasic = "\"\"\""
+        val tripleLiteral = "'''"
+        if (text.startsWith(tripleBasic, i)) {
+            val sb = StringBuilder()
+            var j = skipOpeningNewline(i + 3)
+            while (j < text.length) {
+                val run = if (text[j] == '"') closing(j, '"') else 0
+                if (run > 0) {
+                    repeat(run - 3) { sb.append('"') }
+                    return sb.toString() to j + run
+                }
+                if (text[j] == '\\') {
+                    var k = j + 1
+                    while (k < text.length && (text[k] == ' ' || text[k] == '\t')) k++
+                    if (k < text.length && (text[k] == '\n' || text[k] == '\r')) {
+                        // A line-ending backslash: the newline and the whitespace after it go.
+                        while (k < text.length && text[k].isWhitespace()) k++
+                        j = k
+                        continue
+                    }
+                    val (t, next) = readEscape(text, j + 1) ?: return null
+                    sb.append(t)
+                    j = next
+                    continue
+                }
+                sb.append(text[j])
+                j++
             }
             return null
         }
-        if (text[0] == '\'') {
-            val end = text.indexOf('\'', startIndex = 1)
-            if (end >= 0) return text.substring(1, end)
+        if (text.startsWith(tripleLiteral, i)) {
+            val from = skipOpeningNewline(i + 3)
+            var j = from
+            while (j < text.length) {
+                val run = if (text[j] == '\'') closing(j, '\'') else 0
+                if (run > 0) return text.substring(from, j) + "'".repeat(run - 3) to j + run
+                j++
+            }
             return null
         }
-        return null
-    }
-
-    private fun parseStringAssignment(rawLine: String): Pair<String, String>? {
-        val key = parseAssignmentKey(rawLine) ?: return null
-        val line = rawLine.trim()
-        val eq = line.indexOf('=')
-        if (eq < 0) return null
-        val value = parseStringLiteral(line.substring(eq + 1)) ?: return null
-        return key to value.trim()
-    }
-
-    private fun parseBooleanAssignment(rawLine: String): Pair<String, Boolean>? {
-        val key = parseAssignmentKey(rawLine) ?: return null
-        val line = rawLine.trim()
-        val eq = line.indexOf('=')
-        if (eq < 0) return null
-        val valueText = line.substring(eq + 1).trim()
-        if (matchesRe("^(true|false)(?:\\s+#.*)?$", valueText)) {
-            return key to valueText.startsWith("true")
+        if (text[i] == '"') return readBasicString(text, i)
+        if (text[i] == '\'') {
+            val end = text.indexOf('\'', i + 1)
+            val nl = text.indexOf('\n', i + 1)
+            if (end < 0 || nl in 0 until end) return null
+            return text.substring(i + 1, end) to end + 1
         }
         return null
     }
+
+    /** A dotted key at [text]`[from]`: its segments and the index after it (whitespace past the
+     *  last segment skipped). Null when no key starts there. */
+    internal fun readKeyPath(text: String, from: Int): Pair<List<String>, Int>? {
+        val segments = mutableListOf<String>()
+        var i = from
+        fun skipWs() { while (i < text.length && (text[i] == ' ' || text[i] == '\t')) i++ }
+        while (true) {
+            skipWs()
+            if (i >= text.length) return null
+            val c = text[i]
+            when {
+                c == '"' -> {
+                    val (v, next) = readBasicString(text, i) ?: return null
+                    segments += v
+                    i = next
+                }
+                c == '\'' -> {
+                    val end = text.indexOf('\'', i + 1).takeIf { it > i } ?: return null
+                    segments += text.substring(i + 1, end)
+                    i = end + 1
+                }
+                isBareKeyChar(c) -> {
+                    val st = i
+                    while (i < text.length && isBareKeyChar(text[i])) i++
+                    segments += text.substring(st, i)
+                }
+                else -> return null
+            }
+            skipWs()
+            if (i < text.length && text[i] == '.') { i++; continue }
+            return segments to i
+        }
+    }
+
+    /** A line's `key = value` key path, and where its value starts in the TRIMMED line. */
+    private fun assignmentAt(rawLine: String): Pair<List<String>, Int>? {
+        val line = rawLine.trim()
+        if (line.isEmpty() || line.startsWith("#") || line.startsWith("[")) return null
+        val (path, end) = readKeyPath(line, 0) ?: return null
+        if (end >= line.length || line[end] != '=') return null
+        return path to end + 1
+    }
+
+    /** A line's assignment key path, or null. */
+    internal fun assignmentPath(rawLine: String): List<String>? = assignmentAt(rawLine)?.first
+
+    /** Whether [rawLine] assigns [key] (a bare dotted key: `base_url`, `features.skills`). */
+    private fun assigns(rawLine: String, key: String): Boolean = assignmentPath(rawLine) == key.split('.')
+
+    /** A key segment as a header or key writes it: bare when it can be, else quoted. */
+    private fun keySegment(segment: String): String =
+        if (segment.isNotEmpty() && segment.all(::isBareKeyChar)) segment else jsonQuote(segment)
+
+    /**
+     * The string assigned on line [index] of [lines] — in any form, a multi-line one read to
+     * its closing delimiter on a later line — with its key path; null when it assigns no string.
+     */
+    private fun stringAssignmentAt(lines: List<String>, index: Int): Pair<List<String>, String>? {
+        val raw = lines[index]
+        val (path, valueStart) = assignmentAt(raw) ?: return null
+        val trimmed = raw.trim()
+        var i = valueStart
+        while (i < trimmed.length && (trimmed[i] == ' ' || trimmed[i] == '\t')) i++
+        val text = (listOf(trimmed) + lines.subList(index + 1, lines.size)).joinToString("\n")
+        val (value, _) = readStringValue(text, i) ?: return null
+        return path to value
+    }
+
+    private fun booleanAssignment(rawLine: String): Pair<List<String>, Boolean>? {
+        val (path, valueStart) = assignmentAt(rawLine) ?: return null
+        val valueText = rawLine.trim().substring(valueStart).trim()
+        if (matchesRe("^(true|false)(?:\\s+#.*)?$", valueText)) return path to valueText.startsWith("true")
+        return null
+    }
+
+    private fun parseBooleanAssignment(rawLine: String): Pair<String, Boolean>? =
+        booleanAssignment(rawLine)?.let { (path, value) -> path.joinToString(".") to value }
 
     // endregion
 
@@ -154,67 +288,59 @@ object AgentToml {
             if (trimmed.isEmpty() || trimmed.startsWith("#") || inString[index]) continue
             val header = isSectionHeader(rawLine)
             if (header) inRootTable = false
-            // A header's trailing comment (`[features] # flags`) is no part of its name.
-            val name = if (header) sectionName(rawLine) else null
-            val section = name?.let { capture("^model_providers\\.([A-Za-z0-9_-]+)$", it) }
-            if (section != null) {
+            // The table a header opens, by key segments (`[model_providers."mine"] # x` included).
+            val table = if (header) sectionPath(rawLine) else null
+            if (table != null && table.size == 2 && table[0] == "model_providers") {
+                val section = table[1]
                 currentProviderSection = section
                 inFeaturesSection = false
                 if (section.trim().isNotEmpty()) providerNames.add(section.trim())
                 continue
             }
-            if (name == "features") {
+            if (table == listOf("features")) {
                 inFeaturesSection = true; currentProviderSection = null; continue
             }
             if (header) {
                 currentProviderSection = null; inFeaturesSection = false; continue
             }
 
-            val assignment = parseStringAssignment(rawLine)
+            val path = assignmentPath(rawLine) ?: continue
+            if (path.size >= 2 && path[0] == "model_providers") providerNames.add(path[1].trim())
+            // A string in any form, a multi-line one read to its end.
+            val assignment = stringAssignmentAt(all, index)?.second?.trim()
             if (assignment != null) {
-                val (key, value) = assignment
-                if (inRootTable && key == "model") { model = value; continue }
-                if (inRootTable && key == "model_provider") { modelProvider = value; continue }
-                if (inRootTable && key == "model_reasoning_effort") { reasoning = CodexReasoningEffort.fromWire(value); continue }
-                if (currentProviderSection == null && !inFeaturesSection && key == "service_tier") {
+                val value = assignment
+                if (inRootTable && path == listOf("model")) { model = value; continue }
+                if (inRootTable && path == listOf("model_provider")) { modelProvider = value; continue }
+                if (inRootTable && path == listOf("model_reasoning_effort")) { reasoning = CodexReasoningEffort.fromWire(value); continue }
+                if (currentProviderSection == null && !inFeaturesSection && path == listOf("service_tier")) {
                     serviceTierFast = value.lowercase() == "fast"; continue
                 }
-            }
-
-            val boolean = parseBooleanAssignment(rawLine)
-            if (boolean != null) {
-                val (key, value) = boolean
                 val sec = currentProviderSection
-                if (sec != null && key == "supports_websockets") {
-                    providerSupportsWs[sec] = value
+                if (sec != null && path == listOf("base_url") && value.isNotEmpty()) {
+                    providerBaseUrls[sec] = value
                     providerNames.add(sec.trim()); continue
                 }
-                if (inFeaturesSection && key == "responses_websockets_v2") { featureWsV2 = value; continue }
-                if (inFeaturesSection && key == "skills") { featureSkills = value; continue }
-                val p = capture("^model_providers\\.([A-Za-z0-9_-]+)\\.supports_websockets$", key)
-                if (p != null) {
-                    providerNames.add(p.trim()); providerSupportsWs[p] = value; continue
+                if (path.size == 3 && path[0] == "model_providers" && path[2] == "base_url" && value.isNotEmpty()) {
+                    providerBaseUrls[path[1]] = value
+                    providerNames.add(path[1].trim())
                 }
-                if (key == "features.responses_websockets_v2") { featureWsV2 = value; continue }
-                if (key == "features.skills") { featureSkills = value; continue }
+                continue
             }
 
-            if (assignment == null) continue
-            val (key, value) = assignment
-
-            parseAssignmentKey(rawLine)?.let { rawKey ->
-                capture("^model_providers\\.([A-Za-z0-9_-]+)\\.", rawKey)?.let { providerNames.add(it.trim()) }
-            }
+            val boolean = booleanAssignment(rawLine)?.second ?: continue
             val sec = currentProviderSection
-            if (sec != null && key == "base_url" && value.isNotEmpty()) {
-                providerBaseUrls[sec] = value
+            if (sec != null && path == listOf("supports_websockets")) {
+                providerSupportsWs[sec] = boolean
                 providerNames.add(sec.trim()); continue
             }
-            val pBase = capture("^model_providers\\.([A-Za-z0-9_-]+)\\.base_url$", key)
-            if (pBase != null && value.isNotEmpty()) {
-                providerBaseUrls[pBase] = value
-                providerNames.add(pBase.trim())
+            if (inFeaturesSection && path == listOf("responses_websockets_v2")) { featureWsV2 = boolean; continue }
+            if (inFeaturesSection && path == listOf("skills")) { featureSkills = boolean; continue }
+            if (path.size == 3 && path[0] == "model_providers" && path[2] == "supports_websockets") {
+                providerNames.add(path[1].trim()); providerSupportsWs[path[1]] = boolean; continue
             }
+            if (path == listOf("features", "responses_websockets_v2")) { featureWsV2 = boolean; continue }
+            if (path == listOf("features", "skills")) { featureSkills = boolean; continue }
         }
 
         if (modelProvider.trim().isNotEmpty()) providerNames.add(modelProvider.trim())
@@ -328,23 +454,36 @@ object AgentToml {
      */
     internal fun isSectionHeader(rawLine: String): Boolean {
         val line = rawLine.trim()
-        return line.startsWith("[") && matchesRe("^\\[.*\\]\\s*(?:#.*)?$", line)
+        return line.startsWith("[") && (headerAt(rawLine) != null || matchesRe("^\\[.*\\]\\s*(?:#.*)?$", line))
     }
 
-    /** The table name a `[table]` header opens (trimmed: `[ features ] # x` names `features`), or
-     *  null for anything else, `[[array]]` included — the desktop's `tomlSectionHeaderName`. */
-    internal fun sectionName(rawLine: String): String? =
-        capture("^\\[([^\\[\\]]*)\\]\\s*(?:#.*)?$", rawLine.trim())?.trim()
+    /** A header's key path and whether it is an `[[array]]` one, when the line is a header the
+     *  tokenizer reads: `[` path `]` (or `[[` path `]]`), then only a comment. */
+    private fun headerAt(rawLine: String): Pair<List<String>, Boolean>? {
+        val line = rawLine.trim()
+        if (!line.startsWith("[")) return null
+        val array = line.startsWith("[[")
+        val (path, end) = readKeyPath(line, if (array) 2 else 1) ?: return null
+        val close = if (array) "]]" else "]"
+        if (!line.startsWith(close, end)) return null
+        val rest = line.substring(end + close.length).trim()
+        if (rest.isNotEmpty() && !rest.startsWith("#")) return null
+        return path to array
+    }
+
+    /** The table a `[table]` header opens, as key segments (`[ a . "b.c" ] # x` is
+     *  `[a, b.c]`); null for anything else, an `[[array]]` header included. */
+    internal fun sectionPath(rawLine: String): List<String>? = headerAt(rawLine)?.takeIf { !it.second }?.first
 
     /** The lines of table [name]: its header's index and the index of the next header (or the
      *  end), by the same comment- and multi-line-string-aware scan as the root table. */
-    private fun tableRange(lines: List<String>, name: String): Pair<Int, Int>? {
+    private fun tableRange(lines: List<String>, path: List<String>): Pair<Int, Int>? {
         val inString = linesInsideMultilineString(lines)
         var start = -1
         for ((i, l) in lines.withIndex()) {
             if (inString[i]) continue
             if (start < 0) {
-                if (sectionName(l) == name) start = i
+                if (sectionPath(l) == path) start = i
                 continue
             }
             if (isSectionHeader(l)) return start to i
@@ -413,7 +552,7 @@ object AgentToml {
     private fun rootAssignmentIndex(lines: List<String>, key: String): Int {
         val end = rootEndIndex(lines)
         val inString = linesInsideMultilineString(lines)
-        for (i in 0 until end) if (!inString[i] && parseAssignmentKey(lines[i]) == key) return i
+        for (i in 0 until end) if (!inString[i] && assigns(lines[i], key)) return i
         return -1
     }
 
@@ -421,7 +560,7 @@ object AgentToml {
      *  string's content (`base_url = …` written inside a `"""` value is text, not a key). */
     private fun assignmentIndex(lines: List<String>, from: Int, until: Int, key: String): Int {
         val inString = linesInsideMultilineString(lines)
-        for (i in from until until) if (!inString[i] && parseAssignmentKey(lines[i]) == key) return i
+        for (i in from until until) if (!inString[i] && assigns(lines[i], key)) return i
         return -1
     }
 
@@ -535,7 +674,7 @@ object AgentToml {
 
     // region TOML section writers
 
-    private fun sectionRange(lines: List<String>, name: String): Pair<Int, Int>? = tableRange(lines, name)
+    private fun sectionRange(lines: List<String>, name: String): Pair<Int, Int>? = tableRange(lines, name.split('.'))
 
     /**
      * `upsertTomlSectionBooleanKey` ([value]==null deletes the key, pruning the
@@ -654,7 +793,7 @@ object AgentToml {
     }
 
     private fun providerSectionRange(lines: List<String>, provider: String): Pair<Int, Int>? =
-        tableRange(lines, "model_providers.$provider")
+        tableRange(lines, listOf("model_providers", provider))
 
     private fun patchProviderBaseUrl(tomlText: String, provider: String, apiBaseUrl: String): String {
         val prov = provider.trim()
@@ -675,7 +814,7 @@ object AgentToml {
         }
         if (next.isEmpty()) return tomlText.trim()
         val appended = tomlText.trim { it == '\n' || it == '\r' || it == '\t' }.trimEnd('\n', '\r')
-        val sectionText = "[model_providers.$prov]\nbase_url = ${jsonQuote(next)}"
+        val sectionText = "[model_providers.${keySegment(prov)}]\nbase_url = ${jsonQuote(next)}"
         return if (appended.isEmpty()) sectionText else "$appended\n\n$sectionText".trim()
     }
 
@@ -697,7 +836,7 @@ object AgentToml {
             return join(ls)
         }
         val appended = tomlText.trimEnd('\n', '\r')
-        val sectionText = "[model_providers.$prov]\n$lineText"
+        val sectionText = "[model_providers.${keySegment(prov)}]\n$lineText"
         return if (appended.isEmpty()) sectionText else "$appended\n\n$sectionText".trim()
     }
 
