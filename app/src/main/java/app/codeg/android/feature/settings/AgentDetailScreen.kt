@@ -123,7 +123,8 @@ fun AgentDetailContent(
     // Kimi & Pi drive their own dedicated backends and carry their own save button(s)
     // — like Hermes' raw editor, they hide the host "Save" and the generic
     // native-config editor.
-    val selfContained = agentType == AgentType.KIMI_CODE || agentType == AgentType.PI
+    val selfContained = agentType == AgentType.KIMI_CODE || agentType == AgentType.PI ||
+        agentType == AgentType.ANTIGRAVITY || agentType == AgentType.DEEPSEEK
     // A custom (user-registered) or unrecognised agent has NO local config file on the
     // server (`agent_local_config_path` returns None for it), so `acp_update_agent_config`
     // accepts a config.json and drops it on the floor. Showing the editor and a Save
@@ -138,6 +139,9 @@ fun AgentDetailContent(
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
             AgentHeader(detail, onToggle = { viewModel.setEnabled(detail.agent, it) })
+            // An agent codeg launches but never installs: whether the server finds it, and its
+            // own updater when it has one.
+            if (detail.agent.distributionType == "system") SystemAgentCard(detail.agent, viewModel)
 
             when (agentType) {
                 AgentType.CLAUDE_CODE -> ClaudeSection(detail, viewModel)
@@ -152,6 +156,8 @@ fun AgentDetailContent(
                 AgentType.CURSOR -> CursorSection(detail, viewModel)
                 AgentType.KIMI_CODE -> AgentConfigKimiView(detail.agent, viewModel)
                 AgentType.PI -> AgentConfigPiView(detail.agent, viewModel)
+                AgentType.ANTIGRAVITY -> AntigravitySection(viewModel)
+                AgentType.DEEPSEEK -> AgentConfigDeepSeekView(viewModel)
                 // No hand-written panel: a custom (user-registered) or unrecognised agent, or a
                 // built-in this app doesn't have a panel for yet. The header already shows its
                 // name, description and version; everything else is managed on the desktop.
@@ -209,7 +215,7 @@ fun AgentDetailContent(
  * rather than leaving an agent detail page that looks broken.
  */
 @Composable
-private fun CustomAgentNote(@StringRes text: Int) {
+internal fun CustomAgentNote(@StringRes text: Int) {
     val colors = CodegTheme.colors
     Text(
         stringResource(text),
@@ -1021,7 +1027,7 @@ private fun RuleEditor(
 
 /** "Actionable, not broken" — the amber the status badges use for a state the user can fix
  *  (cursor-agent installed but not signed in; an ACP adapter that isn't installed yet). */
-private val CursorActionableAmber = Color(0xFFF5BD5C)
+internal val CursorActionableAmber = Color(0xFFF5BD5C)
 
 // endregion
 
@@ -1081,7 +1087,7 @@ private fun ProviderSummary(p: ProviderView, agentType: AgentType, storedProtoco
 }
 
 @Composable
-private fun ReadonlyRow(label: String, value: String) {
+internal fun ReadonlyRow(label: String, value: String) {
     val colors = CodegTheme.colors
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(label, fontSize = 12.sp, color = colors.textTertiary)
@@ -1211,7 +1217,7 @@ private fun ModelField(
 private const val MAX_MODEL_SUGGESTIONS = 24
 
 @Composable
-private fun ToggleRow(title: String, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
+internal fun ToggleRow(title: String, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
     val colors = CodegTheme.colors
     Row(
         Modifier.fillMaxWidth().clickable(enabled = enabled) { onChange(!checked) },
@@ -1247,7 +1253,7 @@ internal fun ColumnScope.ExpandableGroup(title: String, content: @Composable Col
 }
 
 @Composable
-private fun TonalAction(text: String, onClick: () -> Unit) {
+internal fun TonalAction(text: String, onClick: () -> Unit) {
     val colors = CodegTheme.colors
     androidx.compose.material3.FilledTonalButton(
         onClick = onClick,
