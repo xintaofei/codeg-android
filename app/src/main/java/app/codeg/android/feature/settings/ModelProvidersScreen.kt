@@ -199,6 +199,8 @@ fun ModelProvidersContent(viewModel: ModelProvidersViewModel = hiltViewModel()) 
                 supportedAgents = viewModel.supportedAgents,
                 onDismiss = { viewModel.closeEditor() },
                 onSave = { form, onErr -> viewModel.saveV1(target, form) { err -> if (err != null) onErr(err) } },
+                onFetchModels = { endpoint, key -> viewModel.fetchModels(target, endpoint, key) },
+                messageOf = viewModel::messageOf,
             )
         } }
     }
@@ -263,8 +265,17 @@ private fun ProviderEditorV1(
     supportedAgents: List<AgentType>,
     onDismiss: () -> Unit,
     onSave: (ProviderFormV1, (String) -> Unit) -> Unit,
+    onFetchModels: suspend (ProviderEndpoint, String) -> ProviderModelList,
+    messageOf: (Throwable) -> String,
 ) {
     val colors = CodegTheme.colors
+    val scope = rememberCoroutineScope()
+    var fetched by remember { mutableStateOf<List<ListedProviderModel>>(emptyList()) }
+    var fetchNote by remember { mutableStateOf<String?>(null) }
+    var fetching by remember { mutableStateOf(false) }
+    val needUrl = stringResource(R.string.providers_fetch_need_url)
+    val needKey = stringResource(R.string.providers_fetch_need_key)
+    val res = androidx.compose.ui.platform.LocalContext.current.resources
     var name by remember { mutableStateOf(existing?.name ?: "") }
     var url by remember { mutableStateOf(existing?.legacyApiUrl ?: "") }
     var key by remember { mutableStateOf("") }
@@ -298,6 +309,43 @@ private fun ProviderEditorV1(
                     }
                 }
                 CodegTextField(model, { model = it }, label = stringResource(R.string.providers_model_optional), mono = true)
+                // The agent type's format at this URL: an edit lists it by the saved key, at the
+                // saved URL only; anywhere else (or a new provider) by the key typed here.
+                TextButton(
+                    enabled = !fetching,
+                    onClick = {
+                        val protocol = ProviderBinding.legacyProtocol(agent)
+                        when {
+                            protocol == null || url.isBlank() -> fetchNote = needUrl
+                            key.isBlank() && (existing == null || !ProviderForms.savedKeyFits(existing, url)) -> fetchNote = needKey
+                            else -> {
+                                fetching = true
+                                fetchNote = null
+                                scope.launch {
+                                    try {
+                                        val list = onFetchModels(ProviderEndpoint(protocol, url.trim()), key)
+                                        fetched = list.models
+                                        fetchNote = res.getQuantityString(R.plurals.providers_fetched_models, list.models.size, list.models.size)
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (e: Exception) {
+                                        fetchNote = messageOf(e)
+                                    } finally {
+                                        fetching = false
+                                    }
+                                }
+                            }
+                        }
+                    },
+                ) { Text(stringResource(if (fetching) R.string.providers_fetching_models else R.string.providers_fetch_models), color = colors.accent) }
+                fetchNote?.let { Text(it, fontSize = 11.sp, color = colors.textTertiary) }
+                // One model, picked: V1 keeps a single model value (Claude's as its main slot).
+                fetched.filter { it.id.isNotBlank() }.forEach { m ->
+                    Text(
+                        m.id, fontFamily = FontFamily.Monospace, fontSize = 13.sp, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth().clickable { model = ProviderForms.legacyModelPicking(agent, model, m.id) }.padding(vertical = 6.dp),
+                    )
+                }
                 error?.let { Text(it, fontSize = 13.sp, color = colors.danger) }
             }
         },
@@ -428,7 +476,8 @@ private fun ProviderEditorV2(
                             val listing = ProviderForms.cleanEndpoints(endpoints).firstOrNull { it.protocol.modelsProtocol != null }
                             when {
                                 listing == null -> fetchNote = needUrl
-                                existing == null && key.isBlank() -> fetchNote = needKey
+                                // The saved key lists only a URL the provider is saved with.
+                                key.isBlank() && (existing == null || !ProviderForms.savedKeyFits(existing, listing.baseUrl)) -> fetchNote = needKey
                                 else -> {
                                     fetching = true
                                     fetchNote = null

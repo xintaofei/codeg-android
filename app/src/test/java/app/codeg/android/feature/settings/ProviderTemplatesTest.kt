@@ -140,4 +140,21 @@ class ProviderTemplatesTest {
         )
         assertEquals(KnownError.ProviderEndpointInUse("Claude Code"), ProviderEndpointInUseException(listOf(AgentType.CLAUDE_CODE)).knownError())
     }
+
+    @Test
+    fun `the saved key fits only a URL the provider is saved with`() {
+        assertTrue(ProviderForms.savedKeyFits(existing, "https://open.bigmodel.cn/api/anthropic"))
+        assertTrue(ProviderForms.savedKeyFits(existing, " HTTPS://open.bigmodel.cn/api/anthropic/ "))
+        // A template's other vendor, or a typed URL: never the saved key.
+        assertTrue(!ProviderForms.savedKeyFits(existing, "https://api.deepseek.com/anthropic"))
+        assertTrue(!ProviderForms.savedKeyFits(existing, ""))
+    }
+
+    @Test
+    fun `a V1 model picked from a fetched list is Claude's main slot, or the plain id`() {
+        assertEquals("""{"main":"glm-6","haiku":"h"}""".let { CodegJson.camel.parseToJsonElement(it) },
+            CodegJson.camel.parseToJsonElement(ProviderForms.legacyModelPicking(AgentType.CLAUDE_CODE, """{"main":"old","haiku":"h"}""", "glm-6")))
+        assertEquals("""{"main":"glm-6"}""", ProviderForms.legacyModelPicking(AgentType.CLAUDE_CODE, "", "glm-6"))
+        assertEquals("gpt-5", ProviderForms.legacyModelPicking(AgentType.CODEX, "old", "gpt-5"))
+    }
 }

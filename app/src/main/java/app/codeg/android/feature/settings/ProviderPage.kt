@@ -26,6 +26,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
+/** A model list was asked for at a URL the saved key does not belong to, with no key typed. */
+class ProviderKeyRequiredException : IllegalStateException("Enter the API key to list this URL's models")
+
 /** One open provider editor: the page session it belongs to, the provider (null for a new
  *  one) and the shape it edits in — all fixed when it opened. */
 data class ProviderEditorSession(val generation: Long, val provider: ProviderView?, val schema: ProviderSchema)
@@ -210,8 +213,9 @@ class ProviderPage(
 
     /**
      * List the models [editor]'s provider serves at [endpoint], on its session's server only —
-     * an editing one by its saved key (`kind: provider`, so the key need not be typed again; a
-     * typed [apiKey] wins), a new one by the typed key. Throws [ConnectionChangedException] when
+     * by the saved key (`kind: provider`, so it need not be typed again; a typed [apiKey] wins)
+     * when [endpoint] is a URL the provider is saved with ([ProviderForms.savedKeyFits]), else
+     * by the typed key only ([ProviderKeyRequiredException] without one). Throws [ConnectionChangedException] when
      * the session is gone, before or after the request: a list read from another server is no
      * suggestion for this one.
      */
@@ -219,7 +223,14 @@ class ProviderPage(
         val s = sessionFor(editor.generation)
         val protocol = requireNotNull(endpoint.protocol.modelsProtocol) { "No model list for ${endpoint.protocol.wire}" }
         val key = apiKey.trim()
-        val source = editor.provider?.let { ProviderModelsKeySource(it.id, key.ifEmpty { null }) } ?: InlineModelsKeySource(key)
+        // The saved key only goes to a URL the provider is saved with (never to another vendor
+        // a template or a typed URL points at); elsewhere only a typed key is sent.
+        val saved = editor.provider?.takeIf { ProviderForms.savedKeyFits(it, endpoint.baseUrl) }
+        val source = when {
+            saved != null -> ProviderModelsKeySource(saved.id, key.ifEmpty { null })
+            key.isNotEmpty() -> InlineModelsKeySource(key)
+            else -> throw ProviderKeyRequiredException()
+        }
         val list = s.client.listProviderModels(protocol, endpoint.baseUrl.trim(), source)
         if (!isLive(s)) throw ConnectionChangedException()
         return list

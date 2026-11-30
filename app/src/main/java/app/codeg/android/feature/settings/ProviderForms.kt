@@ -1,6 +1,7 @@
 package app.codeg.android.feature.settings
 
 import app.codeg.android.core.model.AgentType
+import app.codeg.android.core.model.ClaudeSlots
 import app.codeg.android.core.model.CreateModelProviderBody
 import app.codeg.android.core.model.ModelProviderInputV2
 import app.codeg.android.core.model.ModelProviderUpdateV2
@@ -93,6 +94,31 @@ object ProviderForms {
             talks.isNotEmpty() && talks.none { it in served }
         }
     }
+
+    /** A base URL as compared for [savedKeyFits]: trimmed, no trailing slash, any case. */
+    private fun comparableUrl(url: String): String = url.trim().trimEnd('/').lowercase()
+
+    /**
+     * Whether [existing]'s SAVED key may list models at [baseUrl]: only at a URL the provider is
+     * saved with. Anywhere else (a template picked over it, a URL typed in) the stored key would
+     * be sent to whoever serves that URL — the server resolves `kind: provider` to the saved key
+     * whatever the URL — so a key has to be typed for it.
+     */
+    fun savedKeyFits(existing: ProviderView, baseUrl: String): Boolean {
+        val wanted = comparableUrl(baseUrl)
+        if (wanted.isEmpty()) return false
+        val saved = existing.endpoints.map { it.baseUrl } + listOfNotNull(existing.legacyApiUrl)
+        return saved.any { comparableUrl(it) == wanted }
+    }
+
+    /** A V1 provider's model value with [id] picked from a fetched list: Claude's slot JSON
+     *  gets it as its main model (its other slots kept), every other agent type just the id. */
+    fun legacyModelPicking(agent: AgentType, current: String, id: String): String =
+        if (agent == AgentType.CLAUDE_CODE) {
+            ClaudeSlots.merge(current.ifBlank { null }, ClaudeSlots.of(current).copy(main = id)) ?: id
+        } else {
+            id
+        }
 
     /** A model id with what is known of it: the provider's stored entry first, else what a
      *  fetch in the editor said, else the bare id. */

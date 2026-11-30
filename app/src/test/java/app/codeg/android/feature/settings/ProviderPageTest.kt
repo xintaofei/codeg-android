@@ -603,4 +603,42 @@ class ProviderPageTest {
         assertEquals(listOf(5), h.page.state.value.providers.map { it.id })
         assertTrue(h.page.state.value.deleting.isEmpty())
     }
+
+    @Test
+    fun `a saved key is never sent to a URL the provider is not saved with`() = runTest {
+        answer(a, "list_model_providers", ok(boundRow))
+        answer(a, "list_provider_models", ok("""{"url":"u","models":[]}"""))
+        versions[conn(a).identity] = "0.50.1"
+        val h = Harness(this, conn(a))
+        runCurrent()
+        val shown = h.page.state.first { it.providers.isNotEmpty() && h.caps.current.value.version != null }
+        val edit = h.page.openEditor(shown.generation, shown.providers.single())!!
+        // A DeepSeek template picked over it, key left blank: refused here, nothing sent.
+        val deepseek = ProviderEndpoint(ProviderProtocol.AnthropicMessages, "https://api.deepseek.com/anthropic")
+        assertTrue(runCatching { h.page.fetchModels(edit, deepseek, "") }.exceptionOrNull() is ProviderKeyRequiredException)
+        assertTrue(sent.none { it.route == "list_provider_models" })
+        // With a key typed, it is that key, inline — not the saved one under the provider's id.
+        h.page.fetchModels(edit, deepseek, "sk-deepseek")
+        assertEquals(
+            """{"params":{"protocol":"anthropic","baseUrl":"https://api.deepseek.com/anthropic","keySource":{"apiKey":"sk-deepseek","kind":"inline"}}}""",
+            sent.last { it.route == "list_provider_models" }.body,
+        )
+    }
+
+    @Test
+    fun `a V1 editor lists its saved URL's models by the saved key`() = runTest {
+        answer(a, "list_model_providers", ok(v1Rows))
+        answer(a, "list_provider_models", ok("""{"url":"u","models":[{"id":"glm"}]}"""))
+        versions[conn(a).identity] = "0.50.0"
+        val h = Harness(this, conn(a))
+        runCurrent()
+        val shown = h.page.state.first { it.providers.isNotEmpty() && h.caps.current.value.version != null }
+        val edit = h.page.openEditor(shown.generation, shown.providers.single())!!
+        assertEquals(ProviderSchema.V1, edit.schema)
+        h.page.fetchModels(edit, ProviderEndpoint(ProviderProtocol.AnthropicMessages, "https://gw"), "")
+        assertEquals(
+            """{"params":{"protocol":"anthropic","baseUrl":"https://gw","keySource":{"providerId":1,"kind":"provider"}}}""",
+            sent.last { it.route == "list_provider_models" }.body,
+        )
+    }
 }
