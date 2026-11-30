@@ -208,4 +208,62 @@ class AskTest {
     }
 
     // endregion
+
+    // region A question a long reply pushed above the loaded window
+
+    private fun turn(id: String, role: app.codeg.android.core.model.TurnRole, text: String) =
+        app.codeg.android.core.model.MessageTurn(id, role, listOf(app.codeg.android.core.model.ContentBlock.Text(text)), Instant.EPOCH)
+
+    /** The tail of a long reply: nothing but assistant turns, with 240 turns above it. */
+    private val tail = detail(
+        ConversationStatus.COMPLETED, 2,
+        *Array(120) { turn("turn-${240 + it}", app.codeg.android.core.model.TurnRole.ASSISTANT, "step $it") },
+    ).copy(turnsOffset = 240, turnsTotal = 360, prefixHash = "cbf29ce484222325")
+
+    private val question = app.codeg.android.core.data.AskHandoff.Claim("why?", attempted = true, attemptId = "m-1")
+
+    @Test
+    fun `the question is looked for above the window before it is restored`() = kotlinx.coroutines.test.runTest {
+        val asked = mutableListOf<Int>()
+        val search = AskResume.searchOlder(question, tail) { before ->
+            asked += before
+            if (before == 240) {
+                AskResume.Page(List(120) { turn("turn-${120 + it}", app.codeg.android.core.model.TurnRole.ASSISTANT, "s") }, 120)
+            } else {
+                AskResume.Page(listOf(turn("turn-0", app.codeg.android.core.model.TurnRole.USER, "why?")) + List(119) { turn("turn-${1 + it}", app.codeg.android.core.model.TurnRole.ASSISTANT, "s") }, 0)
+            }
+        }
+        assertEquals(listOf(240, 120), asked)
+        assertTrue(search.complete)
+        // Found: it arrived, and Send won't run it again.
+        assertEquals(AskResume.Step.SETTLE, AskResume.decide(question, tail, search.turns))
+        // The window alone would have restored it.
+        assertEquals(AskResume.Step.RESTORE, AskResume.decide(question, tail))
+    }
+
+    @Test
+    fun `truly absent after reading to the top, it is restored without a doubt`() = kotlinx.coroutines.test.runTest {
+        val search = AskResume.searchOlder(question, tail) { before ->
+            AskResume.Page(listOf(turn("turn-0", app.codeg.android.core.model.TurnRole.USER, "something else")), 0)
+        }
+        assertTrue(search.complete)
+        assertEquals(AskResume.Step.RESTORE, AskResume.decide(question, tail, search.turns))
+    }
+
+    @Test
+    fun `history that can't be read leaves it in doubt`() = kotlinx.coroutines.test.runTest {
+        val search = AskResume.searchOlder(question, tail) { throw app.codeg.android.core.network.ApiError.Transport("offline") }
+        assertFalse(search.complete)
+        assertEquals(AskResume.Step.RESTORE, AskResume.decide(question, tail, search.turns))
+    }
+
+    @Test
+    fun `nothing is read when the window decides`() = kotlinx.coroutines.test.runTest {
+        val fresh = detail(ConversationStatus.IN_PROGRESS)
+        val search = AskResume.searchOlder(question.copy(attempted = false), fresh) { error("no read") }
+        assertTrue(search.complete)
+        assertTrue(search.turns.isEmpty())
+    }
+
+    // endregion
 }

@@ -497,7 +497,7 @@ class SessionDetailViewModel @Inject constructor(
                     // full, which `detail.window == null` then reports.
                     val detail = c.conversationDetail(id, TurnWindow.Tail(INITIAL_TAIL_TURNS))
                     adoptDetail(detail)
-                    resumeAskQuestion(id, detail)
+                    resumeAskQuestion(c, id, detail)
                 } else {
                     // New task: load the draft pickers' sources (top-level open folders +
                     // installed/enabled agents) and pick sensible defaults — honoring a
@@ -3182,16 +3182,25 @@ class SessionDetailViewModel @Inject constructor(
      * was already started and cut short (the screen left while it connected), put it back in the
      * composer rather than risk sending it twice. Nothing when the conversation shows it arrived.
      */
-    private fun resumeAskQuestion(id: Int, detail: ConversationDetail) {
+    private suspend fun resumeAskQuestion(c: CodegClient, id: Int, detail: ConversationDetail) {
         val identity = serverIdentity ?: return
         val claim = askHandoff.claim(identity, id, askOwner) ?: return
-        when (AskResume.decide(claim, detail)) {
+        // Not in the loaded tail: a long reply can push the question above it. Look through the
+        // history above before calling it absent — restoring a question that did arrive would
+        // have Send run it twice.
+        val search = AskResume.searchOlder(claim, detail) { before ->
+            c.conversationTurnsPage(id, before, OLDER_TURNS_PAGE_SIZE).let { AskResume.Page(it.turns, it.turnsOffset) }
+        }
+        if (conversationId != id) return
+        when (AskResume.decide(claim, detail, search.turns)) {
             AskResume.Step.SETTLE -> askHandoff.drop(identity, id)
             AskResume.Step.RESTORE -> _ui.update {
                 it.copy(
                     restoreDraft = it.restoreDraft ?: claim.text,
                     // Its images too, as they went with the last send of it.
                     attachments = it.attachments.ifEmpty { claim.images.map { i -> Attachment(i.id, i.base64, i.mimeType) } },
+                    // The history couldn't all be read: it may be there, unseen. Say so.
+                    notice = if (search.complete) it.notice else appContext.getString(R.string.ask_question_maybe_sent),
                 )
             }
             AskResume.Step.SEND -> {

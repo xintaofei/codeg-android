@@ -1966,4 +1966,5 @@
         <item quantity="one">Waiting for %d background task to finish…</item>
         <item quantity="other">Waiting for %d background tasks to finish…</item>
     </plurals>
+    <string name="ask_question_maybe_sent">This question may already have been sent. Check before sending it again.</string>
 </resources>

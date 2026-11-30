@@ -1920,4 +1920,5 @@
     <plurals name="board_progress_background_wait">
         <item quantity="other">正在等待 %d 个后台任务完成…</item>
     </plurals>
+    <string name="ask_question_maybe_sent">这条提问可能已经发出，请确认后再发送</string>
 </resources>
