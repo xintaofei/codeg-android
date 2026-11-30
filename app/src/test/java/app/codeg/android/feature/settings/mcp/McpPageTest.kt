@@ -190,7 +190,7 @@ class McpPageTest {
         until("the new inventory") { h.page.state.value.model?.server("github")?.holders?.first()?.entry?.fingerprint == "fpZ" }
         h.page.review(dialog.id, McpDialogInput.Editor("github", "{}", listOf("claude_code", "gemini")))
         until("the stop") { h.page.state.value.dialog?.flow?.problem != null }
-        assertEquals(McpInputProblem.Drift(McpDrift.CHANGED), h.page.state.value.dialog!!.flow.problem)
+        assertEquals(McpDrift.CHANGED, (h.page.state.value.dialog!!.flow.problem as McpInputProblem.Drift).drift)
         // Counterfactual: planning the stale draft would overwrite the desktop's edit.
         assertTrue(applies().isEmpty())
         // Keeping their version rebases the editor; the review then goes ahead.
@@ -276,7 +276,7 @@ class McpPageTest {
         h.page.review(dialog.id, McpDialogInput.Editor("github", "{}", listOf("codex", "kiro")))
         until("the stop") { h.page.state.value.dialog?.flow?.problem != null }
         // Codex's own group did not drift; the conflict is Kiro's new entry.
-        assertEquals(McpInputProblem.Conflict(listOf("kiro")), h.page.state.value.dialog!!.flow.problem)
+        assertEquals(listOf("kiro"), (h.page.state.value.dialog!!.flow.problem as McpInputProblem.Conflict).agents)
         assertTrue(applies().isEmpty())
         h.page.keepMine(dialog.id)
         h.page.review(dialog.id, McpDialogInput.Editor("github", "{}", listOf("codex", "kiro")))
@@ -299,7 +299,7 @@ class McpPageTest {
         until("the new inventory") { h.page.state.value.model?.server("github")?.holders?.first()?.entry?.fingerprint == "fpZ" }
         h.page.review(dialog.id, McpDialogInput.Remove(listOf("claude_code", "codex")))
         until("the stop") { h.page.state.value.dialog?.flow?.problem != null }
-        assertEquals(McpInputProblem.Conflict(listOf("claude_code")), h.page.state.value.dialog!!.flow.problem)
+        assertEquals(listOf("claude_code"), (h.page.state.value.dialog!!.flow.problem as McpInputProblem.Conflict).agents)
         assertTrue(applies().isEmpty())
     }
 
@@ -321,7 +321,11 @@ class McpPageTest {
         assertEquals(listOf("invalid_headers"), problem.issues.map { it.code })
         // Counterfactual: preflighting the normalized definition would erase the header unseen.
         assertTrue(applies().isEmpty())
-        h.page.review(dialog.id, input.copy(acceptNormalized = true))
+        // An approval of other text counts for nothing: that text is read and shown first.
+        h.page.review(dialog.id, input.copy(json = "{\"url\":\"https://y\"}", acceptedLossyJson = input.json))
+        until("the second stop") { (h.page.state.value.dialog?.flow?.problem as? McpInputProblem.Lossy)?.json == "{\"url\":\"https://y\"}" }
+        assertTrue(applies().isEmpty())
+        h.page.review(dialog.id, input.copy(acceptedLossyJson = input.json))
         until("the review") { h.page.state.value.dialog?.flow?.step == McpFlowStep.REVIEW }
         assertEquals(1, applies().size)
     }
@@ -348,5 +352,73 @@ class McpPageTest {
         assertEquals("restore_skipped", write.result!!.agents.single().status)
         assertEquals(listOf("/h/.codeg/mcp-backups/kiro.1"), write.result!!.agents.single().backupPaths)
         assertNull(h.page.state.value.selected)
+    }
+
+    @Test
+    fun `a remove whose entry changed beside its definition still stops`() = runTest {
+        // The desktop set `tool_timeout_sec` on Claude's entry: same fingerprint, other `extra`.
+        var edited = false
+        val withTimeout = McpFixtures.inventory.replaceFirst("\"extra\":{\"alwaysAllow\":[\"read\"]}", "\"extra\":{\"alwaysAllow\":[\"read\"],\"tool_timeout_sec\":30}")
+        check(withTimeout != McpFixtures.inventory)
+        answers["$a mcp_inventory"] = mutableListOf({ HttpStatusCode.OK to if (edited) withTimeout else McpFixtures.inventory })
+        answer(a, "mcp_apply", preflight())
+        versions[conn(a).identity] = "0.50.1"
+        val h = Harness(this, conn(a))
+        val st = loaded(h)
+        val dialog = h.page.openRemove(st.generation, "github")!!
+        edited = true
+        h.page.reload()
+        until("the new inventory") { h.page.state.value.model?.agent("claude_code")?.inventory?.entries?.first()?.extra?.containsKey("tool_timeout_sec") == true }
+        h.page.review(dialog.id, McpDialogInput.Remove(listOf("claude_code")))
+        until("the stop") { h.page.state.value.dialog?.flow?.problem != null }
+        assertEquals(listOf("claude_code"), (h.page.state.value.dialog!!.flow.problem as McpInputProblem.Conflict).agents)
+        assertTrue(applies().isEmpty())
+    }
+
+    @Test
+    fun `keeping my version accepts only the entries the warning showed`() = runTest {
+        // Step 1: Kiro gains `github` (the warning). Step 2, after it: Claude's is redefined.
+        var step = 0
+        val kiroAdded = McpFixtures.inventory.replace(
+            "{\"key\":\"remote\"",
+            "{\"key\":\"github\",\"definition\":{\"type\":\"stdio\",\"command\":\"desk\"},\"extra\":{},\"enabled\":true,\"fingerprint\":\"fpD\",\"read_only\":false,\"reserved\":false,\"legacy\":false,\"problems\":[]},{\"key\":\"remote\"",
+        )
+        val alsoClaude = kiroAdded.replaceFirst("\"fpA\"", "\"fpZ\"")
+        val thenCodex = alsoClaude.replace("\"fpB\"", "\"fpY\"")
+        answers["$a mcp_inventory"] = mutableListOf({
+            HttpStatusCode.OK to when (step) { 0 -> McpFixtures.inventory; 1 -> kiroAdded; 2 -> alsoClaude; else -> thenCodex }
+        })
+        answer(a, "mcp_apply", preflight())
+        versions[conn(a).identity] = "0.50.1"
+        val h = Harness(this, conn(a))
+        val st = loaded(h)
+        val dialog = h.page.openRemove(st.generation, "github")!!
+        step = 1
+        h.page.reload()
+        until("Kiro's entry") { h.page.state.value.model?.agent("kiro")?.inventory?.entries?.any { it.key == "github" } == true }
+        // Kiro's new entry is not one this remove touches: no warning for it.
+        h.page.review(dialog.id, McpDialogInput.Remove(listOf("claude_code", "codex")))
+        until("the review") { h.page.state.value.dialog?.flow?.step == McpFlowStep.REVIEW || h.page.state.value.dialog?.flow?.problem != null }
+        // Nothing of Claude's or Codex's changed yet: no warning.
+        assertNull(h.page.state.value.dialog!!.flow.problem)
+        h.page.backToInput(dialog.id)
+        step = 2
+        h.page.reload()
+        until("Claude's redefinition") { h.page.state.value.model?.server("github")?.holders?.first()?.entry?.fingerprint == "fpZ" }
+        h.page.review(dialog.id, McpDialogInput.Remove(listOf("claude_code", "codex")))
+        until("the stop") { h.page.state.value.dialog?.flow?.problem is McpInputProblem.Conflict }
+        h.page.keepMine(dialog.id)
+        val accepted = h.page.state.value.dialog!!.accepted
+        assertEquals(setOf(McpRowKey("claude_code", "github")), accepted.keys)
+        // Counterfactual: adopting the whole newer inventory as the base would have hidden any
+        // later change to Codex too; it is still compared with what the dialog opened on.
+        assertTrue(McpRowKey("codex", "github") !in accepted)
+        // Codex changes after the warning: the next review stops for it alone.
+        step = 3
+        h.page.reload()
+        until("Codex's redefinition") { h.page.state.value.model?.agent("codex")?.inventory?.entries?.first()?.fingerprint == "fpY" }
+        h.page.review(dialog.id, McpDialogInput.Remove(listOf("claude_code", "codex")))
+        until("the second stop") { (h.page.state.value.dialog?.flow?.problem as? McpInputProblem.Conflict)?.agents == listOf("codex") }
+        assertTrue(applies().size == 1)
     }
 }

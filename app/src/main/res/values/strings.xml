@@ -525,7 +525,7 @@
     <string name="mcp_issue_related_file_unreadable">%1$s has to change along with it, and it cannot be read or edited.</string>
     <string name="mcp_issue_entry_not_an_object">The entry is not an object.</string>
     <string name="mcp_issue_missing_command_or_url">The entry has neither a command nor an address.</string>
-    <string name="mcp_issue_unsupported_type">Its type, %1$s, is not one Codeg knows.</string>
+    <string name="mcp_issue_unsupported_type">Its type is not one Codeg knows.</string>
     <string name="mcp_issue_command_and_url">The entry has both a command and an address.</string>
     <string name="mcp_issue_invalid_command">The command is missing, blank or not text.</string>
     <string name="mcp_issue_invalid_url">The address is missing or blank.</string>

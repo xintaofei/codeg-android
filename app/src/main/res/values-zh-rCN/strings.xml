@@ -520,7 +520,7 @@
     <string name="mcp_issue_related_file_unreadable">%1$s 需要一起修改，但它读不了或改不了。</string>
     <string name="mcp_issue_entry_not_an_object">这个条目不是一个对象。</string>
     <string name="mcp_issue_missing_command_or_url">这个条目既没有命令也没有地址。</string>
-    <string name="mcp_issue_unsupported_type">它的类型 %1$s 不是 Codeg 认识的。</string>
+    <string name="mcp_issue_unsupported_type">它的类型不是 Codeg 认识的。</string>
     <string name="mcp_issue_command_and_url">这个条目同时有命令和地址。</string>
     <string name="mcp_issue_invalid_command">命令缺失、为空或不是文本。</string>
     <string name="mcp_issue_invalid_url">地址缺失或为空。</string>

@@ -578,10 +578,15 @@ private fun McpFlowDialog(dialog: McpDialog, ui: McpPageState, viewModel: McpVie
                                 Text(stringResource(R.string.mcp_remove_others), fontSize = 11.sp, color = colors.textTertiary)
                             }
                         }
-                        flow.problem?.let { problem ->
+                        // A reading shown for other text than the draft now holds is stale: it is
+                        // hidden, and the next review reads the new text.
+                        flow.problem?.takeUnless { it is McpInputProblem.Lossy && it.json != json }?.let { problem ->
                             ProblemText(problem, dialog, viewModel) {
-                                // "Use it as read": the same draft, this time accepting the engine's reading.
-                                (input() as? McpDialogInput.Editor)?.let { viewModel.review(dialog.id, it.copy(acceptNormalized = true)) }
+                                // "Use it as read": approves exactly the text that was read and shown.
+                                val shown = (problem as? McpInputProblem.Lossy)?.json
+                                (input() as? McpDialogInput.Editor)?.takeIf { shown != null }?.let {
+                                    viewModel.review(dialog.id, it.copy(acceptedLossyJson = shown))
+                                }
                             }
                         }
                         flow.failure?.let { Text(viewModel.messageOf(it), fontSize = 13.sp, color = colors.danger) }

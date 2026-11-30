@@ -171,4 +171,18 @@ class McpModelTest {
         // Only its own name's problem leaves it ticked (the name field then says what to fix).
         assertEquals(listOf(false, true), pasteChoicesOf(snippet).map { it.chosen })
     }
+
+    @Test
+    fun `only allowlisted details are shown, and a parse error only by its location`() {
+        // `unsupported_type` echoes the value verbatim, a URL with credentials say: never shown.
+        assertNull(McpTexts.safeDetail("unsupported_type", "https://user:pw@host"))
+        assertNull(McpTexts.safeDetail("rejected_by_agent", "Authorization: Bearer x"))
+        assertNull(McpTexts.safeDetail("some_new_code", "anything"))
+        assertEquals("line 3, column 52", McpTexts.safeDetail("invalid_toml", "TOML parse error at line 3, column 52\n3 | token = \"s\""))
+        assertEquals("line 1, column 9", McpTexts.safeDetail("invalid_json", "expected value at line 1 column 9"))
+        assertNull(McpTexts.safeDetail("invalid_yaml", "something without a place: secret"))
+        assertEquals("/h/.codex/config.toml.lock", McpTexts.safeDetail("lock_held", "/h/.codex/config.toml.lock"))
+        assertEquals("sse", McpTexts.safeDetail("transport_unsupported", "sse"))
+        assertNull(McpTexts.safeDetail("unsupported_transport", "https://x?token=y"))
+    }
 }

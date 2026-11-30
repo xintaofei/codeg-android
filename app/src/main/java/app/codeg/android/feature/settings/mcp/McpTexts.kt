@@ -21,9 +21,42 @@ object McpTexts {
     fun issue(context: Context, issue: McpOpIssue, path: String? = null): String =
         issue(context, issue.code, issue.field ?: issue.key, issue.detail, path)
 
+    /** Codes whose detail is a parser's message: only its location is shown (the message can
+     *  echo the source line, credentials and all). */
+    private val PARSE_CODES = setOf("invalid_json", "invalid_toml", "invalid_yaml")
+
+    /** Codes whose detail is a path or an OS error — shown, redacted. */
+    private val PATH_CODES = setOf(
+        "io_error", "io_permission_denied", "write_failed", "backup_failed", "lock_held",
+        "changed_after_write", "restore_failed", "related_file_unreadable",
+    )
+
+    /** Codes whose detail names keys or fields the engine found — shown, redacted. */
+    private val NAME_DETAIL_CODES = setOf("duplicate_key", "container_invalid", "key_exists", "fields_dropped")
+
+    /** Codes whose detail is a transport — shown only when it is one this build knows. */
+    private val TRANSPORT_CODES = setOf("unsupported_transport", "transport_unsupported")
+
+    private val LOCATION = Regex("line (\\d+)[,:]?\\s*column (\\d+)", RegexOption.IGNORE_CASE)
+
+    /**
+     * The part of an issue's detail a read-only view may show: an allowlist by code. A detail is
+     * raw server text — an unsupported transport's value, a parser's echo of the source — and
+     * may carry a URL with credentials or a header, so anything not listed is left out (the
+     * code's own sentence says what is wrong).
+     */
+    internal fun safeDetail(code: String, detail: String?): String? {
+        val raw = detail?.takeIf { it.isNotBlank() } ?: return null
+        return when (code) {
+            in PARSE_CODES -> LOCATION.find(raw)?.let { "line ${it.groupValues[1]}, column ${it.groupValues[2]}" }
+            in PATH_CODES, in NAME_DETAIL_CODES -> McpSecrets.redactDetail(raw).takeIf { it.isNotEmpty() }
+            in TRANSPORT_CODES -> raw.trim().takeIf { it in MCP_TRANSPORTS }
+            else -> null
+        }
+    }
+
     private fun issue(context: Context, code: String, field: String?, rawDetail: String?, path: String?): String {
-        // Never a source excerpt or a credential on screen (a parse error echoes the line).
-        val detail = rawDetail?.let(McpSecrets::redactDetail)?.takeIf { it.isNotEmpty() }
+        val detail = safeDetail(code, rawDetail)
         val arg = field ?: detail ?: ""
         fun s(@StringRes id: Int, vararg args: Any) = context.getString(id, *args)
         val text = when (code) {
@@ -47,7 +80,8 @@ object McpTexts {
             "related_file_unreadable" -> s(R.string.mcp_issue_related_file_unreadable, path ?: arg)
             "entry_not_an_object" -> s(R.string.mcp_issue_entry_not_an_object)
             "missing_command_or_url" -> s(R.string.mcp_issue_missing_command_or_url)
-            "unsupported_type" -> s(R.string.mcp_issue_unsupported_type, detail ?: arg)
+            // The value is echoed verbatim by the server: never shown.
+            "unsupported_type" -> s(R.string.mcp_issue_unsupported_type)
             "command_and_url" -> s(R.string.mcp_issue_command_and_url)
             "invalid_command" -> s(R.string.mcp_issue_invalid_command)
             "invalid_url" -> s(R.string.mcp_issue_invalid_url)
@@ -55,7 +89,7 @@ object McpTexts {
             "invalid_env" -> s(R.string.mcp_issue_invalid_env)
             "invalid_headers" -> s(R.string.mcp_issue_invalid_headers)
             "invalid_enabled_flag" -> s(R.string.mcp_issue_invalid_enabled_flag, arg)
-            "unsupported_transport" -> s(R.string.mcp_issue_unsupported_transport, detail ?: arg)
+            "unsupported_transport" -> s(R.string.mcp_issue_unsupported_transport, detail ?: "?")
             "rejected_by_agent" -> s(R.string.mcp_issue_rejected_by_agent)
             "legacy_location" -> s(R.string.mcp_issue_legacy_location)
             "reserved_key" -> s(R.string.mcp_issue_reserved_key)
@@ -69,7 +103,7 @@ object McpTexts {
             "key_structural" -> s(R.string.mcp_issue_key_structural)
             "entry_not_found" -> s(R.string.mcp_issue_entry_not_found)
             "entry_not_editable" -> s(R.string.mcp_issue_entry_not_editable)
-            "transport_unsupported" -> s(R.string.mcp_issue_transport_unsupported, detail ?: arg)
+            "transport_unsupported" -> s(R.string.mcp_issue_transport_unsupported, detail ?: "?")
             "command_required" -> s(R.string.mcp_issue_command_required)
             "url_required" -> s(R.string.mcp_issue_url_required)
             "env_name_required" -> s(R.string.mcp_issue_env_name_required)
@@ -90,7 +124,7 @@ object McpTexts {
             "fields_dropped" -> s(R.string.mcp_issue_fields_dropped, detail ?: arg)
             "snippet_empty" -> s(R.string.mcp_issue_snippet_empty)
             "snippet_unrecognized" -> s(R.string.mcp_issue_snippet_unrecognized)
-            else -> return s(R.string.mcp_issue_unknown, code) + (detail?.let { " ($it)" } ?: "")
+            else -> return s(R.string.mcp_issue_unknown, code)
         }
         // The technical remainder, untranslated, where the sentence does not already carry it.
         return if (detail != null && detail !in text) "$text ($detail)" else text

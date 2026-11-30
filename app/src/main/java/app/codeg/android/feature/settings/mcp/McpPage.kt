@@ -8,6 +8,7 @@ import app.codeg.android.core.data.ServerCapabilities
 import app.codeg.android.core.data.ServerConnection
 import app.codeg.android.core.data.ServerFeature
 import app.codeg.android.core.model.McpApplyResult
+import app.codeg.android.core.model.McpEntry
 import app.codeg.android.core.model.McpIssue
 import app.codeg.android.core.model.McpOp
 import app.codeg.android.core.model.McpSnippet
@@ -66,22 +67,24 @@ sealed interface McpInputProblem {
     data object NothingToDo : McpInputProblem
 
     /** The definition being edited changed elsewhere since the editor opened. */
-    data class Drift(val drift: McpDrift) : McpInputProblem
+    /** [observed]: the entries the warning was raised on — what "Keep my version" accepts. */
+    data class Drift(val drift: McpDrift, val observed: Map<McpRowKey, List<McpEntry>> = emptyMap()) : McpInputProblem
 
     /** The entries these agents hold under the key changed since the dialog opened — one
      *  added, removed or redefined elsewhere: writing over them needs the user's say-so. */
-    data class Conflict(val agents: List<String>) : McpInputProblem
+    data class Conflict(val agents: List<String>, val observed: Map<McpRowKey, List<McpEntry>> = emptyMap()) : McpInputProblem
 
     /** The engine read the JSON, but not as written ([issues], e.g. `invalid_headers`):
      *  [definition] is what would be written. Needs fixing, or an explicit "use it as read". */
-    data class Lossy(val issues: List<McpIssue>, val definition: JsonObject) : McpInputProblem
+    data class Lossy(val issues: List<McpIssue>, val definition: JsonObject, val json: String) : McpInputProblem
 }
 
 /** What the user put into a dialog — kept by the screen as a draft, handed over to review. */
 sealed interface McpDialogInput {
-    /** [acceptNormalized]: the user chose to save the definition as the engine read it
-     *  despite the issues it named ([McpInputProblem.Lossy]). */
-    data class Editor(val key: String, val json: String, val targets: List<String>, val acceptNormalized: Boolean = false) : McpDialogInput
+    /** [acceptedLossyJson]: the exact text whose reading the user approved after seeing it
+     *  ([McpInputProblem.Lossy]); an approval of other text counts for nothing.
+     *  The reading is used only while [json] is still that text. */
+    data class Editor(val key: String, val json: String, val targets: List<String>, val acceptedLossyJson: String? = null) : McpDialogInput
     data class Paste(val choices: List<McpPasteChoice>, val targets: List<String>) : McpDialogInput
     data class Rename(val newKey: String) : McpDialogInput
     data class Remove(val agents: List<String>) : McpDialogInput
@@ -118,6 +121,10 @@ sealed interface McpDialog {
      *  newer basis is used ([McpInputProblem.Conflict]). */
     val baseline: McpModel?
 
+    /** Entries the user said to write over, each as it was when they were warned: compared in
+     *  place of the [baseline]'s. Everything else is still compared with the baseline. */
+    val accepted: Map<McpRowKey, List<McpEntry>>
+
     /** Add ([create]) or edit one definition of [key]. An edit applies by default to the agents
      *  holding that definition ([snapshot]: agent → fingerprint, what it opened on). */
     data class Editor(
@@ -129,6 +136,7 @@ sealed interface McpDialog {
         val letter: String?,
         val snapshot: Map<String, String>,
         override val baseline: McpModel? = null,
+        override val accepted: Map<McpRowKey, List<McpEntry>> = emptyMap(),
         override val flow: McpFlow = McpFlow(),
     ) : McpDialog
 
@@ -138,12 +146,14 @@ sealed interface McpDialog {
         val parsing: Boolean = false,
         val parseFailure: Throwable? = null,
         override val baseline: McpModel? = null,
+        override val accepted: Map<McpRowKey, List<McpEntry>> = emptyMap(),
         override val flow: McpFlow = McpFlow(),
     ) : McpDialog
 
     data class Rename(override val id: Long, val key: String, override val flow: McpFlow = McpFlow()) : McpDialog {
         // A rename keeps every definition as it is; nothing to compare.
         override val baseline: McpModel? get() = null
+        override val accepted: Map<McpRowKey, List<McpEntry>> get() = emptyMap()
     }
 
     /** [holders]: the agents it can be removed from now (all ticked at first). */
@@ -152,6 +162,7 @@ sealed interface McpDialog {
         val key: String,
         val holders: List<String>,
         override val baseline: McpModel? = null,
+        override val accepted: Map<McpRowKey, List<McpEntry>> = emptyMap(),
         override val flow: McpFlow = McpFlow(),
     ) : McpDialog
 }
@@ -435,23 +446,30 @@ class McpPage(
     }
 
     /**
-     * The files changed elsewhere since the dialog opened and the user keeps their version: what
-     * is in the files now becomes the base the dialog is measured against (the save writes over
-     * it, as they were told). An editor's definition snapshot is rebased with it.
+     * The files changed elsewhere since the dialog opened and the user keeps their version: the
+     * entries the warning named, as they were when it was raised, become what the dialog is
+     * measured against for those entries alone (the save writes over them, as the user was
+     * told). An editor's definition snapshot is rebased for the same entries.
      */
     fun keepMine(id: Long) = updateDialog(id) { d ->
-        val now = _state.value.model ?: return@updateDialog d
+        // Only what the warning showed: a further change since, or one to another agent, is
+        // still compared at the next review.
+        val observed = when (val p = d.flow.problem) {
+            is McpInputProblem.Conflict -> p.observed
+            is McpInputProblem.Drift -> p.observed
+            else -> return@updateDialog d
+        }
         val cleared = d.flow.copy(problem = null)
         when (d) {
             is McpDialog.Editor -> {
-                val server = now.server(d.key)
-                val rebased = d.snapshot.keys.mapNotNull { agent ->
-                    server?.holders?.firstOrNull { it.info.id == agent }?.entry?.fingerprint?.let { agent to it }
-                }.toMap()
-                d.copy(snapshot = rebased, baseline = now, flow = cleared)
+                // The editor's definition snapshot follows the entries accepted, and only them.
+                val rebased = d.snapshot.mapValues { (agent, fingerprint) ->
+                    observed[McpRowKey(agent, d.key)]?.let { it.firstOrNull()?.fingerprint ?: "" } ?: fingerprint
+                }.filterValues { it.isNotEmpty() }
+                d.copy(snapshot = rebased, accepted = d.accepted + observed, flow = cleared)
             }
-            is McpDialog.Paste -> d.copy(baseline = now, flow = cleared)
-            is McpDialog.Remove -> d.copy(baseline = now, flow = cleared)
+            is McpDialog.Paste -> d.copy(accepted = d.accepted + observed, flow = cleared)
+            is McpDialog.Remove -> d.copy(accepted = d.accepted + observed, flow = cleared)
             is McpDialog.Rename -> d
         }
     }
@@ -542,8 +560,13 @@ class McpPage(
                     ?: return problem(McpInputProblem.Definition(snippet.problems + snippet.servers.flatMap { it.problems }))
                 // Read, but not as written (headers given as an array, …): never saved silently.
                 val lossy = (snippet.problems + server.problems).filter { it.code !in NAME_CODES }
-                if (lossy.isNotEmpty() && !input.acceptNormalized) return problem(McpInputProblem.Lossy(lossy, definition))
-                if (!dialog.create) editorDrift(dialog.snapshot, model.server(key))?.let { return problem(McpInputProblem.Drift(it)) }
+                if (lossy.isNotEmpty() && input.acceptedLossyJson != input.json) {
+                    return problem(McpInputProblem.Lossy(lossy, definition, input.json))
+                }
+                if (!dialog.create) editorDrift(dialog.snapshot, model.server(key))?.let { drift ->
+                    val observed = dialog.snapshot.keys.associate { agent -> McpRowKey(agent, key) to entriesAt(model, agent, key) }
+                    return problem(McpInputProblem.Drift(drift, observed))
+                }
                 val targets = input.targets.distinct().filter { editorTargetBlock(model, it, definition.mcpTransport, key, editing = !dialog.create) == null }
                 if (targets.isEmpty()) return problem(McpInputProblem.NoTargets)
                 setOps(key, definition, targets)
@@ -569,11 +592,20 @@ class McpPage(
         // Every entry a set or remove reaches must be as the dialog saw it: one added, removed
         // or redefined elsewhere since (even under an agent the user ticked that lacked it) is
         // not written over on the strength of a newer hash.
+        // A remove compares the WHOLE entry (a desktop edit of a field beside the definition,
+        // `tool_timeout_sec` say, leaves the fingerprint alone but would still be deleted); a set
+        // keeps the agent's own fields, so its definition and presence are what count.
         dialog.baseline?.let { base ->
-            val changed = ops.filter { it is McpOp.Set || it is McpOp.Remove }
-                .filter { entriesOf(base, it.agent, it.key) != entriesOf(model, it.agent, it.key) }
-                .map { it.agent }.distinct()
-            if (changed.isNotEmpty()) return problem(McpInputProblem.Conflict(changed))
+            val changed = ops.filter { it is McpOp.Set || it is McpOp.Remove }.filter { op ->
+                val row = McpRowKey(op.agent, op.key)
+                val was = dialog.accepted[row] ?: entriesAt(base, op.agent, op.key)
+                val now = entriesAt(model, op.agent, op.key)
+                if (op is McpOp.Remove) was != now else was.map { it.fingerprint } != now.map { it.fingerprint }
+            }
+            if (changed.isNotEmpty()) {
+                val observed = changed.associate { McpRowKey(it.agent, it.key) to entriesAt(model, it.agent, it.key) }
+                return problem(McpInputProblem.Conflict(changed.map { it.agent }.distinct(), observed))
+            }
         }
         return Planned.Ops(planOf(ops, model.inventory))
     }
@@ -608,7 +640,8 @@ class McpPage(
                 val editor = dialog as? McpDialog.Editor
                 val drift = if (editor != null && !editor.create) editorDrift(editor.snapshot, fresh?.server(editor.key)) else null
                 if (drift != null) {
-                    setFlow(s, id) { it.copy(step = McpFlowStep.INPUT, problem = McpInputProblem.Drift(drift)) }
+                    val observed = fresh?.let { m -> editor!!.snapshot.keys.associate { agent -> McpRowKey(agent, editor.key) to entriesAt(m, agent, editor.key) } }.orEmpty()
+                    setFlow(s, id) { it.copy(step = McpFlowStep.INPUT, problem = McpInputProblem.Drift(drift, observed)) }
                     return@launch
                 }
                 val input = flow.input ?: return@launch
@@ -643,10 +676,10 @@ class McpPage(
         /** A pasted entry's own name problems: no concern of the editor, whose key is its own. */
         private val NAME_CODES = setOf("key_invalid", "key_reserved")
 
-        /** What [agent] holds under [key] in [model], for comparing two reads: each entry's
-         *  definition fingerprint (an undescribed one as such); empty when it holds none. */
-        private fun entriesOf(model: McpModel, agent: String, key: String): List<String> =
-            model.agent(agent)?.inventory?.entries.orEmpty().filter { it.key == key }.map { it.fingerprint ?: "<undescribed>" }
+        /** What [agent] holds under [key] in [model], whole, for comparing two reads; empty when
+         *  it holds none. */
+        private fun entriesAt(model: McpModel, agent: String, key: String): List<McpEntry> =
+            model.agent(agent)?.inventory?.entries.orEmpty().filter { it.key == key }
 
         const val NEW_SERVER_TEMPLATE = "{\n  \"type\": \"stdio\",\n  \"command\": \"\",\n  \"args\": []\n}"
 
