@@ -50,6 +50,9 @@ sealed interface KnownError {
 
     /** `not found: work task <id>` — the to-do was deleted elsewhere. */
     data object WorkTaskNotFound : KnownError
+
+    /** `task engine not running` — the server's work-task engine is not up. */
+    data object WorkTaskEngineDown : KnownError
 }
 
 /** The [KnownError] this is, or null for an error with no words of its own. */
@@ -66,6 +69,7 @@ fun Throwable.knownError(): KnownError? {
     e.agentsAfter(PROVIDER_ENDPOINT_IN_USE)?.let { return KnownError.ProviderEndpointInUse(it) }
     e.agentsAfter(PROVIDER_IN_USE)?.let { return KnownError.ProviderInUse(it) }
     if (e.isWorkTaskNotFound) return KnownError.WorkTaskNotFound
+    if (listOfNotNull(e.detail, e.serverMessage).any { it.contains(WORK_TASK_ENGINE_DOWN) }) return KnownError.WorkTaskEngineDown
     return when (e.reason) {
         "acknowledgement_required" -> KnownError.AcknowledgementRequired(e.reasonDetail?.takeIf { it.isNotBlank() })
         "effects_changed" -> KnownError.EffectsChanged
@@ -90,6 +94,7 @@ fun Throwable.userMessage(context: Context): String = when (val k = knownError()
     is KnownError.IdTaken -> k.id?.let { context.getString(R.string.error_id_taken, it) }
         ?: context.getString(R.string.error_id_taken_generic)
     KnownError.WorkTaskNotFound -> context.getString(R.string.error_work_task_not_found)
+    KnownError.WorkTaskEngineDown -> context.getString(R.string.board_engine_down)
 }
 
 /**
@@ -117,3 +122,4 @@ private fun skillIdOfPath(path: String): String? =
 private const val PROVIDER_IN_USE = "PROVIDER_IN_USE:"
 private const val PROVIDER_ENDPOINT_IN_USE = "PROVIDER_ENDPOINT_IN_USE:"
 private const val WORK_TASK_NOT_FOUND = "not found: work task"
+private const val WORK_TASK_ENGINE_DOWN = "task engine not running"

@@ -55,6 +55,20 @@ import app.codeg.android.core.model.FindConnectionBody
 import app.codeg.android.core.model.PiCommandValidation
 import app.codeg.android.core.model.PiConfigProjection
 import app.codeg.android.core.model.TaskIdBody
+import app.codeg.android.core.model.WorkTask
+import app.codeg.android.core.model.WorkTaskCancelBody
+import app.codeg.android.core.model.WorkTaskChangedFile
+import app.codeg.android.core.model.WorkTaskCreateBody
+import app.codeg.android.core.model.WorkTaskDeleteBody
+import app.codeg.android.core.model.WorkTaskDiffBody
+import app.codeg.android.core.model.WorkTaskDraftBody
+import app.codeg.android.core.model.WorkTaskEvent
+import app.codeg.android.core.model.WorkTaskEventsBody
+import app.codeg.android.core.model.WorkTaskListBody
+import app.codeg.android.core.model.WorkTaskReorderBody
+import app.codeg.android.core.model.WorkTaskTemplate
+import app.codeg.android.core.model.WorkTaskUpdateBody
+import app.codeg.android.core.model.workTaskScheduleBody
 import app.codeg.android.core.model.UpdateKimiCodeConfigBody
 import app.codeg.android.core.model.UpdatePiConfigBody
 import app.codeg.android.core.model.ValidatePiCommandBody
@@ -662,6 +676,64 @@ class CodegClient(
     private fun <T> decodeCamel(text: String, deserializer: DeserializationStrategy<T>): T =
         runCatching { CodegJson.camel.decodeFromString(deserializer, text) }
             .getOrElse { throw ApiError.Decoding(it.message ?: "Failed to decode response") }
+
+    // endregion
+
+    // region Work tasks (the board; every route is `POST /api/work_task_*`)
+
+    /** Every task of every folder, archived ones included (the board filters client-side). */
+    suspend fun workTaskList(folderId: Int? = null): List<WorkTask> =
+        decode(send("work_task_list", encode(WorkTaskListBody(folderId))), ListSerializer(WorkTask.serializer()))
+
+    /** One task, with `conversation_selection` on 0.48+ (never the list-only live fields). */
+    suspend fun workTaskGet(id: Int): WorkTask =
+        decode(send("work_task_get", encode(IdBody(id))), WorkTask.serializer())
+
+    /** The task's timeline, oldest first. */
+    suspend fun workTaskEvents(taskId: Int, limit: Int = 500): List<WorkTaskEvent> =
+        decode(send("work_task_events", encode(WorkTaskEventsBody(taskId, limit))), ListSerializer(WorkTaskEvent.serializer()))
+
+    /** How many tasks need the user (not archived, not put aside). */
+    suspend fun workTaskAttentionCount(): Long =
+        decode(send("work_task_attention_count", encode(EmptyBody)), Long.serializer())
+
+    suspend fun workTaskChangedFiles(id: Int): List<WorkTaskChangedFile> =
+        decode(send("work_task_changed_files", encode(IdBody(id))), ListSerializer(WorkTaskChangedFile.serializer()))
+
+    /** Unified diff of the worktree vs the task's base — one [file], or all of them. */
+    suspend fun workTaskDiff(id: Int, file: String? = null): String =
+        decodeBareString(send("work_task_diff", encode(WorkTaskDiffBody(id, file))))
+
+    suspend fun workTaskTemplateList(): List<WorkTaskTemplate> =
+        decode(send("work_task_template_list", encode(EmptyBody)), ListSerializer(WorkTaskTemplate.serializer()))
+
+    suspend fun workTaskCreate(draft: WorkTaskDraftBody): WorkTask =
+        decode(send("work_task_create", encode(WorkTaskCreateBody(draft))), WorkTask.serializer())
+
+    suspend fun workTaskUpdate(body: WorkTaskUpdateBody): WorkTask =
+        decode(send("work_task_update", encode(body)), WorkTask.serializer())
+
+    suspend fun workTaskDelete(id: Int, deleteWorktree: Boolean) {
+        send("work_task_delete", encode(WorkTaskDeleteBody(id, deleteWorktree)))
+    }
+
+    suspend fun workTaskReorder(folderId: Int, orderedIds: List<Int>) {
+        send("work_task_reorder", encode(WorkTaskReorderBody(folderId, orderedIds)))
+    }
+
+    /** Plan a to-do's start ([scheduledAt] an RFC 3339 instant), or clear it with null —
+     *  sent as an explicit `"scheduledAt": null`. */
+    suspend fun workTaskSchedule(id: Int, scheduledAt: String?) {
+        send("work_task_schedule", encode(workTaskScheduleBody(id, scheduledAt)))
+    }
+
+    suspend fun workTaskStart(id: Int) {
+        send("work_task_start", encode(IdBody(id)))
+    }
+
+    suspend fun workTaskCancel(body: WorkTaskCancelBody) {
+        send("work_task_cancel", encode(body))
+    }
 
     // endregion
 
