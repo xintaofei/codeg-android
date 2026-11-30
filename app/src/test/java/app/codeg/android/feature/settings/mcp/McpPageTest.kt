@@ -534,4 +534,37 @@ class McpPageTest {
         assertEquals(setOf(McpRowKey("codex", "github")), problem.observed.keys)
         assertTrue(applies().isEmpty())
     }
+
+    @Test
+    fun `keeping my version over a visible change does not also accept the file's new hash`() = runTest {
+        // One desktop edit: Claude's `github` gets a timeout (visible) AND the file's hash moves
+        // — perhaps with a shadowed `github` the page cannot show.
+        var edited = false
+        val both = McpFixtures.inventory
+            .replaceFirst("\"extra\":{\"alwaysAllow\":[\"read\"]}", "\"extra\":{\"alwaysAllow\":[\"read\"],\"tool_timeout_sec\":30}")
+            .replace("\"basis\":\"aaa\"", "\"basis\":\"aaa7\"")
+        answers["$a mcp_inventory"] = mutableListOf({ HttpStatusCode.OK to if (edited) both else McpFixtures.inventory })
+        answer(a, "mcp_apply", preflight())
+        versions[conn(a).identity] = "0.50.1"
+        val h = Harness(this, conn(a))
+        val st = loaded(h)
+        val dialog = h.page.openRemove(st.generation, "github")!!
+        edited = true
+        h.page.reload()
+        until("the edit") { h.page.state.value.model?.inventory?.agents?.first()?.config?.basis == "aaa7" }
+        h.page.review(dialog.id, McpDialogInput.Remove(listOf("claude_code")))
+        until("the first stop") { h.page.state.value.dialog?.flow?.problem != null }
+        assertTrue(!(h.page.state.value.dialog!!.flow.problem as McpInputProblem.Conflict).hidden)
+        h.page.keepMine(dialog.id)
+        h.page.review(dialog.id, McpDialogInput.Remove(listOf("claude_code")))
+        // Counterfactual: accepting the visible change used to accept the hash too, and the
+        // remove went out deleting the shadowed definition with it.
+        until("the second stop") { (h.page.state.value.dialog?.flow?.problem as? McpInputProblem.Conflict)?.hidden == true }
+        assertTrue(applies().isEmpty())
+        // Its own acknowledgement, then the remove goes ahead.
+        h.page.keepMine(dialog.id)
+        h.page.review(dialog.id, McpDialogInput.Remove(listOf("claude_code")))
+        until("the review") { h.page.state.value.dialog?.flow?.step == McpFlowStep.REVIEW }
+        assertEquals(1, applies().size)
+    }
 }

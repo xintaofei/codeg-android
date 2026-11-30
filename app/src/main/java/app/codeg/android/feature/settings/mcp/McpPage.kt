@@ -592,7 +592,9 @@ class McpPage(
                 }
                 if (!dialog.create) editorDrift(dialog.snapshot, model.server(key))?.let { drift ->
                     val observed = dialog.snapshot.keys.associate { agent -> McpRowKey(agent, key) to entriesAt(model, agent, key) }
-                    return problem(McpInputProblem.Drift(drift, observed, dialog.snapshot.keys.associateWith { pinOf(model, it) }))
+                    // Accepting the redefinition accepts the entries only — never the file's hash,
+                    // whose change (a shadowed definition alongside) is its own question below.
+                    return problem(McpInputProblem.Drift(drift, observed))
                 }
                 val targets = input.targets.distinct().filter { editorTargetBlock(model, it, definition.mcpTransport, key, editing = !dialog.create) == null }
                 if (targets.isEmpty()) return problem(McpInputProblem.NoTargets)
@@ -631,8 +633,9 @@ class McpPage(
             }
             if (changed.isNotEmpty()) {
                 val observed = changed.associate { McpRowKey(it.agent, it.key) to entriesAt(model, it.agent, it.key) }
-                val agents = changed.map { it.agent }.distinct()
-                return problem(McpInputProblem.Conflict(agents, observed, agents.associateWith { pinOf(model, it) }))
+                // A visible change only: keeping my version accepts these entries, not the files'
+                // new hashes — a hidden change that came with them is asked about on its own.
+                return problem(McpInputProblem.Conflict(changed.map { it.agent }.distinct(), observed))
             }
             // A destructive op (a remove, a set replacing an entry) is pinned to the file the
             // dialog decided on: ANY move of the target agent's file hash since then needs the
@@ -684,8 +687,7 @@ class McpPage(
                 val drift = if (editor != null && !editor.create) editorDrift(editor.snapshot, fresh?.server(editor.key)) else null
                 if (drift != null) {
                     val observed = fresh?.let { m -> editor!!.snapshot.keys.associate { agent -> McpRowKey(agent, editor.key) to entriesAt(m, agent, editor.key) } }.orEmpty()
-                    val pins = fresh?.let { m -> editor!!.snapshot.keys.associateWith { pinOf(m, it) } }.orEmpty()
-                    setFlow(s, id) { it.copy(step = McpFlowStep.INPUT, problem = McpInputProblem.Drift(drift, observed, pins)) }
+                    setFlow(s, id) { it.copy(step = McpFlowStep.INPUT, problem = McpInputProblem.Drift(drift, observed)) }
                     return@launch
                 }
                 val input = flow.input ?: return@launch
