@@ -61,9 +61,14 @@ fun WorkTask.storedWritebackDrafts(): Map<Int, String> =
 /**
  * The thread comment of a forge-sourced task, as an acceptance dialog edits it: whether one is
  * posted when the task finishes, and the reply for each item. Sent before every acceptance of
- * such a task (`work_task_set_writeback`, with the round shown) — but only what the user
- * changed: the switch and each reply left alone go back as the server has them now, and one the
- * user changed that was changed elsewhere since stops the acceptance instead of overwriting it.
+ * such a task (`work_task_set_writeback`, with the round shown).
+ *
+ * What goes out is only ever what the dialog shows: the switch and replies as the user left
+ * them over the values it was opened on ([openedEnabled], [openedDrafts]). If the server's
+ * comment differs from those at confirmation — the desktop saved another answer in the same
+ * round — nothing is written: [body] throws [WritebackChangedException] carrying this comment
+ * rebuilt on the server's values (the user's edits kept where the server did not change that
+ * reply), for the user to look at and confirm again.
  */
 data class WritebackDraft(
     val items: List<SourceItem>,
@@ -78,25 +83,48 @@ data class WritebackDraft(
 
     fun withDraft(number: Int, text: String) = copy(drafts = drafts + (number to text), touchedItems = touchedItems + number)
 
-    /** `work_task_set_writeback` over [fresh] for the round [shown] was opened on. */
-    fun body(shown: WorkTask, fresh: WorkTask): WorkTaskSetWritebackBody {
+    private fun numbers(): List<Int> = items.mapNotNull { it.number }
+
+    /** Whether the server's comment on [fresh] is still the one this dialog was opened on. */
+    fun matches(fresh: WorkTask): Boolean {
         val freshDrafts = fresh.storedWritebackDrafts()
-        val drifted = (touchedEnabled && fresh.writebackEnabled != openedEnabled) ||
-            touchedItems.any { freshDrafts[it] != openedDrafts[it] }
-        if (drifted) throw TaskChangedElsewhereException(setOf(TaskSnapshotField.EDITED_FIELDS))
-        val kept = LinkedHashMap<String, String>()
-        for (item in items) {
-            val n = item.number ?: continue
-            val text = (if (n in touchedItems) drafts[n] else freshDrafts[n])?.trim()
-            if (!text.isNullOrEmpty()) kept[n.toString()] = text
-        }
-        return WorkTaskSetWritebackBody(
-            id = shown.id,
-            runSeq = shown.runSeq,
-            writeback = if (touchedEnabled) enabled else fresh.writebackEnabled,
-            drafts = kept,
+        return fresh.writebackEnabled == openedEnabled && numbers().all { freshDrafts[it] == openedDrafts[it] }
+    }
+
+    /** This comment over [fresh]'s values: the server's wherever it changed, the user's edits elsewhere. */
+    fun rebasedOn(fresh: WorkTask): WritebackDraft {
+        val freshDrafts = fresh.storedWritebackDrafts()
+        val keepEnabled = touchedEnabled && fresh.writebackEnabled == openedEnabled
+        val keptItems = touchedItems.filter { freshDrafts[it] == openedDrafts[it] }.toSet()
+        val shown = numbers().mapNotNull { n -> (if (n in keptItems) drafts[n] else freshDrafts[n])?.let { n to it } }.toMap()
+        return copy(
+            openedEnabled = fresh.writebackEnabled,
+            openedDrafts = freshDrafts,
+            enabled = if (keepEnabled) enabled else fresh.writebackEnabled,
+            drafts = shown,
+            touchedEnabled = keepEnabled,
+            touchedItems = keptItems,
         )
     }
+
+    /** `work_task_set_writeback` for the round [shown] was opened on, after checking [fresh] still holds what was shown. */
+    fun body(shown: WorkTask, fresh: WorkTask): WorkTaskSetWritebackBody {
+        if (!matches(fresh)) throw WritebackChangedException(rebasedOn(fresh))
+        val kept = LinkedHashMap<String, String>()
+        for (n in numbers()) {
+            val text = drafts[n]?.trim()
+            if (!text.isNullOrEmpty()) kept[n.toString()] = text
+        }
+        return WorkTaskSetWritebackBody(id = shown.id, runSeq = shown.runSeq, writeback = enabled, drafts = kept)
+    }
+
+    /**
+     * After this comment was saved (and the acceptance that followed failed): the server's
+     * stored values — [saved], re-read, as the server normalized them — are the new baseline,
+     * so a retry does not take its own save for a change made elsewhere. The form stays as typed.
+     */
+    fun savedAs(saved: WorkTask): WritebackDraft =
+        copy(openedEnabled = saved.writebackEnabled, openedDrafts = saved.storedWritebackDrafts())
 
     companion object {
         /** The comment of [task], or null when it came from no issue or pull request (no thread). */
@@ -107,6 +135,18 @@ data class WritebackDraft(
     }
 }
 
+/** The thread comment changed on the server since it was shown; [updated] shows the server's. Nothing was written. */
+class WritebackChangedException(val updated: WritebackDraft) : IllegalStateException("The thread comment changed elsewhere")
+
+/**
+ * Where a delivery goes, or what it would commit, changed since the dialog showed it: [leftovers]
+ * / [remote] are what the server reports now (null: that part is unchanged). Nothing was written.
+ */
+class DeliveryChangedException(
+    val leftovers: List<app.codeg.android.core.model.WorkTaskUncommittedFile>?,
+    val remote: RemoteRead?,
+) : IllegalStateException("The delivery's destination or files changed")
+
 /** How a delivery dialog reads the project's `origin` (an ordinary task's first delivery only). */
 sealed interface RemoteRead {
     data object NotNeeded : RemoteRead
@@ -114,3 +154,20 @@ sealed interface RemoteRead {
     data class Ready(val remote: app.codeg.android.core.model.ForgeRemote?) : RemoteRead
     data object Failed : RemoteRead
 }
+
+/** What a delivery dialog read of the worktree's uncommitted files. */
+sealed interface FilesRead {
+    /** No worktree: nothing to commit, nothing to read. */
+    data object NotNeeded : FilesRead
+    data object Loading : FilesRead
+    data class Ready(val files: List<app.codeg.android.core.model.WorkTaskUncommittedFile>) : FilesRead
+    data class Failed(val error: Throwable) : FilesRead
+}
+
+/** The same destination: the repository and forge a push would go to (the web origin aside). */
+fun sameDestination(a: app.codeg.android.core.model.ForgeRemote?, b: app.codeg.android.core.model.ForgeRemote?): Boolean =
+    a?.serverHost == b?.serverHost && a?.ownerRepo == b?.ownerRepo && a?.provider == b?.provider && a?.supported == b?.supported
+
+/** The same files to commit, in whatever order git listed them. */
+fun sameFiles(a: List<app.codeg.android.core.model.WorkTaskUncommittedFile>, b: List<app.codeg.android.core.model.WorkTaskUncommittedFile>): Boolean =
+    a.toSet() == b.toSet()

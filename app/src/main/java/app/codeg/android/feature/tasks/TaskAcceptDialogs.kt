@@ -2,6 +2,7 @@ package app.codeg.android.feature.tasks
 
 import androidx.annotation.StringRes
 import androidx.compose.foundation.background
+import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -71,6 +72,7 @@ internal fun RestartDialog(d: TaskDialog.Restart, writes: TaskWrites) {
                     minLines = 3,
                     modifier = Modifier.fillMaxWidth(),
                 )
+                ImageAttachRow(d.images, d.preparing, d.imagesTrimmed, !d.sending, writes::removeDialogImage, writes::attachDialogImages)
                 if (d.offerSession) {
                     Text(stringResource(R.string.board_requeue_session_label), color = colors.textTertiary, fontSize = 12.sp)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -94,7 +96,8 @@ internal fun RestartDialog(d: TaskDialog.Restart, writes: TaskWrites) {
         confirmButton = {
             ConfirmButtons(
                 d.sending,
-                stringResource(
+                enabled = d.canConfirm,
+                confirm = stringResource(
                     when {
                         d.duplicate != null -> R.string.board_restart_anyway
                         retry -> R.string.board_action_retry
@@ -153,6 +156,7 @@ internal fun FollowUpDialog(d: TaskDialog.FollowUp, writes: TaskWrites) {
                     minLines = 3,
                     modifier = Modifier.fillMaxWidth(),
                 )
+                ImageAttachRow(d.images, d.preparing, d.imagesTrimmed, !d.sending, writes::removeDialogImage, writes::attachDialogImages)
                 DialogError(d.error)
             }
         },
@@ -256,6 +260,7 @@ internal fun CompleteDialog(d: TaskDialog.Complete, writes: TaskWrites) {
                     }
                 }
                 WritebackSection(d.writeback, d.sending) { w -> writes.editDialog { (it as? TaskDialog.Complete)?.let { c -> c.copy(writeback = w(c.writeback)) } ?: it } }
+                DialogError(d.error)
             }
         },
         confirmButton = { ConfirmButtons(d.sending, stringResource(R.string.board_complete_submit), enabled = d.canConfirm, onConfirm = writes::confirmDialog) },
@@ -389,6 +394,14 @@ internal fun DeliverPrDialog(d: TaskDialog.DeliverPr, writes: TaskWrites) {
                 if (!d.markDone) {
                     Text(stringResource(if (mr) R.string.board_deliver_keep_open_hint_mr else R.string.board_deliver_keep_open_hint), color = colors.textTertiary, fontSize = 12.sp)
                 }
+                when (val f = d.files) {
+                    FilesRead.Loading -> Hint(stringResource(R.string.board_deliver_files_loading))
+                    is FilesRead.Failed -> {
+                        Text(stringResource(R.string.board_deliver_files_failed, taskErrorText(LocalContext.current, f.error)), color = colors.danger, fontSize = 13.sp)
+                        TextButton(onClick = writes::retryUncommittedFiles, enabled = !d.sending) { Text(stringResource(R.string.common_retry)) }
+                    }
+                    else -> Unit
+                }
                 val leftovers = d.leftovers
                 if (!leftovers.isNullOrEmpty()) {
                     Column(
@@ -435,5 +448,81 @@ internal fun DeliverPrDialog(d: TaskDialog.DeliverPr, writes: TaskWrites) {
             )
         },
         dismissButton = { DismissButton(d.sending, writes) },
+    )
+}
+
+/**
+ * Images on a note or a description: a chip per image (removable), "attach", a spinner while
+ * picked ones are prepared and a line when some were left out. [onPrepare] gets how many were
+ * picked and the work that turns them into blocks — run by the view model, off the UI, so a
+ * rotation keeps them; downscaled like a chat's attachments, within the same caps.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun ImageAttachRow(
+    images: List<kotlinx.serialization.json.JsonObject>,
+    preparing: Int,
+    trimmed: Boolean,
+    enabled: Boolean,
+    onRemove: (Int) -> Unit,
+    onPrepare: (Int, suspend () -> List<kotlinx.serialization.json.JsonObject>) -> Unit,
+) {
+    val colors = CodegTheme.colors
+    val resolver = LocalContext.current.applicationContext.contentResolver
+    val prep = app.codeg.android.feature.sessiondetail.AttachmentPrep
+    val pick = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.PickMultipleVisualMedia(app.codeg.android.feature.sessiondetail.AttachmentPrep.MAX_COUNT),
+    ) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        onPrepare(uris.size) { uris.mapNotNull { prep.fromUri(it, resolver) }.map { DescriptionBlocks.image(it.base64, it.mimeType) } }
+    }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        images.forEachIndexed { i, _ ->
+            androidx.compose.material3.InputChip(
+                selected = false,
+                onClick = {},
+                enabled = enabled,
+                label = { Text(stringResource(R.string.board_editor_image, i + 1)) },
+                trailingIcon = {
+                    androidx.compose.material3.IconButton(onClick = { onRemove(i) }, enabled = enabled) {
+                        androidx.compose.material3.Icon(
+                            androidx.compose.material.icons.Icons.Rounded.Clear,
+                            stringResource(R.string.board_editor_image_remove),
+                            tint = colors.textTertiary,
+                        )
+                    }
+                },
+            )
+        }
+        if (preparing > 0) androidx.compose.material3.CircularProgressIndicator(Modifier.padding(4.dp), strokeWidth = 2.dp)
+        TextButton(
+            onClick = { pick.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+            enabled = enabled && images.size < app.codeg.android.feature.sessiondetail.AttachmentPrep.MAX_COUNT,
+        ) { Text(stringResource(R.string.board_editor_attach_image)) }
+    }
+    if (preparing > 0) Text(stringResource(R.string.board_editor_images_preparing), color = colors.textTertiary, fontSize = 12.sp)
+    if (trimmed) Text(stringResource(R.string.board_editor_images_too_large), color = colors.danger, fontSize = 12.sp)
+}
+
+/** A bulk confirmation: start all / archive all, with the count. */
+@Composable
+internal fun BulkDialog(b: BulkConfirm, writes: TaskWrites) {
+    val colors = CodegTheme.colors
+    val n = b.tasks.size
+    val start = b is BulkConfirm.StartAll
+    AlertDialog(
+        onDismissRequest = writes::dismissBulk,
+        containerColor = colors.bgElevated,
+        title = {
+            Text(
+                androidx.compose.ui.res.pluralStringResource(if (start) R.plurals.board_start_all_confirm else R.plurals.board_archive_all_confirm, n, n),
+                color = colors.textPrimary,
+            )
+        },
+        text = { Hint(stringResource(if (start) R.string.board_start_all_body else R.string.board_archive_all_body)) },
+        confirmButton = {
+            ConfirmButtons(b.sending, stringResource(if (start) R.string.board_action_start_all else R.string.board_action_archive_all), onConfirm = writes::confirmBulk)
+        },
+        dismissButton = { TextButton(onClick = writes::dismissBulk, enabled = !b.sending) { Text(stringResource(R.string.common_cancel)) } },
     )
 }

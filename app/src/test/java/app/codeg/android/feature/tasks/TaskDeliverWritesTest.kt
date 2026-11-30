@@ -141,7 +141,7 @@ class TaskDeliverWritesTest {
     }
 
     @Test
-    fun `a reply the user edited that the desktop changed since stops the delivery before anything is sent`() = runTest {
+    fun `a comment the desktop changed since it was shown is not written - the dialog shows the server's and asks again`() = runTest {
         val h = harness("0.50.1")
         server.answer("work_task_get", json(prTask.copy(writebackDrafts = mapOf("12" to "Desktop's reply"))))
         server.answer("work_task_set_writeback", "null")
@@ -149,10 +149,116 @@ class TaskDeliverWritesTest {
         deliver(h, this, prTask) { it.copy(writeback = it.writeback!!.withDraft(12, "phone reply")) }
         assertTrue(server.sentTo("work_task_set_writeback").isEmpty())
         assertTrue(server.sentTo("work_task_deliver_pr").isEmpty())
-        assertEquals(TaskNotice.ChangedElsewhere, h.notices.single())
-        // Untouched, the desktop's newer reply is what goes back.
-        deliver(h, this, prTask)
+        val kept = h.writes.dialog.value as TaskDialog.DeliverPr
+        assertTrue(kept.error is WritebackChangedException)
+        // The server's reply is what is shown now (the phone's edit was to the same reply).
+        assertEquals("Desktop's reply", kept.writeback!!.drafts[12])
+        assertTrue(h.notices.isEmpty())
+        // Confirmed again, what is on screen goes out.
+        h.writes.confirmDialog()
+        settle(this)
         assertTrue(server.sentTo("work_task_set_writeback").single().body.contains("Desktop's reply"))
+        assertEquals(1, server.sentTo("work_task_deliver_pr").size)
+    }
+
+    @Test
+    fun `a switch the desktop turned on since is shown before anything is posted, even untouched here`() = runTest {
+        val h = harness("0.50.1")
+        val off = prTask.copy(sourceMeta = JsonObject(prTask.sourceMeta!! + ("writeback" to JsonPrimitive(false))))
+        server.answer("work_task_get", json(prTask))
+        server.answer("work_task_set_writeback", "null")
+        server.answer("work_task_deliver_pr", "\"u\"")
+        deliver(h, this, off)
+        assertTrue(server.sent.none { it.path == "work_task_set_writeback" || it.path == "work_task_deliver_pr" })
+        val kept = h.writes.dialog.value as TaskDialog.DeliverPr
+        assertTrue(kept.writeback!!.enabled)
+    }
+
+    @Test
+    fun `a delivery that fails after its comment saved keeps the form, and the retry is not taken for a change elsewhere`() = runTest {
+        val h = harness("0.50.1")
+        val saved = prTask.copy(writebackDrafts = mapOf("12" to "Rewritten reply"))
+        // The guard's read, the re-read after the failure, the retry's read.
+        server.answer("work_task_get", json(prTask), json(saved))
+        server.answer("work_task_set_writeback", "null")
+        server.answer("work_task_deliver_pr", PanelServer.dbError("validation error: push rejected"), "\"u\"")
+        deliver(h, this, prTask) { it.copy(writeback = it.writeback!!.withDraft(12, "Rewritten reply  ")) }
+        val kept = h.writes.dialog.value as TaskDialog.DeliverPr
+        assertTrue(kept.error is app.codeg.android.core.network.ApiError)
+        assertEquals("Rewritten reply  ", kept.writeback!!.drafts[12])
+        h.writes.confirmDialog()
+        settle(this)
+        assertEquals(2, server.sentTo("work_task_set_writeback").size)
+        assertEquals(2, server.sentTo("work_task_deliver_pr").size)
+        assertNull(h.writes.dialog.value)
+    }
+
+    @Test
+    fun `a complete whose comment failed to save keeps the typed reply`() = runTest {
+        val h = harness("0.50.1")
+        val empty = prTask.copy(sourceKind = "forge_issue", filesChanged = 0)
+        server.answer("work_task_get", json(empty))
+        server.answer("work_task_set_writeback", PanelServer.dbError("validation error: the task changed since this dialog opened"))
+        h.writes.requestComplete(empty)
+        settle(this)
+        h.writes.editDialog { (it as TaskDialog.Complete).copy(writeback = it.writeback!!.withDraft(12, "typed")) }
+        h.writes.confirmDialog()
+        settle(this)
+        assertTrue(server.sentTo("work_task_complete").isEmpty())
+        val kept = h.writes.dialog.value as TaskDialog.Complete
+        assertEquals("typed", kept.writeback!!.drafts[12])
+        assertTrue(kept.error != null)
+    }
+
+    @Test
+    fun `the uncommitted-files check must answer before the delivery can be confirmed, and a failed one can be retried`() = runTest {
+        val h = harness("0.50.1")
+        server.answer("work_task_uncommitted_files", null, "[]")
+        h.writes.requestDeliver(prTask)
+        settle(this)
+        val failed = h.writes.dialog.value as TaskDialog.DeliverPr
+        assertTrue(failed.files is FilesRead.Failed)
+        assertFalse(failed.canConfirm)
+        h.writes.retryUncommittedFiles()
+        settle(this)
+        assertTrue(h.writes.dialog.value!!.canConfirm)
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>().also { server.gates["work_task_uncommitted_files"] = it }
+        h.writes.dismissDialog()
+        h.writes.requestDeliver(prTask)
+        settle(this)
+        assertFalse(h.writes.dialog.value!!.canConfirm)
+        gate.complete(Unit)
+        settle(this)
+        assertTrue(h.writes.dialog.value!!.canConfirm)
+    }
+
+    @Test
+    fun `files the agent left since the dialog opened, or another origin, are shown before anything is written`() = runTest {
+        val h = harness("0.50.1")
+        server.answer("work_task_get", json(prTask))
+        server.answer("work_task_uncommitted_files", "[]", """[{"file":"new.kt","status":"A"}]""")
+        server.answer("work_task_set_writeback", "null")
+        server.answer("work_task_deliver_pr", "\"u\"")
+        deliver(h, this, prTask)
+        assertTrue(server.sent.none { it.path == "work_task_set_writeback" || it.path == "work_task_deliver_pr" })
+        val kept = h.writes.dialog.value as TaskDialog.DeliverPr
+        assertTrue(kept.error is DeliveryChangedException)
+        assertEquals(listOf("new.kt"), kept.leftovers!!.map { it.file })
+        assertTrue(kept.commits)
+
+        server.sent.clear()
+        h.writes.dismissDialog()
+        val first = ordinary.copy(delivery = null)
+        server.answer("work_task_get", json(first))
+        server.answer("work_task_uncommitted_files", "[]")
+        val a = """{"server_host":"github.com","owner_repo":"o/r","remote_url":"x","provider":"github","supported":true}"""
+        val b = """{"server_host":"github.com","owner_repo":"o/fork","remote_url":"y","provider":"github","supported":true}"""
+        server.answer("folder_forge_remote", a, b)
+        h.writes.onListUpdated(Long.MAX_VALUE, Long.MAX_VALUE)
+        deliver(h, this, first)
+        assertTrue(server.sentTo("work_task_deliver_pr").isEmpty())
+        val moved = h.writes.dialog.value as TaskDialog.DeliverPr
+        assertEquals("o/fork", (moved.remote as RemoteRead.Ready).remote!!.ownerRepo)
     }
 
     @Test

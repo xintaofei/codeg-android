@@ -117,7 +117,7 @@ fun TaskEditorSheet(state: TaskEditorState, writes: TaskWrites, folders: List<Fo
                     minLines = 4,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp),
                 )
-                Attachments(draft, enabled = !state.saving, writes)
+                Attachments(state, enabled = !state.saving, writes)
             } else {
                 Labeled(stringResource(R.string.board_editor_description)) {
                     Text(draft.description.ifBlank { "—" }, color = colors.textPrimary, maxLines = 8)
@@ -148,7 +148,8 @@ fun TaskEditorSheet(state: TaskEditorState, writes: TaskWrites, folders: List<Fo
                 TextButton(onClick = writes::dismissEditor, enabled = !state.saving) { Text(stringResource(R.string.common_cancel)) }
                 Button(
                     onClick = writes::saveEditor,
-                    enabled = !state.saving && !state.conflict && writes.writable() == app.codeg.android.core.data.CapabilityState.SUPPORTED,
+                    enabled = !state.saving && !state.conflict && state.preparingImages == 0 && !draft.imagesToReview &&
+                        writes.writable() == app.codeg.android.core.data.CapabilityState.SUPPORTED,
                     colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
                 ) {
                     if (state.saving) CircularProgressIndicator(Modifier.padding(2.dp).heightIn(max = 16.dp), strokeWidth = 2.dp, color = colors.onAccent)
@@ -245,7 +246,10 @@ private fun Templates(state: TaskEditorState, writes: TaskWrites) {
         TextButton(onClick = { shown = !shown; if (shown && state.templates == null) writes.loadTemplates() }, enabled = !state.saving) {
             Text(stringResource(R.string.board_editor_templates))
         }
-        TextButton(onClick = { writes.saveTemplate() }, enabled = !busy && writes.writable() == app.codeg.android.core.data.CapabilityState.SUPPORTED) {
+        TextButton(
+            onClick = { writes.saveTemplate() },
+            enabled = !busy && state.preparingImages == 0 && !state.draft.imagesToReview && writes.writable() == app.codeg.android.core.data.CapabilityState.SUPPORTED,
+        ) {
             Text(stringResource(R.string.board_editor_template_save))
         }
         if (state.templateBusy) CircularProgressIndicator(Modifier.heightIn(max = 16.dp), strokeWidth = 2.dp)
@@ -300,69 +304,26 @@ private fun Templates(state: TaskEditorState, writes: TaskWrites) {
     }
 }
 
-/**
- * The description's images: the stored ones and any picked here, each removable, plus "attach".
- * Picked images are downscaled and encoded like a chat's (`AttachmentPrep`), within the same caps.
- */
-@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+/** The description's images: the stored ones and any picked here, each removable, plus "attach". */
 @Composable
-private fun Attachments(draft: TaskDraft, enabled: Boolean, writes: TaskWrites) {
-    val colors = CodegTheme.colors
-    val context = LocalContext.current
-    val scope = androidx.compose.runtime.rememberCoroutineScope()
-    var tooMuch by remember { mutableStateOf(false) }
-    val pick = androidx.activity.compose.rememberLauncherForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.PickMultipleVisualMedia(app.codeg.android.feature.sessiondetail.AttachmentPrep.MAX_COUNT),
-    ) { uris ->
-        if (uris.isEmpty()) return@rememberLauncherForActivityResult
-        scope.launch {
-            val prepared = uris.mapNotNull { app.codeg.android.feature.sessiondetail.AttachmentPrep.fromUri(it, context.contentResolver) }
-            val added = prepared.map { DescriptionBlocks.image(it.base64, it.mimeType) }
-            // Over the caps: keep what fits, and say so.
-            var trimmed = prepared.size < uris.size
-            writes.updateDraft { d ->
-                val all = d.images + added
-                val fit = fitImages(all)
-                trimmed = trimmed || fit.size < all.size
-                d.withImages(fit)
-            }
-            tooMuch = trimmed
+private fun Attachments(state: TaskEditorState, enabled: Boolean, writes: TaskWrites) {
+    val draft = state.draft
+    ImageAttachRow(
+        images = draft.images,
+        preparing = state.preparingImages,
+        trimmed = state.imagesTrimmed,
+        enabled = enabled,
+        onRemove = { i -> writes.updateDraft { d -> d.withImages(d.images.filterIndexed { j, _ -> j != i }) } },
+        onPrepare = writes::attachEditorImages,
+    )
+    if (draft.imagesToReview) {
+        val colors = CodegTheme.colors
+        Column(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(colors.textTertiary.copy(alpha = 0.10f)).padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(stringResource(R.string.board_editor_images_review), color = colors.textPrimary, fontSize = 13.sp)
+            OutlinedButton(onClick = { writes.updateDraft { it.imagesReviewed() } }, enabled = enabled) { Text(stringResource(R.string.board_editor_images_review_ok)) }
         }
     }
-    androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        draft.images.forEachIndexed { i, _ ->
-            androidx.compose.material3.InputChip(
-                selected = false,
-                onClick = {},
-                enabled = enabled,
-                label = { Text(stringResource(R.string.board_editor_image, i + 1)) },
-                trailingIcon = {
-                    IconButton(onClick = { writes.updateDraft { d -> d.withImages(d.images.filterIndexed { j, _ -> j != i }) } }, enabled = enabled) {
-                        Icon(androidx.compose.material.icons.Icons.Rounded.Close, stringResource(R.string.board_editor_image_remove), tint = colors.textTertiary)
-                    }
-                },
-            )
-        }
-        TextButton(
-            onClick = { pick.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-            enabled = enabled && draft.images.size < app.codeg.android.feature.sessiondetail.AttachmentPrep.MAX_COUNT,
-        ) { Text(stringResource(R.string.board_editor_attach_image)) }
-    }
-    if (tooMuch) Text(stringResource(R.string.board_editor_images_too_large), color = colors.danger, fontSize = 12.sp)
-}
-
-/** The leading images that fit the caps of one request: the count, and the bytes picked here. */
-internal fun fitImages(images: List<JsonObject>): List<JsonObject> {
-    val prep = app.codeg.android.feature.sessiondetail.AttachmentPrep
-    var bytes = 0L
-    val out = ArrayList<JsonObject>()
-    for (img in images) {
-        if (out.size >= prep.MAX_COUNT) break
-        val data = (img["data"] as? JsonPrimitive)?.contentOrNull
-        val size = data?.let { it.length.toLong() * 3 / 4 } ?: 0L
-        if (bytes + size > prep.MAX_TOTAL_BYTES) break
-        bytes += size
-        out += img
-    }
-    return out
 }

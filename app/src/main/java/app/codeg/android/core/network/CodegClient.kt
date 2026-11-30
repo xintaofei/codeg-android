@@ -763,6 +763,12 @@ class CodegClient(
         send("work_task_cancel", encode(body))
     }
 
+    /** Claim every unplanned to-do of [folderId] (null: of every project); how many were claimed. */
+    suspend fun workTaskStartAll(folderId: Int?): Int {
+        val body = JsonObject(mapOf("folderId" to (folderId?.let(::JsonPrimitive) ?: JsonNull)))
+        return decode(send("work_task_start_all", CodegJson.request.encodeToString(JsonObject.serializer(), body), timeoutMillis = DISPATCH_TIMEOUT_MS), Int.serializer())
+    }
+
     /** failed → queued, with an optional note (and, after a confirm, past the duplicate-source guard). */
     suspend fun workTaskRetry(body: WorkTaskRestartBody) {
         send("work_task_retry", encode(body), timeoutMillis = DISPATCH_TIMEOUT_MS)

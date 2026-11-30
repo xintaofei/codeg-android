@@ -206,6 +206,11 @@ fun showTaskNotice(context: Context, notice: TaskNotice) {
         TaskNotice.NoConversation -> context.getString(R.string.board_conversation_none)
         is TaskNotice.Failed -> taskErrorText(context, notice.error)
         TaskNotice.MergeQueued -> context.getString(R.string.board_merge_queued_toast)
+        is TaskNotice.StartedAll -> context.resources.getQuantityString(R.plurals.board_started_all, notice.count, notice.count)
+        is TaskNotice.ArchivedAll -> listOfNotNull(
+            context.resources.getQuantityString(R.plurals.board_archived_all, notice.count, notice.count),
+            notice.skipped.takeIf { it > 0 }?.let { context.resources.getQuantityString(R.plurals.board_bulk_skipped, it, it) },
+        ).joinToString(" ")
         is TaskNotice.Delivered -> context.getString(
             when {
                 notice.pushBack -> if (notice.mergeRequests) R.string.board_deliver_back_done_mr else R.string.board_deliver_back_done
@@ -218,5 +223,9 @@ fun showTaskNotice(context: Context, notice: TaskNotice) {
 }
 
 /** A board error in the app's words where it has them. */
-fun taskErrorText(context: Context, error: Throwable): String =
-    if (error is TaskChangedElsewhereException) context.getString(R.string.board_changed_elsewhere) else error.userMessage(context)
+fun taskErrorText(context: Context, error: Throwable): String = when (error) {
+    is TaskChangedElsewhereException -> context.getString(R.string.board_changed_elsewhere)
+    is WritebackChangedException -> context.getString(R.string.board_thread_comment_changed)
+    is DeliveryChangedException -> context.getString(R.string.board_deliver_changed)
+    else -> error.userMessage(context)
+}

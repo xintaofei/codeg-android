@@ -83,7 +83,14 @@ data class TaskDraft(
     val templateBlocks: JsonArray? = null,
     /** The description's images, raw `image` blocks: the stored ones, then any picked here. */
     val images: List<JsonObject> = emptyList(),
+    /**
+     * A reload merged this draft's image changes with ones made elsewhere: the user looks at the
+     * result ([imagesReviewed]) before it can be saved.
+     */
+    val imagesToReview: Boolean = false,
 ) {
+    fun imagesReviewed() = copy(imagesToReview = false)
+
     val isEdit: Boolean get() = original != null
 
     /**
@@ -142,6 +149,7 @@ data class TaskDraft(
 
     /** Why it cannot be saved, or null. */
     fun problem(): DraftProblem? = when {
+        imagesToReview -> DraftProblem.IMAGES_TO_REVIEW
         title.isBlank() -> DraftProblem.TITLE
         !hasPrompt() -> DraftProblem.DESCRIPTION
         folderId == null -> DraftProblem.FOLDER
@@ -162,7 +170,17 @@ data class TaskDraft(
         if (DraftField.DESCRIPTION in touched && next.descriptionEditable) {
             next = next.withDescription(description).copy(templateBlocks = templateBlocks)
         }
-        if (DraftField.ATTACHMENTS in touched && next.descriptionEditable) next = next.withImages(images)
+        // The phone's image changes are re-applied to the fresh list — its removals taken out, its
+        // additions put after — so an image the desktop added meanwhile stays. When both sides
+        // changed the images, the editor asks for a look before the next save ([imagesToReview]).
+        if (DraftField.ATTACHMENTS in touched && next.descriptionEditable) {
+            val before = DescriptionBlocks.parse(original?.promptBlocks)?.images.orEmpty()
+            val added = images.filter { it !in before }
+            val removed = before.filter { it !in images }
+            val freshImages = next.images
+            val merged = freshImages.filter { it !in removed } + added.filter { it !in freshImages }
+            next = next.withImages(merged).copy(imagesToReview = freshImages != before)
+        }
         if (DraftField.FOLDER in touched && next.folderEditable) folderId?.let { next = next.withFolder(it) }
         if (DraftField.BASE_BRANCH in touched && next.baseBranchEditable) next = next.withBaseBranch(baseBranch)
         if (DraftField.AGENT in touched && !next.agentLocked(selectionReplacesConversation)) next = next.withAgent(agent)
@@ -339,4 +357,25 @@ enum class DraftProblem {
 
     /** The picked project is no longer a live project folder on the server. */
     FOLDER_GONE,
+
+    /** Images were changed here and elsewhere: look at the merged set first. */
+    IMAGES_TO_REVIEW,
+
+    /** Picked images are still being prepared. */
+    IMAGES_PREPARING,
+}
+
+/** The leading images that fit the caps of one request: the count, and the bytes picked here. */
+internal fun fitImages(images: List<JsonObject>): List<JsonObject> {
+    var bytes = 0L
+    val out = ArrayList<JsonObject>()
+    for (img in images) {
+        if (out.size >= app.codeg.android.feature.sessiondetail.AttachmentPrep.MAX_COUNT) break
+        val data = (img["data"] as? JsonPrimitive)?.contentOrNull
+        val size = data?.let { it.length.toLong() * 3 / 4 } ?: 0L
+        if (bytes + size > app.codeg.android.feature.sessiondetail.AttachmentPrep.MAX_TOTAL_BYTES) break
+        bytes += size
+        out += img
+    }
+    return out
 }

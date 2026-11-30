@@ -93,6 +93,8 @@ fun TaskWritesHost(
         is TaskDialog.DeliverPr -> DeliverPrDialog(d, writes)
         null -> Unit
     }
+    val bulk by writes.bulk.collectAsStateWithLifecycle()
+    bulk?.let { BulkDialog(it, writes) }
     val editor by writes.editor.collectAsStateWithLifecycle()
     editor?.let { TaskEditorSheet(it, writes, folders) }
 }

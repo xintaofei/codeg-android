@@ -147,7 +147,15 @@ fun TaskBoardContent(
                     )
                 }
                 PullToRefreshBox(isRefreshing = ui.board.loading, onRefresh = viewModel::refresh, modifier = Modifier.fillMaxSize()) {
-                    Columns(ui, pending, onOpenTask, onAction = { task, action -> dispatchTaskAction(viewModel.writes, task, action, openUrl) }, onMove = viewModel::move)
+                    Columns(
+                        ui, pending, onOpenTask,
+                        onAction = { task, action -> dispatchTaskAction(viewModel.writes, task, action, openUrl) },
+                        onMove = viewModel::move,
+                        onBulk = { col, rows ->
+                            if (col == BoardColumn.TODO) viewModel.writes.requestStartAll(ui.fixedFolderId ?: ui.view.effectiveFolder, rows)
+                            else viewModel.writes.requestArchiveAll(rows)
+                        },
+                    )
                 }
             }
         }
@@ -223,7 +231,10 @@ private fun Toolbar(ui: TaskBoardUi, viewModel: TaskBoardViewModel) {
             }
         }
         IconButton(
-            onClick = { viewModel.settings.open(ui.fixedFolderId ?: ui.view.effectiveFolder ?: GLOBAL_TASK_SETTINGS) },
+            onClick = {
+                val scope = ui.fixedFolderId ?: ui.view.effectiveFolder ?: GLOBAL_TASK_SETTINGS
+                viewModel.settings.open(scope, ui.folders.firstOrNull { it.id == scope }?.defaultAgentType?.wire)
+            },
             enabled = ui.writable == CapabilityState.SUPPORTED,
         ) { Icon(Icons.Rounded.Tune, stringResource(R.string.board_settings_title), tint = colors.textSecondary) }
         Box {
@@ -271,6 +282,7 @@ private fun Columns(
     onOpenTask: (Int) -> Unit,
     onAction: (WorkTask, TaskAction) -> Unit,
     onMove: (WorkTask, Int) -> Unit,
+    onBulk: (BoardColumn, List<WorkTask>) -> Unit,
 ) {
     val colors = CodegTheme.colors
     val wide = LocalConfiguration.current.screenWidthDp >= 720
@@ -280,7 +292,7 @@ private fun Columns(
             columns.forEach { c ->
                 Column(Modifier.weight(1f).fillMaxHeight()) {
                     ColumnHeader(c, ui)
-                    ColumnList(c, ui, pending, onOpenTask, onAction, onMove)
+                    ColumnList(c, ui, pending, onOpenTask, onAction, onMove, onBulk)
                 }
             }
         }
@@ -307,7 +319,7 @@ private fun Columns(
             }
         }
         HorizontalPager(pager, Modifier.fillMaxSize()) { page ->
-            ColumnList(columns[page], ui, pending, onOpenTask, onAction, onMove)
+            ColumnList(columns[page], ui, pending, onOpenTask, onAction, onMove, onBulk)
         }
     }
 }
@@ -333,12 +345,29 @@ private fun ColumnList(
     onOpenTask: (Int) -> Unit,
     onAction: (WorkTask, TaskAction) -> Unit,
     onMove: (WorkTask, Int) -> Unit,
+    onBulk: (BoardColumn, List<WorkTask>) -> Unit,
 ) {
     val colors = CodegTheme.colors
     val rows = ui.view.columns[c].orEmpty()
+    // "Start all" only over the whole to-do column of the scope (no search, any time): it claims
+    // every unplanned to-do there. "Archive all" takes the finished rows shown.
+    val bulk = when {
+        ui.writable != CapabilityState.SUPPORTED -> null
+        c == BoardColumn.TODO && ui.query.isBlank() && ui.filter.time == TaskTimeRange.ALL && startAllTargets(rows).isNotEmpty() ->
+            R.string.board_action_start_all
+        c == BoardColumn.DONE && archiveAllTargets(rows).isNotEmpty() -> R.string.board_action_archive_all
+        else -> null
+    }
     val names = ui.folderNames
     val showFolder = ui.fixedFolderId == null && ui.view.effectiveFolder == null
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (bulk != null) {
+            item("bulk") {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    androidx.compose.material3.TextButton(onClick = { onBulk(c, rows) }) { Text(stringResource(bulk)) }
+                }
+            }
+        }
         if (rows.isEmpty()) {
             item("empty") {
                 Text(

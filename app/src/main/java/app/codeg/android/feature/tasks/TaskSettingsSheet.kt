@@ -200,6 +200,9 @@ private fun SettingsForm(state: TaskSettingsState, draft: TaskSettingsDraft, edi
                 }
             }
         }
+        if (draft.resetsAgentOptions && draft.hasAgentOptions) {
+            Text(stringResource(R.string.board_settings_agent_reset), fontSize = 12.sp, color = colors.danger)
+        }
         Hint(stringResource(R.string.board_settings_agent_frozen_hint))
     }
     SwitchRow(stringResource(R.string.board_settings_auto_process), stringResource(R.string.board_settings_auto_process_hint), draft.bool(SettingKey.AUTO_PROCESS), enabled) { v ->

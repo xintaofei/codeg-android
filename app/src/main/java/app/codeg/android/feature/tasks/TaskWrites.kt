@@ -20,6 +20,7 @@ import app.codeg.android.core.model.WorkTaskReturnBody
 import app.codeg.android.core.model.WorkTaskStatus
 import app.codeg.android.core.model.WorkTaskTemplate
 import app.codeg.android.core.network.CodegClient
+import kotlinx.serialization.json.JsonObject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.BufferOverflow
@@ -71,18 +72,24 @@ sealed interface TaskDialog {
         val note: String = "",
         val continueSession: Boolean = true,
         val duplicate: DuplicateSource? = null,
+        override val images: List<JsonObject> = emptyList(),
+        override val preparing: Int = 0,
+        override val imagesTrimmed: Boolean = false,
         override val error: Throwable? = null,
         override val sending: Boolean = false,
-    ) : TaskDialog, Typed
+    ) : TaskDialog, Typed, HoldsImages
 
     /** Follow up on a reviewed task in its own session. */
     data class FollowUp(
         override val task: WorkTask,
         val intent: FollowUpIntent = FollowUpIntent.REVISE,
         val text: String = "",
+        override val images: List<JsonObject> = emptyList(),
+        override val preparing: Int = 0,
+        override val imagesTrimmed: Boolean = false,
         override val error: Throwable? = null,
         override val sending: Boolean = false,
-    ) : TaskDialog, Typed
+    ) : TaskDialog, Typed, HoldsImages
 
     /** Settle a run held open for background work (the desktop fires it directly; asked here). */
     data class StopWaiting(override val task: WorkTask, override val sending: Boolean = false) : TaskDialog
@@ -112,13 +119,15 @@ sealed interface TaskDialog {
         override val worktreeAnswered: Boolean = false,
         override val seeded: Boolean = false,
         override val writeback: WritebackDraft? = WritebackDraft.of(task),
+        override val error: Throwable? = null,
         override val sending: Boolean = false,
-    ) : TaskDialog, SeedsWorktree, Accepts
+    ) : TaskDialog, Typed, SeedsWorktree, Accepts
 
     /**
      * Deliver a reviewed task to a forge: open a pull request ([opensOne]), push back onto a
-     * pull request's own branch, or into the one an earlier delivery opened. [leftovers] is what
-     * the worktree holds uncommitted (read on open; committed first with [commitMessage]);
+     * pull request's own branch, or into the one an earlier delivery opened. [files] is what the
+     * worktree holds uncommitted (read on open, read again at confirmation; committed first with
+     * [commitMessage]) — the confirm waits for it;
      * [closes] which issues a several-issues task's pull request closes; [remote] the project's
      * `origin` for an ordinary task's first delivery, which sends nothing until it is a forge.
      */
@@ -130,7 +139,7 @@ sealed interface TaskDialog {
         override val deleteWorktree: Boolean = false,
         override val worktreeAnswered: Boolean = false,
         override val seeded: Boolean = false,
-        val leftovers: List<WorkTaskUncommittedFile>? = null,
+        val files: FilesRead = if (task.isWorktreeGone()) FilesRead.NotNeeded else FilesRead.Loading,
         val commitMessage: String = task.title,
         val closes: Set<Int> = task.fixedCloses() ?: task.numberedSourceItems().mapNotNull { it.number }.toSet(),
         val remote: RemoteRead = if (task.deliversToFolderRemote()) RemoteRead.Loading else RemoteRead.NotNeeded,
@@ -143,6 +152,8 @@ sealed interface TaskDialog {
         val opensOne: Boolean get() = !pushBack && !intoOpen
         val several: Boolean get() = task.sourceKind == "forge_issue" && task.numberedSourceItems().size > 1
         val closesEditable: Boolean get() = several && task.fixedCloses() == null && opensOne
+        val leftovers: List<WorkTaskUncommittedFile>? get() = (files as? FilesRead.Ready)?.files
+        val filesKnown: Boolean get() = files is FilesRead.Ready || files is FilesRead.NotNeeded
         val commits: Boolean get() = !leftovers.isNullOrEmpty()
         val remoteBlocked: Boolean get() = task.deliversToFolderRemote() && (remote as? RemoteRead.Ready)?.remote?.supported != true
         val mergeRequests: Boolean get() = task.usesMergeRequests((remote as? RemoteRead.Ready)?.remote?.provider)
@@ -159,6 +170,15 @@ sealed interface TaskDialog {
     /** A dialog holding typed text: a failure keeps it open, with the reason, instead of a toast. */
     sealed interface Typed {
         val error: Throwable?
+    }
+
+    /** A note that can carry images (`blocks` beside the text), prepared off the UI. */
+    sealed interface HoldsImages {
+        val images: List<JsonObject>
+        /** Picked images still being prepared: the confirm waits. */
+        val preparing: Int
+        /** Some picked images were left out (unreadable, or over the caps). */
+        val imagesTrimmed: Boolean
     }
 
     /** A dialog whose "delete the worktree" box starts from the folder's default. */
@@ -178,7 +198,7 @@ internal fun TaskDialog.withSending(sending: Boolean): TaskDialog = when (this) 
     is TaskDialog.FollowUp -> copy(sending = sending, error = if (sending) null else error)
     is TaskDialog.StopWaiting -> copy(sending = sending)
     is TaskDialog.Merge -> copy(sending = sending, error = if (sending) null else error)
-    is TaskDialog.Complete -> copy(sending = sending)
+    is TaskDialog.Complete -> copy(sending = sending, error = if (sending) null else error)
     is TaskDialog.RemoveWorktree -> copy(sending = sending)
     is TaskDialog.DeliverPr -> copy(sending = sending, error = if (sending) null else error)
 }
@@ -201,10 +221,11 @@ internal val TaskDialog.action: TaskAction
 /** Whether the confirm button does anything now (a follow-up needs text unless it is a self-check, …). */
 val TaskDialog.canConfirm: Boolean
     get() = !sending && when (this) {
-        is TaskDialog.FollowUp -> intent.accepts(text)
+        is TaskDialog.Restart -> preparing == 0
+        is TaskDialog.FollowUp -> preparing == 0 && (images.isNotEmpty() || intent.accepts(text))
         is TaskDialog.Merge -> seeded && (autoMessage || message.isNotBlank())
         is TaskDialog.Complete -> seeded
-        is TaskDialog.DeliverPr -> seeded && !remoteBlocked && !(commits && commitMessage.isBlank())
+        is TaskDialog.DeliverPr -> seeded && filesKnown && !remoteBlocked && !(commits && commitMessage.isBlank())
         else -> true
     }
 
@@ -228,6 +249,10 @@ data class TaskEditorState(
     /** A template action waiting for the user's yes. */
     val templateConfirm: TemplateConfirm? = null,
     val templateError: Throwable? = null,
+    /** Picked images still being prepared: Save and Save as template wait. */
+    val preparingImages: Int = 0,
+    /** Some picked images were left out (unreadable, or over the caps). */
+    val imagesTrimmed: Boolean = false,
 ) {
     val conflict: Boolean get() = error is TaskChangedElsewhereException
 }
@@ -241,6 +266,29 @@ sealed interface TemplateConfirm {
 
     data class Delete(override val template: WorkTaskTemplate) : TemplateConfirm
 }
+
+/**
+ * A bulk confirmation (appendix E §E.5 "全部开始 / 全部归档"), opened on the column as shown:
+ * [tasks] are the rows it would act on.
+ */
+sealed interface BulkConfirm {
+    val tasks: List<WorkTask>
+    val sending: Boolean
+
+    /** Start every unplanned to-do of [folderId] (null: of every project) — `work_task_start_all`. */
+    data class StartAll(val folderId: Int?, override val tasks: List<WorkTask>, override val sending: Boolean = false) : BulkConfirm
+
+    /** Archive every finished to-do shown under Done (one `work_task_archive` each). */
+    data class ArchiveAll(override val tasks: List<WorkTask>, override val sending: Boolean = false) : BulkConfirm
+}
+
+/** The to-dos "start all" claims: unplanned to-dos (the server's bulk claim leaves a planned one to its time). */
+fun startAllTargets(todoColumn: List<WorkTask>): List<WorkTask> =
+    todoColumn.filter { it.status == WorkTaskStatus.Todo && it.scheduledAt == null && it.archivedAt == null }
+
+/** The rows "archive all" takes: finished ones not archived yet — never one put aside to come back to. */
+fun archiveAllTargets(doneColumn: List<WorkTask>): List<WorkTask> =
+    doneColumn.filter { (it.status == WorkTaskStatus.Done || it.status == WorkTaskStatus.Canceled) && it.archivedAt == null && !it.isDeferred() }
 
 /** Something to tell the user once. */
 sealed interface TaskNotice {
@@ -256,6 +304,12 @@ sealed interface TaskNotice {
 
     /** The merge joined the project's queue: it starts once the current merge finishes. */
     data object MergeQueued : TaskNotice
+
+    /** "Start all" claimed [count] to-dos. */
+    data class StartedAll(val count: Int) : TaskNotice
+
+    /** "Archive all" archived [count]; [skipped] had changed since and were left as they are. */
+    data class ArchivedAll(val count: Int, val skipped: Int) : TaskNotice
 
     /** The delivery landed at [url] (a pull / merge request). */
     data class Delivered(val url: String, val pushBack: Boolean, val intoOpen: Boolean, val mergeRequests: Boolean) : TaskNotice
@@ -313,6 +367,10 @@ class TaskWrites(
     private val _dialog = MutableStateFlow<TaskDialog?>(null)
     val dialog: StateFlow<TaskDialog?> = _dialog.asStateFlow()
 
+    private val boundBulk = MutableStateFlow<Bound<BulkConfirm>?>(null)
+    private val _bulk = MutableStateFlow<BulkConfirm?>(null)
+    val bulk: StateFlow<BulkConfirm?> = _bulk.asStateFlow()
+
     private val boundEditor = MutableStateFlow<Bound<TaskEditorState>?>(null)
     private val _editor = MutableStateFlow<TaskEditorState?>(null)
     val editor: StateFlow<TaskEditorState?> = _editor.asStateFlow()
@@ -338,6 +396,9 @@ class TaskWrites(
             capabilities.current.collect { now ->
                 boundDialog.value?.let { open ->
                     if (open.snapshot.capabilities.session != now.session || open.snapshot.identity != now.identity) closeDialog()
+                }
+                boundBulk.value?.let { open ->
+                    if (open.snapshot.capabilities.session != now.session || open.snapshot.identity != now.identity) closeBulk()
                 }
                 boundEditor.value?.let { open ->
                     when {
@@ -439,12 +500,7 @@ class TaskWrites(
         seedWorktreeDefault(task)
         val open = boundDialog.value ?: return true
         val client = clientFor(open.snapshot.connection)
-        if (!task.isWorktreeGone()) {
-            scope.launch {
-                val files = runCatching { client.workTaskUncommittedFiles(task.id) }.getOrNull() ?: return@launch
-                updateIfOpen(open.id) { (it as? TaskDialog.DeliverPr)?.copy(leftovers = files) }
-            }
-        }
+        if (!task.isWorktreeGone()) readUncommitted(open.id, task, client)
         if (task.deliversToFolderRemote()) {
             scope.launch {
                 val read = try {
@@ -458,6 +514,70 @@ class TaskWrites(
             }
         }
         return true
+    }
+
+    /** Read what the worktree holds uncommitted; a failure is said, with [retryUncommittedFiles]. */
+    private fun readUncommitted(id: Long, task: WorkTask, client: CodegClient) {
+        scope.launch {
+            val read = try {
+                FilesRead.Ready(client.workTaskUncommittedFiles(task.id))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                FilesRead.Failed(e)
+            }
+            updateIfOpen(id) { (it as? TaskDialog.DeliverPr)?.takeUnless { d -> d.sending }?.copy(files = read) }
+        }
+    }
+
+    /** Read the open delivery's uncommitted files again after a failed read. */
+    fun retryUncommittedFiles() {
+        val open = boundDialog.value ?: return
+        val d = open.value as? TaskDialog.DeliverPr ?: return
+        if (d.sending || d.files !is FilesRead.Failed) return
+        setDialog(open, d.copy(files = FilesRead.Loading))
+        readUncommitted(open.id, d.task, clientFor(open.snapshot.connection))
+    }
+
+    /**
+     * Prepare images picked for the open note (retry / requeue / follow-up) off the UI, so a
+     * rotation does not lose them; the confirm waits until they are in. [requested] is how many
+     * were picked; fewer coming back (unreadable, over the caps) is said.
+     */
+    fun attachDialogImages(requested: Int, prepare: suspend () -> List<JsonObject>) {
+        val open = boundDialog.value ?: return
+        if (open.value !is TaskDialog.HoldsImages || open.value.sending) return
+        updateIfOpen(open.id) { withPreparing(it, +1) }
+        scope.launch {
+            val blocks = try {
+                prepare()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                emptyList()
+            }
+            updateIfOpen(open.id) { d ->
+                val held = (d as? TaskDialog.HoldsImages)?.images.orEmpty()
+                val all = held + blocks
+                val fit = fitImages(all)
+                withPreparing(d, -1, images = fit, trimmed = blocks.size < requested || fit.size < all.size)
+            }
+        }
+    }
+
+    /** Drop the open note's image at [index]. */
+    fun removeDialogImage(index: Int) = editDialog { d ->
+        when (d) {
+            is TaskDialog.Restart -> d.copy(images = d.images.filterIndexed { i, _ -> i != index })
+            is TaskDialog.FollowUp -> d.copy(images = d.images.filterIndexed { i, _ -> i != index })
+            else -> d
+        }
+    }
+
+    private fun withPreparing(d: TaskDialog, by: Int, images: List<JsonObject>? = null, trimmed: Boolean? = null): TaskDialog? = when (d) {
+        is TaskDialog.Restart -> d.copy(preparing = (d.preparing + by).coerceAtLeast(0), images = images ?: d.images, imagesTrimmed = trimmed ?: d.imagesTrimmed)
+        is TaskDialog.FollowUp -> d.copy(preparing = (d.preparing + by).coerceAtLeast(0), images = images ?: d.images, imagesTrimmed = trimmed ?: d.imagesTrimmed)
+        else -> null
     }
 
     /** Apply a late read to dialog [id] if it is still the one open (even while it sends: reads only). */
@@ -542,8 +662,27 @@ class TaskWrites(
             var kept: TaskDialog? = null
             var queued = false
             var delivered: String? = null
+            // The row re-read after this confirm saved the thread comment and its acceptance then
+            // failed: the comment's new baseline, so a retry does not take its own save for another's.
+            var savedRow: WorkTask? = null
             val ok = guarded(d.action, d.task, open.snapshot, onFailure = { e ->
+                val comment = (d as? TaskDialog.Accepts)?.writeback?.let { w -> savedRow?.let(w::savedAs) ?: w }
                 when {
+                    // The comment changed on the server since it was shown: show the server's,
+                    // nothing was written — the next confirm sends what is on screen then.
+                    e is WritebackChangedException && d is TaskDialog.Merge -> { kept = d.copy(writeback = e.updated, error = e, sending = false); true }
+                    e is WritebackChangedException && d is TaskDialog.Complete -> { kept = d.copy(writeback = e.updated, error = e, sending = false); true }
+                    e is WritebackChangedException && d is TaskDialog.DeliverPr -> { kept = d.copy(writeback = e.updated, error = e, sending = false); true }
+                    // Where the delivery goes, or what it commits, is not what was shown: show it.
+                    e is DeliveryChangedException && d is TaskDialog.DeliverPr -> {
+                        kept = d.copy(
+                            files = e.leftovers?.let { FilesRead.Ready(it) } ?: d.files,
+                            remote = e.remote ?: d.remote,
+                            error = e,
+                            sending = false,
+                        )
+                        true
+                    }
                     // A run no longer held for background work: the stop already happened.
                     d is TaskDialog.StopWaiting && isNotWaitingForBackgroundWork(e) -> true
                     // The guard's refusal has a way through: say who holds the item, and let the
@@ -555,8 +694,9 @@ class TaskWrites(
                     // Typed text is not thrown away with a toast: the reason shows beside it.
                     d is TaskDialog.Restart -> { kept = d.copy(error = e, sending = false); true }
                     d is TaskDialog.FollowUp -> { kept = d.copy(error = e, sending = false); true }
-                    d is TaskDialog.Merge -> { kept = d.copy(error = e, sending = false); true }
-                    d is TaskDialog.DeliverPr -> { kept = d.copy(error = e, sending = false); true }
+                    d is TaskDialog.Merge -> { kept = d.copy(writeback = comment, error = e, sending = false); true }
+                    d is TaskDialog.Complete -> { kept = d.copy(writeback = comment, error = e, sending = false); true }
+                    d is TaskDialog.DeliverPr -> { kept = d.copy(writeback = comment, error = e, sending = false); true }
                     else -> false
                 }
             }) { client, fresh ->
@@ -565,23 +705,23 @@ class TaskWrites(
                     is TaskDialog.Delete -> client.workTaskDelete(d.task.id, d.deleteWorktree && !d.task.isWorktreeGone())
                     is TaskDialog.Schedule -> client.workTaskSchedule(d.task.id, d.at?.toString())
                     is TaskDialog.Restart -> restart(client, d)
-                    is TaskDialog.FollowUp -> client.workTaskReturn(WorkTaskReturnBody(d.task.id, d.text.trim(), d.intent.wire))
+                    is TaskDialog.FollowUp -> client.workTaskReturn(WorkTaskReturnBody(d.task.id, d.text.trim(), d.intent.wire, d.images))
                     is TaskDialog.StopWaiting -> client.workTaskStopBackgroundWait(d.task.id)
-                    is TaskDialog.Merge -> queued = merge(client, d, fresh)
+                    is TaskDialog.Merge -> queued = merge(client, d, fresh) { savedRow = it }
                     is TaskDialog.Complete -> {
                         val body = WorkTaskCompleteBody(d.task.id, d.deleteWorktree && !fresh.isWorktreeGone())
-                        storeWriteback(client, d, fresh)
-                        client.workTaskComplete(body)
+                        accept(client, d, fresh, { savedRow = it }) { client.workTaskComplete(body) }
                     }
                     is TaskDialog.RemoveWorktree -> client.workTaskCleanup(d.task.id)
-                    is TaskDialog.DeliverPr -> delivered = deliver(client, d, fresh)
+                    is TaskDialog.DeliverPr -> delivered = deliver(client, d, fresh) { savedRow = it }
                 }
                 Unit
             }
             // Closed whatever happened — a refusal is told as a notice and the row is read again —
             // unless the dialog keeps typed text, or a duplicate's override, for another try.
+            // Reconciled by the dialog's id, not its instance: a late read may have replaced it.
             val now = boundDialog.value
-            if (now?.value === sending) {
+            if (now != null && now.id == open.id) {
                 val keep = kept
                 if (keep != null) setDialog(now, keep) else closeDialog()
             }
@@ -624,6 +764,7 @@ class TaskWrites(
         val body = WorkTaskRestartBody(
             id = d.task.id,
             note = d.note.trim().takeIf { it.isNotEmpty() },
+            blocks = d.images,
             allowDuplicateSource = d.duplicate != null,
         )
         when (d.kind) {
@@ -640,7 +781,7 @@ class TaskWrites(
     }
 
     /** `work_task_merge` of the round shown, after the thread comment; whether it joined the queue. */
-    private suspend fun merge(client: CodegClient, d: TaskDialog.Merge, fresh: WorkTask): Boolean {
+    private suspend fun merge(client: CodegClient, d: TaskDialog.Merge, fresh: WorkTask, onSaved: (WorkTask) -> Unit): Boolean {
         val body = WorkTaskMergeBody(
             id = d.task.id,
             message = if (d.autoMessage) null else d.message.trim(),
@@ -648,27 +789,54 @@ class TaskWrites(
             instructions = d.instructions.trim().takeIf { it.isNotEmpty() },
             expectRunSeq = expectRunSeq(d.task),
         )
-        storeWriteback(client, d, fresh)
-        return client.workTaskMerge(body)
+        return accept(client, d, fresh, onSaved) { client.workTaskMerge(body) }
     }
 
     /**
-     * Store a forge-sourced task's thread comment before accepting it (`work_task_set_writeback`
-     * with the round shown): an acceptance is what posts it, and it reads the answer off the
-     * task. A task with no source thread sends nothing (the server would refuse it). A failure
-     * here stops the acceptance.
+     * Run [acceptance] after storing a forge-sourced task's thread comment
+     * (`work_task_set_writeback` with the round shown): an acceptance is what posts it, and it
+     * reads the answer off the task. A task with no source thread sends no comment (the server
+     * would refuse it); a comment that failed to save, or that changed on the server since it
+     * was shown ([WritebackChangedException]), stops the acceptance. When the comment saved and
+     * the acceptance then failed, the row is read again and handed to [onSaved].
      */
-    private suspend fun storeWriteback(client: CodegClient, d: TaskDialog.Accepts, fresh: WorkTask) {
-        val draft = d.writeback ?: return
-        client.workTaskSetWriteback(draft.body((d as TaskDialog).task, fresh))
+    private suspend fun <T> accept(
+        client: CodegClient,
+        d: TaskDialog.Accepts,
+        fresh: WorkTask,
+        onSaved: (WorkTask) -> Unit,
+        acceptance: suspend () -> T,
+    ): T {
+        val draft = d.writeback ?: return acceptance()
+        val task = (d as TaskDialog).task
+        client.workTaskSetWriteback(draft.body(task, fresh))
+        try {
+            return acceptance()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            runCatching { client.workTaskGet(task.id) }.getOrNull()?.let(onSaved)
+            throw e
+        }
     }
 
     /**
-     * `work_task_deliver_pr` of the round shown, after the thread comment. A push into an existing
-     * pull request names nothing (no title, no draft); the closing list travels only on the
-     * delivery that fixes it; a commit message only when there is something to commit.
+     * `work_task_deliver_pr` of the round shown, after the thread comment. Neither the project's
+     * `origin` nor the worktree's leftovers move the round, so both are read again first and must
+     * still be what the dialog shows ([DeliveryChangedException] otherwise — nothing is written).
+     * A push into an existing pull request names nothing (no title, no draft); the closing list
+     * travels only on the delivery that fixes it; a commit message only when there is something
+     * to commit.
      */
-    private suspend fun deliver(client: CodegClient, d: TaskDialog.DeliverPr, fresh: WorkTask): String {
+    private suspend fun deliver(client: CodegClient, d: TaskDialog.DeliverPr, fresh: WorkTask, onSaved: (WorkTask) -> Unit): String {
+        val nowFiles = if (fresh.isWorktreeGone()) emptyList() else client.workTaskUncommittedFiles(d.task.id)
+        val filesMoved = !sameFiles(nowFiles, d.leftovers.orEmpty())
+        val shownRemote = (d.remote as? RemoteRead.Ready)?.remote
+        val nowRemote = if (d.task.deliversToFolderRemote()) client.folderForgeRemote(d.task.folderId) else null
+        val remoteMoved = d.task.deliversToFolderRemote() && !sameDestination(nowRemote, shownRemote)
+        if (filesMoved || remoteMoved) {
+            throw DeliveryChangedException(nowFiles.takeIf { filesMoved }, RemoteRead.Ready(nowRemote).takeIf { remoteMoved })
+        }
         val picked = d.task.numberedSourceItems().mapNotNull { it.number }.filter { it in d.closes }
         val body = WorkTaskDeliverPrBody(
             id = d.task.id,
@@ -680,8 +848,121 @@ class TaskWrites(
             commitMessage = if (d.commits) d.commitMessage.trim() else null,
             expectRunSeq = expectRunSeq(d.task),
         )
-        storeWriteback(client, d, fresh)
-        return client.workTaskDeliverPr(body)
+        return accept(client, d, fresh, onSaved) { client.workTaskDeliverPr(body) }
+    }
+
+    // endregion
+
+    // region Bulk
+
+    /** Ask to start the to-dos of [todoColumn] (the column as shown, unfiltered) in [folderId] (null: every project). */
+    fun requestStartAll(folderId: Int?, todoColumn: List<WorkTask>) {
+        val targets = startAllTargets(todoColumn)
+        if (targets.isEmpty()) return
+        openBulk(BulkConfirm.StartAll(folderId, targets))
+    }
+
+    /** Ask to archive the finished to-dos of [doneColumn] (as shown). */
+    fun requestArchiveAll(doneColumn: List<WorkTask>) {
+        val targets = archiveAllTargets(doneColumn)
+        if (targets.isEmpty()) return
+        openBulk(BulkConfirm.ArchiveAll(targets))
+    }
+
+    private fun openBulk(b: BulkConfirm) {
+        val snap = capabilities.snapshot() ?: return
+        boundBulk.value = Bound(b, snap)
+        _bulk.value = b
+    }
+
+    fun dismissBulk() {
+        if (boundBulk.value?.value?.sending == true) return
+        closeBulk()
+    }
+
+    private fun closeBulk() {
+        boundBulk.value = null
+        _bulk.value = null
+    }
+
+    fun confirmBulk() {
+        val open = boundBulk.value ?: return
+        if (open.value.sending) return
+        val b = open.value
+        val sending = when (b) {
+            is BulkConfirm.StartAll -> b.copy(sending = true)
+            is BulkConfirm.ArchiveAll -> b.copy(sending = true)
+        }
+        boundBulk.value = Bound(sending, open.snapshot)
+        _bulk.value = sending
+        scope.launch {
+            val snap = open.snapshot
+            b.tasks.forEach { markInFlight(it.id, true) }
+            try {
+                ensureLive(snap)
+                gate(snap)
+                val client = clientFor(snap.connection)
+                when (b) {
+                    is BulkConfirm.StartAll -> startAll(client, snap, b)
+                    is BulkConfirm.ArchiveAll -> archiveAll(client, snap, b)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: TaskChangedElsewhereException) {
+                if (isLive(snap)) _notices.tryEmit(TaskNotice.ChangedElsewhere)
+            } catch (e: Exception) {
+                if (isLive(snap) || e is ConnectionChangedException) _notices.tryEmit(TaskNotice.Failed(e))
+            } finally {
+                b.tasks.forEach { markInFlight(it.id, false) }
+                if (boundBulk.value?.value === sending) closeBulk()
+                onWritten()
+            }
+        }
+    }
+
+    /**
+     * `work_task_start_all` claims every unplanned to-do of the scope the server finds, so the
+     * scope is listed again first and must still hold exactly the to-dos shown — one added on the
+     * desktop since would start unseen.
+     */
+    private suspend fun startAll(client: CodegClient, snap: CapabilitySnapshot, b: BulkConfirm.StartAll) {
+        val fresh = client.workTaskList(b.folderId)
+        ensureLive(snap)
+        val now = startAllTargets(fresh.filter { b.folderId == null || it.folderId == b.folderId })
+        fun key(t: WorkTask) = Triple(t.id, t.status.wire, t.runSeq)
+        if (now.map(::key).toSet() != b.tasks.map(::key).toSet()) {
+            throw TaskChangedElsewhereException(setOf(TaskSnapshotField.RUN_SEQ, TaskSnapshotField.STATUS))
+        }
+        beforeSend(TaskAction.START)
+        val count = capabilities.gatedWrite(ServerFeature.WORK_TASKS, snap) { client.workTaskStartAll(b.folderId) }
+        b.tasks.forEach { markAcked(it.id, snap) }
+        _notices.tryEmit(TaskNotice.StartedAll(count))
+    }
+
+    /**
+     * One archive per row, each only while the row is still the one shown (re-read and compared
+     * like a single archive); a row that changed is left alone and counted.
+     */
+    private suspend fun archiveAll(client: CodegClient, snap: CapabilitySnapshot, b: BulkConfirm.ArchiveAll) {
+        var archived = 0
+        var skipped = 0
+        for (t in b.tasks) {
+            val fresh = runCatching { client.workTaskGet(t.id) }.getOrNull()
+            ensureLive(snap)
+            if (fresh == null || TaskSnapshot.of(t, TaskAction.ARCHIVE).changedIn(fresh).isNotEmpty() || !isStillOffered(TaskAction.ARCHIVE, fresh)) {
+                skipped += 1
+                continue
+            }
+            val ok = runCatching { capabilities.gatedWrite(ServerFeature.WORK_TASKS, snap) { client.workTaskArchive(t.id, true) } }
+            if (ok.isSuccess) {
+                archived += 1
+                markAcked(t.id, snap)
+            } else {
+                ok.exceptionOrNull()?.let { if (it is CancellationException) throw it }
+                skipped += 1
+            }
+        }
+        _notices.tryEmit(TaskNotice.ArchivedAll(archived, skipped))
     }
 
     // endregion
@@ -776,6 +1057,7 @@ class TaskWrites(
             ensureLive(snap)
             val changed = TaskSnapshot.of(shown, action).changedIn(fresh)
             if (changed.isNotEmpty()) throw TaskChangedElsewhereException(changed)
+            if (!isStillOffered(action, fresh)) throw TaskChangedElsewhereException(setOf(TaskSnapshotField.STATUS))
             beforeSend(action)
             capabilities.gatedWrite(ServerFeature.WORK_TASKS, snap) { send(client, fresh) }
             markAcked(shown.id, snap)
@@ -953,6 +1235,36 @@ class TaskWrites(
         }
     }
 
+    /**
+     * Prepare images picked for the description off the UI (a rotation does not lose them): the
+     * sheet's Save waits while any are out. [requested] is how many were picked; fewer coming back
+     * (unreadable, over the caps) is said.
+     */
+    fun attachEditorImages(requested: Int, prepare: suspend () -> List<JsonObject>) {
+        val open = boundEditor.value ?: return
+        if (open.value.saving) return
+        editEditor(open.id) { it.copy(preparingImages = it.preparingImages + 1, imagesTrimmed = false) }
+        scope.launch {
+            val blocks = try {
+                prepare()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                emptyList()
+            }
+            editEditor(open.id) { s ->
+                val all = s.draft.images + blocks
+                val fit = fitImages(all)
+                s.copy(
+                    draft = if (blocks.isEmpty()) s.draft else s.draft.withImages(fit),
+                    preparingImages = (s.preparingImages - 1).coerceAtLeast(0),
+                    imagesTrimmed = blocks.size < requested || fit.size < all.size,
+                    problem = s.problem.takeUnless { it == DraftProblem.IMAGES_PREPARING },
+                )
+            }
+        }
+    }
+
     fun loadTemplates() {
         val open = boundEditor.value ?: return
         if (open.value.templatesLoading) return
@@ -973,8 +1285,9 @@ class TaskWrites(
         val open = boundEditor.value ?: return
         val s = open.value
         if (s.saving || s.templateBusy) return
+        if (s.preparingImages > 0) return editEditor(open.id) { it.copy(problem = DraftProblem.IMAGES_PREPARING) }
         when (val p = s.draft.problem()) {
-            DraftProblem.TITLE, DraftProblem.DESCRIPTION -> return editEditor(open.id) { it.copy(problem = p) }
+            DraftProblem.TITLE, DraftProblem.DESCRIPTION, DraftProblem.IMAGES_TO_REVIEW -> return editEditor(open.id) { it.copy(problem = p) }
             else -> Unit
         }
         val body = s.draft.templateBody()
@@ -1048,6 +1361,7 @@ class TaskWrites(
         val open = boundEditor.value ?: return
         val state = open.value
         if (state.saving) return
+        if (state.preparingImages > 0) return editEditor { it.copy(problem = DraftProblem.IMAGES_PREPARING) }
         state.draft.problem()?.let { p -> return editEditor { it.copy(problem = p) } }
         editEditor { it.copy(saving = true, error = null, problem = null) }
         val snap = open.snapshot

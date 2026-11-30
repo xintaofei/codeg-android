@@ -2155,4 +2155,36 @@
     <string name="board_forge_folder_mismatch">This folder\'s remote is %1$s, not this item\'s repository — pick the matching folder.</string>
     <string name="board_forge_create">Create task</string>
     <string name="board_forge_create_anyway">Create anyway</string>
+    <string name="board_action_start_all">Start all</string>
+    <string name="board_action_archive_all">Archive all</string>
+    <plurals name="board_start_all_confirm">
+        <item quantity="one">Start %d to-do?</item>
+        <item quantity="other">Start %d to-dos?</item>
+    </plurals>
+    <plurals name="board_archive_all_confirm">
+        <item quantity="one">Archive %d finished to-do?</item>
+        <item quantity="other">Archive %d finished to-dos?</item>
+    </plurals>
+    <string name="board_start_all_body">Each starts as soon as its project\'s concurrency limit allows. A to-do planned for later keeps its time, and one added elsewhere since stops this.</string>
+    <string name="board_archive_all_body">Archived to-dos leave the board; show them with the Show archived filter. One that changed elsewhere since is left as it is.</string>
+    <plurals name="board_started_all">
+        <item quantity="one">Started %d to-do</item>
+        <item quantity="other">Started %d to-dos</item>
+    </plurals>
+    <plurals name="board_archived_all">
+        <item quantity="one">Archived %d to-do.</item>
+        <item quantity="other">Archived %d to-dos.</item>
+    </plurals>
+    <plurals name="board_bulk_skipped">
+        <item quantity="one">%d had changed elsewhere and was left as it is.</item>
+        <item quantity="other">%d had changed elsewhere and were left as they are.</item>
+    </plurals>
+    <string name="board_thread_comment_changed">The comment changed elsewhere since you opened this — the latest is shown. Check it, then confirm again.</string>
+    <string name="board_deliver_changed">Where this delivery goes, or what it commits, changed since you opened it — the latest is shown. Check it, then confirm again.</string>
+    <string name="board_deliver_files_loading">Checking the worktree for uncommitted files…</string>
+    <string name="board_deliver_files_failed">Couldn\'t check the worktree for uncommitted files: %1$s</string>
+    <string name="board_editor_images_preparing">Preparing images…</string>
+    <string name="board_editor_images_review">Images were changed here and elsewhere; both changes are combined above. Check them before saving.</string>
+    <string name="board_editor_images_review_ok">Looks right</string>
+    <string name="board_settings_agent_reset">Another agent runs these to-dos then: the mode and options set for the current one (model, effort…) are cleared when you save.</string>
 </resources>

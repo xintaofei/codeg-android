@@ -2106,4 +2106,21 @@
     <string name="board_forge_folder_mismatch">当前文件夹的远端是 %1$s，与该条目的仓库不一致——请选择匹配的文件夹。</string>
     <string name="board_forge_create">创建待办任务</string>
     <string name="board_forge_create_anyway">仍要新建</string>
+    <string name="board_action_start_all">全部开始</string>
+    <string name="board_action_archive_all">全部归档</string>
+    <string name="board_start_all_confirm">开始 %d 个待办？</string>
+    <string name="board_archive_all_confirm">归档 %d 个已完成的待办？</string>
+    <string name="board_start_all_body">每个待办在项目并发上限允许时开始。计划了时间的待办保持原计划；如有待办在别处新增，此操作会停下。</string>
+    <string name="board_archive_all_body">归档的待办会从看板上隐藏，可用「显示已归档」查看。在别处有变化的待办会保持原样。</string>
+    <string name="board_started_all">已开始 %d 个待办</string>
+    <string name="board_archived_all">已归档 %d 个待办。</string>
+    <string name="board_bulk_skipped">%d 个在别处有变化，已保持原样。</string>
+    <string name="board_thread_comment_changed">评论在你打开后已在别处修改——现已显示最新内容。请检查后再次确认。</string>
+    <string name="board_deliver_changed">交付的目标或要提交的文件在你打开后已变化——现已显示最新内容。请检查后再次确认。</string>
+    <string name="board_deliver_files_loading">正在检查工作树中未提交的文件…</string>
+    <string name="board_deliver_files_failed">无法检查工作树中未提交的文件：%1$s</string>
+    <string name="board_editor_images_preparing">正在处理图片…</string>
+    <string name="board_editor_images_review">图片在这里和别处都有改动，上面已合并两边的改动。请检查后再保存。</string>
+    <string name="board_editor_images_review_ok">没问题</string>
+    <string name="board_settings_agent_reset">之后将由另一个 agent 处理这些待办：保存时会清除为当前 agent 设置的模式和选项（模型、推理强度等）。</string>
 </resources>

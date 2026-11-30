@@ -72,6 +72,13 @@ data class TaskSettingsDraft(
     val globalOpened: JsonObject,
     val custom: Boolean = folderId == GLOBAL_TASK_SETTINGS || ownOpened != null,
     val edits: Map<SettingKey, JsonElement> = emptyMap(),
+    /** Per-stage instruction edits (null: the stage's text cleared) — each stage is its own key. */
+    val stageEdits: Map<String, String?> = emptyMap(),
+    /**
+     * The project's own default agent, which a null `default_agent_type` falls back to (with this
+     * row's mode and options); null for the global scope, where each project has its own.
+     */
+    val folderDefaultAgent: String? = null,
 ) {
     val isGlobal: Boolean get() = folderId == GLOBAL_TASK_SETTINGS
 
@@ -80,11 +87,14 @@ data class TaskSettingsDraft(
 
     fun value(key: SettingKey): JsonElement = edits[key] ?: base[key.wire] ?: builtIn(key)
 
+    private fun stagesOf(row: JsonObject): Map<String, JsonElement> = (row[SettingKey.STAGE_PROMPTS.wire] as? JsonObject).orEmpty()
+
     fun string(key: SettingKey): String = (value(key) as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull.orEmpty()
     fun bool(key: SettingKey): Boolean = (value(key) as? JsonPrimitive)?.booleanOrNull ?: false
     fun int(key: SettingKey): Int = (value(key) as? JsonPrimitive)?.intOrNull ?: 0
     fun stagePrompt(stage: String): String =
-        ((value(SettingKey.STAGE_PROMPTS) as? JsonObject)?.get(stage) as? JsonPrimitive)?.contentOrNull.orEmpty()
+        if (stage in stageEdits) stageEdits[stage].orEmpty()
+        else (stagesOf(base)[stage] as? JsonPrimitive)?.contentOrNull.orEmpty()
 
     fun with(key: SettingKey, v: JsonElement) = copy(edits = edits + (key to v))
     fun withText(key: SettingKey, text: String) = with(key, text.trim().takeIf { it.isNotEmpty() }?.let(::JsonPrimitive) ?: JsonNull)
@@ -92,12 +102,36 @@ data class TaskSettingsDraft(
     fun withInt(key: SettingKey, v: Int) = with(key, JsonPrimitive(v))
     fun withAgent(wire: String?) = with(SettingKey.DEFAULT_AGENT, wire?.let(::JsonPrimitive) ?: JsonNull)
 
-    /** One stage's instructions; blank stages are dropped (the desktop does not store "" either). */
-    fun withStagePrompt(stage: String, text: String): TaskSettingsDraft {
-        val now = (value(SettingKey.STAGE_PROMPTS) as? JsonObject).orEmpty().toMutableMap()
-        if (text.isBlank()) now.remove(stage) else now[stage] = JsonPrimitive(text.trim())
-        return with(SettingKey.STAGE_PROMPTS, JsonObject(now))
-    }
+    /** One stage's instructions; a blank one is dropped (the desktop does not store "" either). */
+    fun withStagePrompt(stage: String, text: String): TaskSettingsDraft =
+        copy(stageEdits = stageEdits + (stage to text.trim().takeIf { it.isNotEmpty() }))
+
+    /** This draft's changes carried onto [fresh] (a reload): the same keys and stages, nothing else. */
+    fun carriedOnto(fresh: TaskSettingsDraft): TaskSettingsDraft =
+        fresh.copy(custom = custom, edits = edits, stageEdits = stageEdits)
+
+    /** The agent tasks of this scope run with, for an agent value [wire] (null: the project's default). */
+    private fun effectiveAgent(wire: String?): String? = wire ?: folderDefaultAgent
+
+    /**
+     * Whether saving the agent picked here changes the agent tasks run with — and so drops the
+     * mode and options (model, effort…) the row holds for the old one. Shown to the user before
+     * the save. Picking "the project's default" when that is the same agent changes neither.
+     */
+    val resetsAgentOptions: Boolean
+        get() {
+            val picked = edits[SettingKey.DEFAULT_AGENT] ?: return false
+            val before = (base[SettingKey.DEFAULT_AGENT.wire] as? JsonPrimitive)?.contentOrNull
+            val after = (picked as? JsonPrimitive)?.contentOrNull
+            if (before == after) return false
+            val a = effectiveAgent(before)
+            val b = effectiveAgent(after)
+            return a == null || b == null || a != b
+        }
+
+    /** The row holds a mode or options that an agent change would drop. */
+    val hasAgentOptions: Boolean
+        get() = (base["mode_id"] as? JsonPrimitive)?.contentOrNull != null || (base["config_values"] as? JsonObject).orEmpty().isNotEmpty()
 
     fun withCustom(v: Boolean) = copy(custom = v)
 
@@ -123,15 +157,22 @@ data class TaskSettingsDraft(
         if (!isGlobal && !custom) return if (ownOpened != null) Save.FollowGlobal else Save.Nothing
         if (!isGlobal && (ownOpened == null) != (freshOwn == null)) throw TaskChangedElsewhereException(setOf(TaskSnapshotField.EDITED_FIELDS))
         val freshBase = if (isGlobal) freshGlobal else freshOwn ?: freshGlobal
-        val drifted = edits.keys.any { k -> (freshBase[k.wire] ?: builtIn(k)) != (base[k.wire] ?: builtIn(k)) }
+        val drifted = edits.keys.any { k -> (freshBase[k.wire] ?: builtIn(k)) != (base[k.wire] ?: builtIn(k)) } ||
+            stageEdits.keys.any { stage -> stagesOf(freshBase)[stage] != stagesOf(base)[stage] }
         if (drifted) throw TaskChangedElsewhereException(setOf(TaskSnapshotField.EDITED_FIELDS))
         // Nothing edited on a row that already exists: nothing to save. (A folder switched from the
         // global defaults to its own settings still saves — it gets its own copy of what applies.)
-        if (edits.isEmpty() && (isGlobal || ownOpened != null)) return Save.Nothing
+        if (edits.isEmpty() && stageEdits.isEmpty() && (isGlobal || ownOpened != null)) return Save.Nothing
         val row = LinkedHashMap(freshBase)
         for ((k, v) in edits) row[k.wire] = v
-        if (SettingKey.DEFAULT_AGENT in edits && edits[SettingKey.DEFAULT_AGENT] != (freshBase[SettingKey.DEFAULT_AGENT.wire] ?: JsonNull)) {
-            // Another agent: its mode and options were the old one's.
+        if (stageEdits.isNotEmpty()) {
+            // Only the stages edited here: another stage the desktop changed stays its.
+            val stages = LinkedHashMap(stagesOf(freshBase))
+            for ((stage, text) in stageEdits) if (text == null) stages.remove(stage) else stages[stage] = JsonPrimitive(text)
+            row[SettingKey.STAGE_PROMPTS.wire] = JsonObject(stages)
+        }
+        if (resetsAgentOptions) {
+            // Another agent runs: the mode and options were the old one's (the sheet said so).
             val wire = (edits[SettingKey.DEFAULT_AGENT] as? JsonPrimitive)?.contentOrNull
             row["mode_id"] = JsonNull
             row["config_values"] = JsonObject(emptyMap())
@@ -173,6 +214,7 @@ class TaskSettingsEditor(
 
     private var opened: CapabilitySnapshot? = null
     private var seq = 0L
+    private var folderDefaultAgent: String? = null
 
     init {
         scope.launch {
@@ -180,8 +222,10 @@ class TaskSettingsEditor(
         }
     }
 
-    fun open(folderId: Int) {
+    /** [folderDefaultAgent]: the project's own default agent (see [TaskSettingsDraft.folderDefaultAgent]). */
+    fun open(folderId: Int, folderDefaultAgent: String? = null) {
         val snap = capabilities.snapshot() ?: return
+        this.folderDefaultAgent = if (folderId == GLOBAL_TASK_SETTINGS) null else folderDefaultAgent
         opened = snap
         seq += 1
         _state.value = TaskSettingsState(folderId)
@@ -212,11 +256,9 @@ class TaskSettingsEditor(
             update(id) { s ->
                 result.fold(
                     onSuccess = { (own, global) ->
-                        val fresh = TaskSettingsDraft(folderId, if (folderId == GLOBAL_TASK_SETTINGS) null else own, global)
-                        // A reload keeps the user's changes to the keys still as they were opened.
-                        val draft = s.draft?.takeIf { rebuild }?.let { old ->
-                            old.edits.entries.fold(fresh.withCustom(old.custom)) { d, (k, v) -> d.with(k, v) }
-                        } ?: fresh
+                        val fresh = TaskSettingsDraft(folderId, if (folderId == GLOBAL_TASK_SETTINGS) null else own, global, folderDefaultAgent = folderDefaultAgent)
+                        // A reload carries the user's changes over — each key and each stage on its own.
+                        val draft = s.draft?.takeIf { rebuild }?.carriedOnto(fresh) ?: fresh
                         s.copy(draft = draft, loading = false, saving = false, error = null, revision = s.revision + 1)
                     },
                     onFailure = { e -> s.copy(loading = false, saving = false, error = e) },
