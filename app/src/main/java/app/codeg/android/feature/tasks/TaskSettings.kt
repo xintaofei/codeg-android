@@ -126,6 +126,13 @@ data class TaskSettingsDraft(
         return a == null || b == null || a != b
     }
 
+    /** The agent tasks run with before and after saving this pick over [row] (a null value: [projectDefault]). */
+    private fun effectiveAgents(row: JsonObject, projectDefault: String?): Pair<String?, String?> {
+        val before = (row[SettingKey.DEFAULT_AGENT.wire] as? JsonPrimitive)?.contentOrNull ?: projectDefault
+        val after = (edits[SettingKey.DEFAULT_AGENT] as? JsonPrimitive)?.contentOrNull ?: projectDefault
+        return before to after
+    }
+
     /** What the sheet says before the save: the agent change clears the mode and options. */
     val resetsAgentOptions: Boolean get() = resets(base, folderDefaultAgent)
 
@@ -167,7 +174,13 @@ data class TaskSettingsDraft(
         // decides whether it is the same agent) and the stored mode and options must still be those.
         if (SettingKey.DEFAULT_AGENT in edits) {
             val resetsNow = resets(freshBase, freshProjectDefault)
-            if (resetsNow != resetsAgentOptions || agentOptions(freshBase) != agentOptions(base)) {
+            // The agents themselves, not only whether they differ: the one replaced and the one
+            // that runs after the save (a project default that went from Codex to Gemini under a
+            // "project's default" pick still clears, but now for Gemini).
+            val agentsNow = effectiveAgents(freshBase, freshProjectDefault)
+            if (resetsNow != resetsAgentOptions || agentsNow != effectiveAgents(base, folderDefaultAgent) ||
+                agentOptions(freshBase) != agentOptions(base)
+            ) {
                 throw TaskChangedElsewhereException(setOf(TaskSnapshotField.EDITED_FIELDS))
             }
         }

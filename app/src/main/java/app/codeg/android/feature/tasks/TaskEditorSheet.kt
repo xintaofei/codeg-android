@@ -84,7 +84,7 @@ fun TaskEditorSheet(state: TaskEditorState, writes: TaskWrites, folders: List<Fo
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Text(stringResource(R.string.board_editor_conflict), color = colors.textPrimary, fontSize = 13.sp)
-                    OutlinedButton(onClick = writes::rebaseEditor, enabled = !state.saving) { Text(stringResource(R.string.board_editor_reload)) }
+                    OutlinedButton(onClick = writes::rebaseEditor, enabled = !state.saving && state.preparingImages == 0) { Text(stringResource(R.string.board_editor_reload)) }
                 }
             }
             // Typed text is held here too (seeded from the draft, re-seeded whenever the draft changes other

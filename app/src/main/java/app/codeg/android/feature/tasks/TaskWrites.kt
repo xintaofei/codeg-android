@@ -678,6 +678,9 @@ class TaskWrites(
                     e is DeliveryChangedException && d is TaskDialog.DeliverPr -> {
                         kept = d.copy(
                             task = e.task ?: d.task,
+                            // An update of the pull request the desktop opened closes what that one
+                            // fixed — possibly none — not what this dialog had ticked.
+                            closes = e.task?.let { t -> t.fixedCloses() ?: t.numberedSourceItems().mapNotNull { it.number }.toSet() } ?: d.closes,
                             files = e.leftovers?.let { FilesRead.Ready(it) } ?: d.files,
                             remote = e.remote ?: d.remote,
                             error = e,
@@ -1255,6 +1258,16 @@ class TaskWrites(
                 emptyList()
             }
             editEditor(open.id) { s ->
+                // A reload may have found the description locked meanwhile: the images then wait,
+                // shown, with the ones already waiting — never into a list that is not saved.
+                if (!s.draft.descriptionEditable) {
+                    return@editEditor s.copy(
+                        draft = if (blocks.isEmpty()) s.draft else s.draft.copy(pendingImages = (s.draft.pendingImages + blocks).distinct()),
+                        preparingImages = (s.preparingImages - 1).coerceAtLeast(0),
+                        imagesTrimmed = blocks.size < requested,
+                        problem = s.problem.takeUnless { it == DraftProblem.IMAGES_PREPARING },
+                    )
+                }
                 val all = s.draft.images + blocks
                 val fit = fitImages(all)
                 s.copy(
@@ -1425,7 +1438,8 @@ class TaskWrites(
     fun rebaseEditor() {
         val open = boundEditor.value ?: return
         val original = open.value.draft.original ?: return
-        if (open.value.saving) return
+        // Picked images still being prepared would land after the rebuild: wait for them.
+        if (open.value.saving || open.value.preparingImages > 0) return
         editEditor(open.id) { it.copy(saving = true) }
         scope.launch {
             val fresh = runCatching { clientFor(open.snapshot.connection).workTaskGet(original.id) }
