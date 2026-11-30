@@ -26,7 +26,39 @@ sealed interface AgentChoice {
 }
 
 /** An editor field the user changed. Only these are written; everything else comes from the server's row. */
-enum class DraftField { TITLE, DESCRIPTION, FOLDER, BASE_BRANCH, AGENT }
+enum class DraftField { TITLE, DESCRIPTION, ATTACHMENTS, FOLDER, BASE_BRANCH, AGENT }
+
+/**
+ * A description's blocks as the editor can take them: at most one leading `text` block followed by
+ * `image` blocks ([text], [images] kept raw — a stored image has an `uri`, a picked one its
+ * `data`). Anything else — an inline reference, an embedded resource, text after an image — is
+ * the desktop's to edit: [editable] null.
+ */
+data class DescriptionBlocks(val text: String?, val images: List<JsonObject>) {
+    companion object {
+        fun parse(blocks: JsonArray?): DescriptionBlocks? {
+            if (blocks.isNullOrEmpty()) return DescriptionBlocks(null, emptyList())
+            var text: String? = null
+            val images = ArrayList<JsonObject>()
+            for ((i, b) in blocks.withIndex()) {
+                val o = b as? JsonObject ?: return null
+                val type = (o["type"] as? JsonPrimitive)?.contentOrNull
+                if (type == "text" && i == 0) {
+                    text = (o["text"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                } else if (type == "image") {
+                    images += o
+                } else {
+                    return null
+                }
+            }
+            return DescriptionBlocks(text, images)
+        }
+
+        /** A picked image as a prompt block (`PromptInputBlock::Image`). */
+        fun image(base64: String, mimeType: String): JsonObject =
+            JsonObject(mapOf("type" to JsonPrimitive("image"), "data" to JsonPrimitive(base64), "mime_type" to JsonPrimitive(mimeType)))
+    }
+}
 
 /**
  * The new / edit to-do form. Plain data so it lives in the ViewModel (rotation keeps it, a failed
@@ -47,13 +79,19 @@ data class TaskDraft(
     val baseBranch: String,
     val agent: AgentChoice,
     val touched: Set<DraftField> = emptySet(),
-    /** The description's blocks when a template brought ones that are not plain text (kept verbatim). */
+    /** The description's blocks when a template brought ones this editor cannot take apart (kept verbatim). */
     val templateBlocks: JsonArray? = null,
+    /** The description's images, raw `image` blocks: the stored ones, then any picked here. */
+    val images: List<JsonObject> = emptyList(),
 ) {
     val isEdit: Boolean get() = original != null
 
-    /** The description can be edited here: plain text only — attachments or references are the desktop's. */
-    val descriptionEditable: Boolean get() = templateBlocks == null && (original?.let { isPlainTextBlocks(it.promptBlocks) } ?: true)
+    /**
+     * The description can be edited here: text with images (added or removed here) — not one
+     * holding references or embedded files, which are the desktop's.
+     */
+    val descriptionEditable: Boolean
+        get() = templateBlocks == null && (original?.let { DescriptionBlocks.parse(it.promptBlocks) != null } ?: true)
 
     /** Moving to another folder: a new task, or a pristine to-do without forge provenance. */
     val folderEditable: Boolean
@@ -66,8 +104,12 @@ data class TaskDraft(
     fun agentLocked(selectionReplacesConversation: Boolean = false): Boolean =
         original?.conversationId != null && !selectionReplacesConversation
 
+    /** The description's text or its images were changed here: its blocks are written. */
+    private val descriptionTouched: Boolean get() = DraftField.DESCRIPTION in touched || DraftField.ATTACHMENTS in touched
+
     fun withTitle(v: String) = copy(title = v, touched = touched + DraftField.TITLE)
     fun withDescription(v: String) = copy(description = v, touched = touched + DraftField.DESCRIPTION)
+    fun withImages(v: List<JsonObject>) = copy(images = v, touched = touched + DraftField.ATTACHMENTS)
     fun withFolder(v: Int) = copy(folderId = v, touched = touched + DraftField.FOLDER)
     fun withBaseBranch(v: String) = copy(baseBranch = v, touched = touched + DraftField.BASE_BRANCH)
     fun withAgent(v: AgentChoice) = copy(agent = v, touched = touched + DraftField.AGENT)
@@ -75,11 +117,13 @@ data class TaskDraft(
     /** A template brings its title and description only (never an agent or a folder). */
     fun withTemplate(t: WorkTaskTemplate): TaskDraft {
         val blocks = t.promptBlocks
+        val parsed = DescriptionBlocks.parse(blocks)
         return copy(
             title = t.title.ifBlank { title },
             description = t.displayText,
-            templateBlocks = blocks?.takeIf { !isPlainTextBlocks(it) },
-            touched = touched + DraftField.TITLE + DraftField.DESCRIPTION,
+            templateBlocks = blocks?.takeIf { parsed == null },
+            images = parsed?.images.orEmpty(),
+            touched = touched + DraftField.TITLE + DraftField.DESCRIPTION + DraftField.ATTACHMENTS,
         )
     }
 
@@ -91,8 +135,9 @@ data class TaskDraft(
     private fun hasPrompt(): Boolean {
         if (description.isNotBlank()) return true
         if (!templateBlocks.isNullOrEmpty()) return true
+        if (images.isNotEmpty()) return true
         val stored = original?.promptBlocks
-        return DraftField.DESCRIPTION !in touched && !stored.isNullOrEmpty() && !isPlainTextBlocks(stored)
+        return !descriptionTouched && !stored.isNullOrEmpty() && !isPlainTextBlocks(stored)
     }
 
     /** Why it cannot be saved, or null. */
@@ -112,9 +157,12 @@ data class TaskDraft(
     fun rebasedOn(fresh: WorkTask, selectionReplacesConversation: Boolean = false): TaskDraft {
         var next = forEdit(fresh)
         if (DraftField.TITLE in touched) next = next.withTitle(title)
+        // The text and the image set carry over separately: changing the text here must not take
+        // back an image the desktop added meanwhile.
         if (DraftField.DESCRIPTION in touched && next.descriptionEditable) {
             next = next.withDescription(description).copy(templateBlocks = templateBlocks)
         }
+        if (DraftField.ATTACHMENTS in touched && next.descriptionEditable) next = next.withImages(images)
         if (DraftField.FOLDER in touched && next.folderEditable) folderId?.let { next = next.withFolder(it) }
         if (DraftField.BASE_BRANCH in touched && next.baseBranchEditable) next = next.withBaseBranch(baseBranch)
         if (DraftField.AGENT in touched && !next.agentLocked(selectionReplacesConversation)) next = next.withAgent(agent)
@@ -129,7 +177,7 @@ data class TaskDraft(
     fun templateBody(): WorkTaskTemplateDraftBody {
         val config = LinkedHashMap<String, kotlinx.serialization.json.JsonElement>()
         val opened = original
-        if (opened != null && DraftField.DESCRIPTION !in touched) {
+        if (opened != null && !descriptionTouched) {
             opened.promptBlocks?.let { config["prompt_blocks"] = it }
             config["display_text"] = JsonPrimitive(opened.displayText)
         } else {
@@ -170,7 +218,7 @@ data class TaskDraft(
         if (changed.isNotEmpty()) throw TaskChangedElsewhereException(changed)
 
         val config = LinkedHashMap(fresh.config)
-        if (DraftField.DESCRIPTION in touched) putDescription(config)
+        if (descriptionTouched) putDescription(config)
         if (DraftField.BASE_BRANCH in touched) {
             config["base_branch"] = baseBranch.trim().takeIf { it.isNotEmpty() }?.let(::JsonPrimitive) ?: JsonNull
         }
@@ -221,7 +269,7 @@ data class TaskDraft(
         val drifted = touched.filter { field ->
             when (field) {
                 DraftField.TITLE -> fresh.title != opened.title
-                DraftField.DESCRIPTION -> fresh.promptBlocks != opened.promptBlocks || fresh.displayText != opened.displayText
+                DraftField.DESCRIPTION, DraftField.ATTACHMENTS -> fresh.promptBlocks != opened.promptBlocks || fresh.displayText != opened.displayText
                 DraftField.FOLDER -> fresh.folderId != opened.folderId || fresh.worktreeFolderId != null
                 DraftField.BASE_BRANCH -> fresh.requestedBaseBranch != opened.requestedBaseBranch
                 DraftField.AGENT -> fresh.configAgentType != opened.configAgentType ||
@@ -240,7 +288,10 @@ data class TaskDraft(
             return
         }
         val text = description.trim()
-        config["prompt_blocks"] = JsonArray(listOf(JsonObject(mapOf("type" to JsonPrimitive("text"), "text" to JsonPrimitive(text)))))
+        // Prose first, then the images — the order a chat send composes them in. An image-only
+        // brief has no empty text block in front.
+        val prose = listOf(JsonObject(mapOf("type" to JsonPrimitive("text"), "text" to JsonPrimitive(text))))
+        config["prompt_blocks"] = JsonArray(if (images.isNotEmpty() && text.isEmpty()) images else prose + images)
         config["display_text"] = JsonPrimitive(text)
     }
 
@@ -257,7 +308,15 @@ data class TaskDraft(
             folderId = task.folderId,
             baseBranch = task.requestedBaseBranch.orEmpty(),
             agent = AgentChoice.Untouched,
+            images = DescriptionBlocks.parse(task.promptBlocks)?.images.orEmpty(),
         )
+
+        /** A to-do made from a chat message (`TaskFromMessageHost`): its text, the first line as the title. */
+        fun fromMessage(text: String, folderId: Int?): TaskDraft {
+            val body = text.trim()
+            val firstLine = body.lineSequence().firstOrNull()?.trim().orEmpty().take(80)
+            return forNew(folderId).withTitle(firstLine).withDescription(body)
+        }
 
         /** No blocks, or exactly one `text` block. */
         fun isPlainTextBlocks(blocks: JsonArray?): Boolean {

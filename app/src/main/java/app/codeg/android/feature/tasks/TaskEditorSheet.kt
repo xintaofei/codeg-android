@@ -14,6 +14,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -48,11 +49,15 @@ import app.codeg.android.R
 import app.codeg.android.core.designsystem.theme.CodegTheme
 import app.codeg.android.core.model.AgentType
 import app.codeg.android.core.model.FolderDetail
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 
 /**
- * The new / edit to-do sheet (appendix E §E.2.2): title, plain-text description (read-only when it
- * holds attachments or references), project, base branch, agent (inherit or one agent with its
- * defaults), templates. Its draft and its save live in [TaskWrites], so a rotation or a failed save
+ * The new / edit to-do sheet (appendix E §E.2.2): title, description with its images (read-only
+ * when it holds references or embedded files), project, base branch, agent (inherit or one agent
+ * with its defaults), templates (apply, save, delete). Its draft and its save live in [TaskWrites], so a rotation or a failed save
  * keeps everything typed, and a second tap while saving does nothing.
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -112,6 +117,7 @@ fun TaskEditorSheet(state: TaskEditorState, writes: TaskWrites, folders: List<Fo
                     minLines = 4,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp),
                 )
+                Attachments(draft, enabled = !state.saving, writes)
             } else {
                 Labeled(stringResource(R.string.board_editor_description)) {
                     Text(draft.description.ifBlank { "—" }, color = colors.textPrimary, maxLines = 8)
@@ -292,4 +298,71 @@ private fun Templates(state: TaskEditorState, writes: TaskWrites) {
             }
         }
     }
+}
+
+/**
+ * The description's images: the stored ones and any picked here, each removable, plus "attach".
+ * Picked images are downscaled and encoded like a chat's (`AttachmentPrep`), within the same caps.
+ */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun Attachments(draft: TaskDraft, enabled: Boolean, writes: TaskWrites) {
+    val colors = CodegTheme.colors
+    val context = LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var tooMuch by remember { mutableStateOf(false) }
+    val pick = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.PickMultipleVisualMedia(app.codeg.android.feature.sessiondetail.AttachmentPrep.MAX_COUNT),
+    ) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        scope.launch {
+            val prepared = uris.mapNotNull { app.codeg.android.feature.sessiondetail.AttachmentPrep.fromUri(it, context.contentResolver) }
+            val added = prepared.map { DescriptionBlocks.image(it.base64, it.mimeType) }
+            // Over the caps: keep what fits, and say so.
+            var trimmed = prepared.size < uris.size
+            writes.updateDraft { d ->
+                val all = d.images + added
+                val fit = fitImages(all)
+                trimmed = trimmed || fit.size < all.size
+                d.withImages(fit)
+            }
+            tooMuch = trimmed
+        }
+    }
+    androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        draft.images.forEachIndexed { i, _ ->
+            androidx.compose.material3.InputChip(
+                selected = false,
+                onClick = {},
+                enabled = enabled,
+                label = { Text(stringResource(R.string.board_editor_image, i + 1)) },
+                trailingIcon = {
+                    IconButton(onClick = { writes.updateDraft { d -> d.withImages(d.images.filterIndexed { j, _ -> j != i }) } }, enabled = enabled) {
+                        Icon(androidx.compose.material.icons.Icons.Rounded.Close, stringResource(R.string.board_editor_image_remove), tint = colors.textTertiary)
+                    }
+                },
+            )
+        }
+        TextButton(
+            onClick = { pick.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+            enabled = enabled && draft.images.size < app.codeg.android.feature.sessiondetail.AttachmentPrep.MAX_COUNT,
+        ) { Text(stringResource(R.string.board_editor_attach_image)) }
+    }
+    if (tooMuch) Text(stringResource(R.string.board_editor_images_too_large), color = colors.danger, fontSize = 12.sp)
+}
+
+/** The leading images that fit the caps of one request: the count, and the bytes picked here. */
+internal fun fitImages(images: List<JsonObject>): List<JsonObject> {
+    val prep = app.codeg.android.feature.sessiondetail.AttachmentPrep
+    var bytes = 0L
+    val out = ArrayList<JsonObject>()
+    for (img in images) {
+        if (out.size >= prep.MAX_COUNT) break
+        val data = (img["data"] as? JsonPrimitive)?.contentOrNull
+        val size = data?.let { it.length.toLong() * 3 / 4 } ?: 0L
+        if (bytes + size > prep.MAX_TOTAL_BYTES) break
+        bytes += size
+        out += img
+    }
+    return out
 }

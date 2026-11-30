@@ -67,20 +67,99 @@ class TaskDraftTest {
     }
 
     @Test
-    fun `a description with attachments is read-only and its blocks go back verbatim`() {
+    fun `a description with references is read-only and its blocks go back verbatim`() {
         val blocks = JsonArray(
             listOf(
                 JsonObject(mapOf("type" to JsonPrimitive("text"), "text" to JsonPrimitive("see"))),
-                JsonObject(mapOf("type" to JsonPrimitive("image"), "uri" to JsonPrimitive("upload://1"))),
+                JsonObject(mapOf("type" to JsonPrimitive("resource_link"), "uri" to JsonPrimitive("file:///src/a.kt"), "name" to JsonPrimitive("a.kt"))),
             ),
         )
-        val withImage = opened.copy(config = JsonObject(opened.config + ("prompt_blocks" to blocks)))
-        val draft = TaskDraft.forEdit(withImage)
+        val withRef = opened.copy(config = JsonObject(opened.config + ("prompt_blocks" to blocks)))
+        val draft = TaskDraft.forEdit(withRef)
         assertFalse(draft.descriptionEditable)
-        val body = draft.withTitle("T").updateBody(withImage, selectionFlags = true)
+        val body = draft.withTitle("T").updateBody(withRef, selectionFlags = true)
         assertEquals(blocks, body.draft.config["prompt_blocks"])
         assertTrue(TaskDraft.isPlainTextBlocks(null))
         assertTrue(TaskDraft.isPlainTextBlocks(JsonArray(emptyList())))
+        // Text after an image is not this editor's shape either.
+        val imageFirst = JsonArray(listOf(image("upload://1"), JsonObject(mapOf("type" to JsonPrimitive("text"), "text" to JsonPrimitive("x")))))
+        assertNull(DescriptionBlocks.parse(imageFirst))
+    }
+
+    private fun image(uri: String) = JsonObject(mapOf("type" to JsonPrimitive("image"), "uri" to JsonPrimitive(uri)))
+
+    private val withImage: WorkTask
+        get() = opened.copy(
+            config = JsonObject(
+                opened.config + ("prompt_blocks" to JsonArray(listOf(JsonObject(mapOf("type" to JsonPrimitive("text"), "text" to JsonPrimitive("see"))), image("upload://1")))) +
+                    ("display_text" to JsonPrimitive("see")),
+            ),
+        )
+
+    @Test
+    fun `a description with images is edited here - the text replaced, the images kept, added or removed`() {
+        val draft = TaskDraft.forEdit(withImage)
+        assertTrue(draft.descriptionEditable)
+        assertEquals(listOf(image("upload://1")), draft.images)
+        // Only the text: the stored image stays, after the new prose.
+        val text = draft.withDescription("look here").updateBody(withImage, selectionFlags = true).draft.config
+        assertEquals(
+            JsonArray(listOf(JsonObject(mapOf("type" to JsonPrimitive("text"), "text" to JsonPrimitive("look here"))), image("upload://1"))),
+            text["prompt_blocks"],
+        )
+        // A picked image goes after the stored one, as its own block; the text is untouched.
+        val picked = DescriptionBlocks.image("QUJD", "image/png")
+        val added = draft.withImages(draft.images + picked).updateBody(withImage, selectionFlags = true).draft.config
+        assertEquals(
+            """[{"type":"text","text":"see"},{"type":"image","uri":"upload://1"},{"type":"image","data":"QUJD","mime_type":"image/png"}]""",
+            added["prompt_blocks"].toString(),
+        )
+        assertEquals(JsonPrimitive("see"), added["display_text"])
+        // Removing the only image leaves plain text.
+        val removed = draft.withImages(emptyList()).updateBody(withImage, selectionFlags = true).draft.config
+        assertEquals("""[{"type":"text","text":"see"}]""", removed["prompt_blocks"].toString())
+        // An image-only brief has no empty text block in front, and is a brief.
+        val only = draft.withDescription("").updateBody(withImage, selectionFlags = true).draft.config
+        assertEquals(JsonArray(listOf(image("upload://1"))), only["prompt_blocks"])
+        assertNull(draft.withDescription("").problem())
+        assertEquals(DraftProblem.DESCRIPTION, draft.withDescription("").withImages(emptyList()).problem())
+    }
+
+    @Test
+    fun `an image change over a description the desktop changed since stops the save, and a reload keeps the desktop's images`() {
+        val desktop = withImage.copy(
+            config = JsonObject(withImage.config + ("prompt_blocks" to JsonArray(withImage.promptBlocks!! + image("upload://2")))),
+        )
+        val draft = TaskDraft.forEdit(withImage).withDescription("phone text")
+        try {
+            draft.updateBody(desktop, selectionFlags = true)
+            fail("expected a conflict")
+        } catch (e: TaskChangedElsewhereException) {
+            assertTrue(TaskSnapshotField.EDITED_FIELDS in e.fields)
+        }
+        // The text carries over knowingly; the image set the phone did not touch is the desktop's.
+        val blocks = draft.rebasedOn(desktop).updateBody(desktop, selectionFlags = true).draft.config["prompt_blocks"] as JsonArray
+        assertEquals("phone text", (blocks[0].jsonObject["text"] as JsonPrimitive).content)
+        assertEquals(listOf(image("upload://1"), image("upload://2")), blocks.drop(1))
+    }
+
+    @Test
+    fun `a template with images brings them as the description's images`() {
+        val tpl = WorkTaskTemplate(1, "Shot", "Fix the layout", JsonObject(mapOf("display_text" to JsonPrimitive("like this"), "prompt_blocks" to withImage.promptBlocks!!)))
+        val d = TaskDraft.forNew(3).withTemplate(tpl)
+        assertNull(d.templateBlocks)
+        assertEquals(listOf(image("upload://1")), d.images)
+        assertEquals("""[{"type":"text","text":"like this"},{"type":"image","uri":"upload://1"}]""", d.createBody().config["prompt_blocks"].toString())
+    }
+
+    @Test
+    fun `a to-do from a chat message takes the text, its first line as the title`() {
+        val d = TaskDraft.fromMessage("  Fix the login page\nIt breaks on Safari.  ", 3)
+        assertEquals("Fix the login page", d.title)
+        assertEquals("Fix the login page\nIt breaks on Safari.", d.description)
+        assertEquals(3, d.folderId)
+        assertNull(d.problem())
+        assertEquals("x".repeat(80), TaskDraft.fromMessage("x".repeat(200), null).title)
     }
 
     @Test
@@ -189,17 +268,23 @@ class TaskDraftTest {
     }
 
     @Test
-    fun `reload after a conflict rebuilds on the fresh row - a description that gained an attachment is left alone`() {
+    fun `reload after a conflict rebuilds on the fresh row - the desktop's new image and reference stay`() {
         val draft = TaskDraft.forEdit(opened).withTitle("Phone title").withDescription("phone text")
         val fresh = opened.copy(title = "Desktop title", config = JsonObject(opened.config + ("prompt_blocks" to imageOnly)))
         val rebased = draft.rebasedOn(fresh)
         assertEquals(fresh, rebased.original)
-        assertFalse(rebased.descriptionEditable)
-        assertFalse(DraftField.DESCRIPTION in rebased.touched)
         assertEquals("Phone title", rebased.title)
         val body = rebased.updateBody(fresh, selectionFlags = true)
-        assertEquals(imageOnly, body.draft.config["prompt_blocks"])
+        // The phone's text over the desktop's new image, which stays.
+        assertEquals(imageOnly.single(), (body.draft.config["prompt_blocks"] as JsonArray).last())
         assertEquals("Phone title", body.draft.title)
+        // A description that gained a reference is left as the server has it.
+        val ref = JsonArray(listOf(JsonObject(mapOf("type" to JsonPrimitive("resource_link"), "uri" to JsonPrimitive("file:///a")))))
+        val withRef = opened.copy(title = "Desktop title", config = JsonObject(opened.config + ("prompt_blocks" to ref)))
+        val locked = draft.rebasedOn(withRef)
+        assertFalse(locked.descriptionEditable)
+        assertFalse(DraftField.DESCRIPTION in locked.touched)
+        assertEquals(ref, locked.updateBody(withRef, selectionFlags = true).draft.config["prompt_blocks"])
         // A description still plain text keeps the phone's edit.
         val plain = opened.copy(title = "Desktop title")
         assertEquals(JsonPrimitive("phone text"), draft.rebasedOn(plain).updateBody(plain, selectionFlags = true).draft.config["display_text"])

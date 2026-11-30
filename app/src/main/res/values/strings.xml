@@ -1932,7 +1932,7 @@
     <string name="board_editor_title_required">Title is required</string>
     <string name="board_editor_description_required">Task description is required</string>
     <string name="board_editor_folder_required">Select a folder</string>
-    <string name="board_editor_description_locked">This description has attachments or references — edit it on the desktop</string>
+    <string name="board_editor_description_locked">This description has references or embedded files — edit it on the desktop</string>
     <string name="board_editor_agent_locked">Agent is fixed: this to-do already has a conversation</string>
     <string name="board_editor_folder_gone">This project is no longer on the server — pick another</string>
     <string name="board_editor_folder_locked">A to-do that already ran, or came from a forge item, stays in its project</string>
@@ -2119,4 +2119,8 @@
     <string name="board_editor_template_overwrite_title">Replace template?</string>
     <string name="board_editor_template_overwrite_body">A template named “%1$s” already exists. Saving replaces it with this to-do\'s title and description.</string>
     <string name="board_editor_template_replace">Replace</string>
+    <string name="board_editor_image">Image %1$d</string>
+    <string name="board_editor_image_remove">Remove image</string>
+    <string name="board_editor_attach_image">Attach image</string>
+    <string name="board_editor_images_too_large">Some images were left out: a to-do takes at most 10 images and about 1.3 MB of new ones.</string>
 </resources>

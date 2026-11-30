@@ -1887,7 +1887,7 @@
     <string name="board_editor_title_required">请输入标题</string>
     <string name="board_editor_description_required">请输入任务描述</string>
     <string name="board_editor_folder_required">请选择文件夹</string>
-    <string name="board_editor_description_locked">此描述含附件或引用，请在桌面端编辑</string>
+    <string name="board_editor_description_locked">此描述含引用或嵌入的文件，请在桌面端编辑</string>
     <string name="board_editor_agent_locked">此待办已有会话，智能体不可更改</string>
     <string name="board_editor_folder_gone">该项目已不在服务器上，请另选一个</string>
     <string name="board_editor_folder_locked">已运行过或来自 forge 条目的待办不能更换项目</string>
@@ -2070,4 +2070,8 @@
     <string name="board_editor_template_overwrite_title">替换模板？</string>
     <string name="board_editor_template_overwrite_body">已有名为“%1$s”的模板。保存会用当前待办的标题和描述替换它。</string>
     <string name="board_editor_template_replace">替换</string>
+    <string name="board_editor_image">图片 %1$d</string>
+    <string name="board_editor_image_remove">移除图片</string>
+    <string name="board_editor_attach_image">添加图片</string>
+    <string name="board_editor_images_too_large">部分图片未添加：一个待办最多 10 张图片，新加的图片总计约 1.3 MB 以内。</string>
 </resources>
