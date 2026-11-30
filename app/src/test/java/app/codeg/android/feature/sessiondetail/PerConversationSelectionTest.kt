@@ -102,17 +102,37 @@ class PerConversationSelectionTest {
     }
 
     @Test
-    fun `opening a disconnected conversation's options connects nothing and shows the catalog, not the defaults`() = runTest {
+    fun `opening a disconnected conversation's options starts no agent at all, and shows no defaults`() = runTest {
         val store = store()
         store.saveConfig(AgentType.CLAUDE_CODE, "model", "haiku")
         val data = controller(store, conversationId = 42, perConversation = true).loadAgentOptions()
 
-        // Counterfactual (U9): reading the stored selection by connecting first would send
-        // `acp_find_connection_for_conversation` / `acp_connect` from here.
-        assertTrue(sent.none { it.first == "acp_connect" || it.first == "acp_find_connection_for_conversation" })
+        // Counterfactual (U9): connecting first, or probing the catalog — which spawns a
+        // temporary agent on the server (`manager.rs` describe) — would send one of these.
+        assertTrue(sent.none { it.first in setOf("acp_connect", "acp_find_connection_for_conversation", "acp_describe_agent_options") })
+        assertEquals(listOf("acp_get_session_snapshot_by_conversation"), sent.map { it.first })
         assertTrue(data.storedSelectionPending)
-        // Not the remembered default "haiku": that is no setting of this conversation's.
-        assertEquals("opus", data.initialConfig["model"])
+        // Nothing held in the app yet, and never the remembered default "haiku".
+        assertTrue(data.configOptions.isEmpty())
+        assertNull(data.initialConfig["model"])
+    }
+
+    @Test
+    fun `a catalog the screen already holds is shown for a disconnected conversation, still without asking`() = runTest {
+        val store = store()
+        val options = app.codeg.android.core.network.CodegJson.response.decodeFromString(
+            app.codeg.android.core.model.AgentOptionsSnapshot.serializer(), catalog,
+        ).configOptions
+        val ui = MutableStateFlow(
+            SessionDetailUiState(isNew = false).copy(
+                liveSelectors = LiveSelectors(AgentType.CLAUDE_CODE, configOptions = Pushed(options, 1)),
+            ),
+        )
+        val c = AgentOptionsController(backgroundScope, ui, store, Host(client(), 42, true))
+        val data = c.loadAgentOptions()
+        assertTrue(data.storedSelectionPending)
+        assertEquals(listOf("model"), data.configOptions.map { it.id })
+        assertTrue(sent.none { it.first == "acp_describe_agent_options" })
     }
 
     @Test

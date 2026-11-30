@@ -352,6 +352,28 @@ internal class AgentOptionsController(
                 initialConfig = snapshot.configOptions.currentValues(),
             )
         }
+        // An existing conversation whose selection the server keeps on its row, with no live
+        // session to read it from: nothing can read those settings without connecting, and
+        // opening a sheet must start no agent process at all (sync plan U9) — which rules out
+        // the catalog probe too (`acp_describe_agent_options` spawns a temporary agent). So the
+        // sheet shows only a catalog this screen already holds (pushed by an earlier connection
+        // of this agent, or the button's summary), says the conversation keeps its own settings,
+        // and fills in once live selectors arrive (its key includes the connection).
+        if (host.selectionPerConversation) {
+            val held = cachedCatalog()
+            applyRegistry.setObserved(
+                agent,
+                held.second.map { SelectorKey.Config(it.id) } + SelectorKey.Mode,
+                observedValue = false,
+            )
+            return AgentOptionsData(
+                modes = held.first,
+                configOptions = held.second,
+                initialModeId = held.first?.currentModeId,
+                initialConfig = held.second.currentValues(),
+                storedSelectionPending = true,
+            )
+        }
         // No live session with selectors — probe the catalog and pre-select the remembered pick
         // so the sheet opens on the user's last-used mode/config, not the server default.
         // Nothing here has been observed on a session, so none of it can serve as a reconcile
@@ -364,20 +386,6 @@ internal class AgentOptionsController(
             options.map { SelectorKey.Config(it.id) } + SelectorKey.Mode,
             observedValue = false,
         )
-        // An existing conversation whose selection the server keeps on its row: the defaults
-        // are not its settings, and nothing can read those without connecting — which opening
-        // a sheet does not do (sync plan U9; the server would start an agent for it). The
-        // catalog is shown as it is, saying so, and the sheet reloads with the real values once
-        // a connection comes up (its key includes the connection).
-        if (host.selectionPerConversation) {
-            return AgentOptionsData(
-                modes = modes,
-                configOptions = options,
-                initialModeId = modes?.currentModeId,
-                initialConfig = options.currentValues(),
-                storedSelectionPending = true,
-            )
-        }
         val prefs = orNull { selectorPrefs.prefs(agent) } ?: SelectorPrefs()
         val modeId = prefs.modeId?.takeIf { saved -> modes?.availableModes?.any { it.id == saved } == true }
             ?: modes?.currentModeId
@@ -386,6 +394,18 @@ internal class AgentOptionsController(
             opt.id to (saved ?: opt.kind.currentValue ?: "")
         }.filterValues { it.isNotEmpty() }
         return AgentOptionsData(modes, options, modeId, config)
+    }
+
+    /** A catalog of the current agent this screen already holds, without asking the server:
+     *  what an earlier connection pushed, else what the options button summarizes. */
+    private fun cachedCatalog(): Pair<SessionModeState?, List<SessionConfigOption>> {
+        ui.value.liveSelectors?.takeIf { it.agent == agent }?.let { live ->
+            val modes = live.modes?.value
+            val options = live.configOptions?.value.orEmpty()
+            if (modes != null || options.isNotEmpty()) return modes to options
+        }
+        val held = summary.state.value?.takeIf { it.agent == agent } ?: return null to emptyList()
+        return held.modes to held.configOptions
     }
 
     /**

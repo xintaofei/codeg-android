@@ -417,6 +417,8 @@ fun AgentOptionsSheet(
                                 onOpenList = { choiceKey = setting.key; page = SheetPage.Choice },
                             )
                         }
+                        // Nothing held for a disconnected conversation is not "no options".
+                        data.storedSelectionPending -> Unit
                         else -> Box(Modifier.fillMaxWidth().padding(30.dp), contentAlignment = Alignment.Center) {
                             Text(stringResource(R.string.agentopts_no_options), fontSize = 13.sp, color = colors.textTertiary)
                         }
