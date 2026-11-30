@@ -100,14 +100,17 @@ object ProviderForms {
      * scheme in any case; the host in any case when ASCII, else exactly as written — no IDN
      * folding, which would make `faß.example` equal `fass.example`, two hosts to the server;
      * the user info and port as written; the path with trailing slashes dropped from the PATH
-     * only; the query and fragment exactly. Null when it is no `scheme://host` URL.
+     * only; the path, query and fragment otherwise compared code unit by code unit, with no
+     * normalization. Null when it is no `scheme://host` URL.
      */
     private fun comparableUrl(url: String): List<String?>? {
         val u = url.trim()
         val schemeEnd = u.indexOf("://").takeIf { it > 0 } ?: return null
         val scheme = u.substring(0, schemeEnd).lowercase()
         val start = schemeEnd + 3
-        val authorityEnd = u.indexOfAny(charArrayOf('/', '?', '#'), start).let { if (it < 0) u.length else it }
+        // As the server's URL parser (WHATWG) reads http(s): a backslash ends the host too, so
+        // `https://gw.example\TeamA/v1` is host `gw.example`, never `gw.example\TeamA`.
+        val authorityEnd = u.indexOfAny(charArrayOf('/', '\\', '?', '#'), start).let { if (it < 0) u.length else it }
         val authority = u.substring(start, authorityEnd)
         val at = authority.lastIndexOf('@')
         val userInfo = if (at >= 0) authority.substring(0, at) else null

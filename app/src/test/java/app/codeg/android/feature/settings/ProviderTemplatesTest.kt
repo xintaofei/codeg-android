@@ -181,6 +181,18 @@ class ProviderTemplatesTest {
     }
 
     @Test
+    fun `a backslash ends the host as the server's URL parser reads it, and paths compare exactly`() {
+        fun view(url: String) = existing.copy(endpoints = listOf(ProviderEndpoint(ProviderProtocol.AnthropicMessages, url)))
+        // WHATWG: `\` is a path separator for http(s) — the host is `gw.example` either way.
+        assertTrue(!ProviderForms.savedKeyFits(view("https://gw.example\\TeamA/v1"), "https://gw.example\\teama/v1"))
+        assertTrue(!ProviderForms.savedKeyFits(view("https://gw.example/TeamA/v1"), "https://gw.example\\teama/v1"))
+        assertTrue(ProviderForms.savedKeyFits(view("https://gw.example\\TeamA/v1"), "https://GW.example\\TeamA/v1"))
+        // Code unit by code unit: no Unicode normalization of the path or query (é vs e + ◌́).
+        assertTrue(!ProviderForms.savedKeyFits(view("https://gw.example/caf\u00e9"), "https://gw.example/cafe\u0301"))
+        assertTrue(!ProviderForms.savedKeyFits(view("https://gw.example/v1?q=\u00e9"), "https://gw.example/v1?q=e\u0301"))
+    }
+
+    @Test
     fun `a V1 model picked from a fetched list is Claude's main slot, or the plain id`() {
         assertEquals("""{"main":"glm-6","haiku":"h"}""".let { CodegJson.camel.parseToJsonElement(it) },
             CodegJson.camel.parseToJsonElement(ProviderForms.legacyModelPicking(AgentType.CLAUDE_CODE, """{"main":"old","haiku":"h"}""", "glm-6")))
