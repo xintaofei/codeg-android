@@ -127,4 +127,21 @@ class CacheAndWarningSwitchTest {
         assertTrue(on.endsWith("model = \"a\"\n$key = true\n"))
         assertTrue(on.contains("[not.a.header]\n$key = true\n\"\"\""))
     }
+
+    @Test
+    fun `a commented section header is found by every section write, never doubled`() {
+        val text = "model = \"a\"\n\n[features] # local\nskills = true\n\n[model_providers.codeg] # mine\nbase_url = \"https://old\"\n"
+        val added = AgentToml.upsertSectionBool(text, "features", "responses_websockets_v2", true)
+        // Counterfactual: missing the header appended a second `[features]` and broke the file.
+        assertEquals(1, Regex("\\[features\\]").findAll(added).count())
+        assertTrue("[features] # local\nskills = true\nresponses_websockets_v2 = true" in added)
+        // An ordinary save's rebuild: the skills switch off, the provider's URL changed.
+        val draft = AgentDraft(model = "a", apiBaseUrl = "https://new", codexSkills = false, codexConfigTomlText = text).reapplied(AgentType.CODEX)
+        val out = draft.codexConfigTomlText
+        assertEquals(1, Regex("\\[model_providers\\.codeg\\]").findAll(out).count())
+        assertTrue(out, "base_url = \"https://new\"" in out && "https://old" !in out)
+        assertTrue(out, "skills = true" !in out)
+        assertTrue(Regex("\\[features\\]").findAll(out).count() <= 1)
+        assertEquals("https://new", AgentToml.extractCodexToml(out).providerBaseUrls["codeg"])
+    }
 }

@@ -155,19 +155,18 @@ object AgentToml {
             val header = isSectionHeader(rawLine)
             if (header) inRootTable = false
             // A header's trailing comment (`[features] # flags`) is no part of its name.
-            val line = if (header) trimmed.replace(Regex("\\]\\s*#.*$"), "]") else trimmed
-
-            val section = capture("^\\[\\s*model_providers\\.([A-Za-z0-9_-]+)\\s*\\]$", line)
+            val name = if (header) sectionName(rawLine) else null
+            val section = name?.let { capture("^model_providers\\.([A-Za-z0-9_-]+)$", it) }
             if (section != null) {
                 currentProviderSection = section
                 inFeaturesSection = false
                 if (section.trim().isNotEmpty()) providerNames.add(section.trim())
                 continue
             }
-            if (matchesRe("^\\[\\s*features\\s*\\]$", line)) {
+            if (name == "features") {
                 inFeaturesSection = true; currentProviderSection = null; continue
             }
-            if (line.startsWith("[") && line.endsWith("]")) {
+            if (header) {
                 currentProviderSection = null; inFeaturesSection = false; continue
             }
 
@@ -332,6 +331,27 @@ object AgentToml {
         return line.startsWith("[") && matchesRe("^\\[.*\\]\\s*(?:#.*)?$", line)
     }
 
+    /** The table name a `[table]` header opens (trimmed: `[ features ] # x` names `features`), or
+     *  null for anything else, `[[array]]` included — the desktop's `tomlSectionHeaderName`. */
+    internal fun sectionName(rawLine: String): String? =
+        capture("^\\[([^\\[\\]]*)\\]\\s*(?:#.*)?$", rawLine.trim())?.trim()
+
+    /** The lines of table [name]: its header's index and the index of the next header (or the
+     *  end), by the same comment- and multi-line-string-aware scan as the root table. */
+    private fun tableRange(lines: List<String>, name: String): Pair<Int, Int>? {
+        val inString = linesInsideMultilineString(lines)
+        var start = -1
+        for ((i, l) in lines.withIndex()) {
+            if (inString[i]) continue
+            if (start < 0) {
+                if (sectionName(l) == name) start = i
+                continue
+            }
+            if (isSectionHeader(l)) return start to i
+        }
+        return if (start < 0) null else start to lines.size
+    }
+
     /**
      * For each line, whether it begins inside a multi-line string (`\"\"\"` or `\'\'\'` opened on
      * an earlier line) and so is string content, not structure — the desktop's
@@ -493,20 +513,7 @@ object AgentToml {
 
     // region TOML section writers
 
-    private fun sectionRange(lines: List<String>, name: String): Pair<Int, Int>? {
-        val header = "[$name]"
-        var start = -1
-        var end = lines.size
-        for ((i, l) in lines.withIndex()) {
-            val t = l.trim()
-            if (start < 0) {
-                if (t == header) start = i
-                continue
-            }
-            if (matchesRe("^\\[.*\\]$", t)) { end = i; break }
-        }
-        return if (start < 0) null else start to end
-    }
+    private fun sectionRange(lines: List<String>, name: String): Pair<Int, Int>? = tableRange(lines, name)
 
     /**
      * `upsertTomlSectionBooleanKey` ([value]==null deletes the key, pruning the
@@ -626,20 +633,8 @@ object AgentToml {
         return out
     }
 
-    private fun providerSectionRange(lines: List<String>, provider: String): Pair<Int, Int>? {
-        val pattern = "^\\[\\s*model_providers\\.${Regex.escape(provider)}\\s*\\]$"
-        var start = -1
-        var end = lines.size
-        for ((i, l) in lines.withIndex()) {
-            val t = l.trim()
-            if (start < 0) {
-                if (matchesRe(pattern, t)) start = i
-                continue
-            }
-            if (matchesRe("^\\[.*\\]$", t)) { end = i; break }
-        }
-        return if (start < 0) null else start to end
-    }
+    private fun providerSectionRange(lines: List<String>, provider: String): Pair<Int, Int>? =
+        tableRange(lines, "model_providers.$provider")
 
     private fun patchProviderBaseUrl(tomlText: String, provider: String, apiBaseUrl: String): String {
         val prov = provider.trim()
