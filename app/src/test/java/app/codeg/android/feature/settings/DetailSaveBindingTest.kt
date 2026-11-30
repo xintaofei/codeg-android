@@ -230,4 +230,37 @@ class DetailSaveBindingTest {
             else assertTrue(toml, kept in toml && "disable_response_storage = true" !in toml)
         }
     }
+
+    @Test
+    fun `a Grok save refused for an unterminated live config toml writes nothing at all`() = runTest {
+        val opened = row("""{"agent_type":"grok","enabled":true,"env":{"XAI_API_KEY":"old"},"grok_config_toml":"[ui]\npermission_mode = \"ask\"\n"}""")
+        val draft = AgentDraft.fromAgent(opened)
+        val edited = draft.copy(apiKey = "new-key", grokReasoningEffort = "high").reapplied(AgentType.GROK)
+        val state = AgentDetailState(AgentType.GROK, opened, draft = edited, original = draft)
+        // Meanwhile the live file gained a value that is never closed.
+        val c = client(mapOf("acp_list_agents" to """[{"agent_type":"grok","enabled":true,"env":{"XAI_API_KEY":"old"},
+            "grok_config_toml":"[ui]\npermission_mode = [\n[session]\nx = 1\n"}]"""))
+        try {
+            saveDetail(c, state, overwriteBinding = false, ::makeConfigBody)
+            fail("expected the save to be refused")
+        } catch (_: app.codeg.android.core.model.TomlUnterminatedException) {
+        }
+        // Counterfactual: built after the env write, the key would already be on the server.
+        assertEquals(listOf("acp_list_agents"), sent.map { it.route })
+    }
+
+    @Test
+    fun `a Codex warning switch refused for an unterminated file writes nothing at all`() = runTest {
+        val toml = "model = [\n"
+        val opened = row("""{"agent_type":"codex","enabled":true,"env":{},"codex_config_toml":"$toml"}""")
+        val draft = AgentDraft.fromAgent(opened)
+        val state = AgentDetailState(AgentType.CODEX, opened, draft = draft.copy(codexSuppressWarning = true), original = draft)
+        val c = client(mapOf("acp_list_agents" to """[{"agent_type":"codex","enabled":true,"env":{},"codex_config_toml":"$toml"}]"""))
+        try {
+            saveDetail(c, state, overwriteBinding = false, ::makeConfigBody)
+            fail("expected the save to be refused")
+        } catch (_: app.codeg.android.core.model.TomlUnterminatedException) {
+        }
+        assertEquals(listOf("acp_list_agents"), sent.map { it.route })
+    }
 }

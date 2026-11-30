@@ -747,7 +747,8 @@ internal suspend fun saveDetail(
     val envMap = EnvText.parse(payload.envText).let {
         if (binding.providerId != null) envWithBindingModel(it, type, modelValue) else it
     }
-    c.acpUpdateAgentEnv(type, latest.enabled, envMap, binding)
+    // Every payload is built — and so checked (an unterminated config.toml refuses here) — BEFORE
+    // the first write: a refusal after the env write would leave half a save behind.
     val cfg = if (grokFreshToml != null) {
         ConfigPayload(null, null, null, null, grokConfigTomlForSave(payload, state.agent, grokFreshToml))
     } else {
@@ -756,6 +757,7 @@ internal suspend fun saveDetail(
             else it.copy(configJson = configWithBindingModel(it.configJson, type, modelValue))
         }.let { if (type == AgentType.CODEX) it.copy(codexConfigToml = codexTomlForSave(state, latest, it.codexConfigToml)) else it }
     }
+    c.acpUpdateAgentEnv(type, latest.enabled, envMap, binding)
     try {
         c.acpUpdateAgentConfig(
             type, cfg.configJson, cfg.opencodeAuthJson, cfg.codexAuthJson,
