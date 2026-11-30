@@ -218,4 +218,31 @@ class AntigravitySignInTest {
         assertNull(st.pending)
         assertTrue(st.expired)
     }
+
+    @Test
+    fun `the expiry applies only while waiting for a code, never to a finish in flight`() = runTest {
+        server.answer("acp_antigravity_login_start", start)
+        server.answer("acp_antigravity_login_finish", """{"signedIn":true,"message":null,"retryable":false}""")
+        server.answer("acp_antigravity_login_cancel", "null")
+        val gate = CompletableDeferred<Unit>()
+        server.gates["acp_antigravity_login_finish"] = gate
+        val h = Harness(this)
+        h.ready()
+        h.signIn.start()
+        h.signIn.state.first { it.pending != null }
+        h.signIn.finish("4/0Abc")
+        settle(this)
+        // The link's lifetime runs out while the code is being exchanged.
+        expiry.complete(Unit)
+        settle(this)
+        assertFalse(h.signIn.state.value.expired)
+        assertTrue(h.signIn.state.value.finishing)
+        assertTrue(cancels().isEmpty())
+        gate.complete(Unit)
+        val st = h.signIn.state.first { it.outcome != null }
+        assertTrue(st.outcome!!.signedIn)
+        assertFalse(st.expired)
+        settle(this)
+        assertTrue(cancels().isEmpty())
+    }
 }

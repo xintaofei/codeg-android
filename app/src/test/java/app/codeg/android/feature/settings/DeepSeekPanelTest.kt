@@ -459,4 +459,74 @@ class DeepSeekPanelTest {
     }
 
     // endregion
+
+    // region Review round 3
+
+    @Test
+    fun `a URL typed in custom mode and left by switching back to the provider is no edit`() = runTest {
+        server.answer("acp_list_agents", row(providerId = 3), row(mapOf("DEEPSEEK_API_KEY" to "desk", "DEEPSEEK_BASE_URL" to "https://desk")))
+        server.answer("list_model_providers", "[$provider]")
+        server.answer("acp_load_deepseek_provider_routes", routes)
+        server.answer("acp_update_agent_env", "0")
+        val h = Harness(this)
+        h.openAt("0.50.1")
+        h.panel.edit { it.copy(bound = false, baseUrl = "https://hidden") }
+        assertTrue(h.panel.state.value.dirty)
+        h.panel.edit { it.copy(bound = true) }
+        // Counterfactual: counted, the hidden URL kept Save on and a save deleted the desktop key.
+        assertFalse(h.panel.state.value.dirty)
+        assertFalse(h.panel.state.value.canSave)
+        h.panel.save()
+        repeat(20) { runCurrent(); Thread.sleep(5) }
+        assertTrue(server.sentTo("acp_update_agent_env").isEmpty())
+    }
+
+    @Test
+    fun `a failed Remove all anyway keeps the conflict open and approves nothing`() = runTest {
+        val added = routes.replace("""{"id":"opencode-go","apiKeyEnv":"OPENCODE_API_KEY"}""", """{"id":"opencode-go","apiKeyEnv":"OPENCODE_API_KEY"},{"id":"openrouter"}""")
+        server.answer("acp_list_agents", row())
+        server.answer("list_model_providers", "[]")
+        server.answer("acp_load_deepseek_provider_routes", routes, added, null)
+        server.answer("acp_update_deepseek_provider_routes", "null")
+        val h = Harness(this)
+        h.openAt("0.50.1")
+        h.panel.state.first { it.routes.loaded != null }
+        h.panel.editRoutes { it + DeepSeekProviderRoute("anthropic") }
+        h.panel.saveRoutes(clear = true)
+        h.panel.state.first { it.routes.changedElsewhere }
+        h.panel.clearOverNewer()
+        val st = h.panel.state.first { it.routes.saveError != null }
+        // The newer routes were never adopted as the draft's baseline.
+        assertTrue(st.routes.changedElsewhere)
+        assertEquals("opencode-go", st.routes.loaded!!.routes.single().id)
+        assertFalse(st.routes.canSave)
+        h.panel.saveRoutes()
+        repeat(20) { runCurrent(); Thread.sleep(5) }
+        assertTrue(server.sentTo("acp_update_deepseek_provider_routes").isEmpty())
+    }
+
+    @Test
+    fun `route writes re-read the agent and need a positively identified 0_10 adapter`() = runTest {
+        server.answer("acp_list_agents", row(), row(installed = "0.9.4"), row(installed = "dev"))
+        server.answer("list_model_providers", "[]")
+        server.answer("acp_load_deepseek_provider_routes", routes)
+        server.answer("acp_update_deepseek_provider_routes", "null")
+        val h = Harness(this)
+        h.openAt("0.50.1")
+        h.panel.state.first { it.routes.loaded != null }
+        h.panel.editRoutes { it + DeepSeekProviderRoute("anthropic") }
+        // Downgraded since the panel opened.
+        h.panel.saveRoutes()
+        var st = h.panel.state.first { it.routes.saveError != null }
+        assertTrue(st.routes.saveError is DeepSeekRoutesAdapterException)
+        // A version that cannot be read does not count either; nor does a clear go out.
+        h.panel.saveRoutes(clear = true)
+        st = h.panel.state.first { it.routes.saveError != null && !it.routes.saving }
+        assertTrue(st.routes.saveError is DeepSeekRoutesAdapterException)
+        assertTrue(server.sentTo("acp_update_deepseek_provider_routes").isEmpty())
+        assertFalse(DeepSeekConfig.positivelyReadsRoutes(null))
+        assertTrue(DeepSeekConfig.positivelyReadsRoutes("0.10.0"))
+    }
+
+    // endregion
 }

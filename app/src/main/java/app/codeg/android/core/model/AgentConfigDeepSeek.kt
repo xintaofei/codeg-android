@@ -42,6 +42,10 @@ object DeepSeekConfig {
         return v >= ROUTES_SINCE
     }
 
+    /** For a write that must not reach an adapter that ignores it: [version] is known and is
+     *  0.10.0 or later (an unreadable or missing one does not count). */
+    fun positivelyReadsRoutes(version: String?): Boolean = ServerVersion.parse(version)?.let { it >= ROUTES_SINCE } == true
+
     /** The endpoint placeholder for [version]: its default endpoint. */
     fun defaultBaseUrl(version: String?): String =
         if (readsProviderRoutes(version)) DEFAULT_BASE_URL else LEGACY_BASE_URL
@@ -202,6 +206,10 @@ object DeepSeekRoutes {
         api = route.api?.ifEmpty { null },
         baseUrl = route.baseUrl?.trim()?.ifEmpty { null },
     )
+
+    /** Whether two reads of the routes document say the same (where it is, and its routes). */
+    fun sameDocument(a: DeepSeekProviderRoutes, b: DeepSeekProviderRoutes): Boolean =
+        a.error == null && b.error == null && a.path == b.path && a.source == b.source && same(a.routes, b.routes)
 
     /** Whether [draft] says what [stored] does (pruned). */
     fun same(draft: List<DeepSeekProviderRoute>, stored: List<DeepSeekProviderRoute>): Boolean =

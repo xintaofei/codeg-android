@@ -33,6 +33,9 @@ data class DeepSeekForm(
     val apiKey: String = "",
     val baseUrl: String = "",
 ) {
+    /** What the form says in its active mode: bound, the provider; custom, the key and endpoint. */
+    fun active(): DeepSeekForm = if (bound) copy(apiKey = "", baseUrl = "") else copy(providerId = null)
+
     /** The key stays out of logs. */
     override fun toString(): String = "DeepSeekForm(bound=$bound, providerId=$providerId, baseUrl=$baseUrl, apiKey=<redacted>)"
 
@@ -130,7 +133,9 @@ data class DeepSeekPanelState(
     /** The endpoint the adapter would append its path to: the provider's, or the typed one. */
     val baseUrlValid: Boolean get() = DeepSeekConfig.isValidBaseUrl(if (form.bound) providerUrl.orEmpty() else form.baseUrl)
 
-    val dirty: Boolean get() = form != baseline
+    /** Only the active mode's fields count: a URL typed in custom mode and then left by
+     *  switching back to the provider is no edit (it is not on screen, and is never saved). */
+    val dirty: Boolean get() = form.active() != baseline.active()
 
     val bindingTouched: Boolean
         get() = form.bound != baseline.bound || (form.bound && form.providerId != baseline.providerId)
@@ -287,8 +292,9 @@ class DeepSeekPanel(
                     // The pair this save writes, as shown here — typed, or the blank pair an
                     // unbind shows (a bound row's stored pair is the provider's, never shown) —
                     // whenever it writes one: a typed field, an unbind, or a row still bound.
-                    val writesPair = (if (touched) !submitted.bound else latest.modelProviderId == null) &&
-                        (typedChanged || st.baseline.bound || latest.modelProviderId != null)
+                    // Only a form that unbinds or edits the pair writes it: anything else keeps the
+                    // stored pair exactly as re-read.
+                    val writesPair = unbindsHere
                     // The custom pair stored now, against the one the phone's pair was based on
                     // (including a blank one): different, and this save would replace a pair the
                     // user never saw — the desktop's new key on this endpoint, or a hidden key kept.
@@ -393,26 +399,24 @@ class DeepSeekPanel(
         st.copy(routes = DeepSeekRoutesState(loaded = newer, draft = newer.routes))
     }
 
-    /** Having seen the newer routes, remove them all anyway (re-read once more first). */
+    /** Having seen the newer routes, remove them all anyway: one clear, approved over exactly
+     *  those routes (re-read once more first). Until it goes through the conflict stays open — a
+     *  failed attempt leaves nothing approved behind. */
     fun clearOverNewer() {
-        _state.update { st ->
-            val newer = st.routes.conflict ?: return@update st
-            if (!st.routes.pendingClear) return@update st
-            st.copy(routes = st.routes.copy(loaded = newer, conflict = null, pendingClear = false))
-        }
-        saveRoutes(clear = true)
+        val routes = _state.value.routes
+        val newer = routes.conflict ?: return
+        if (!routes.pendingClear) return
+        runRoutesWrite(clear = true, expected = newer)
     }
 
-    /** Having seen the newer routes, keep the draft over them: they become its baseline and it
-     *  is saved (re-read once more first, like any save). */
+    /** Having seen the newer routes, keep the draft over them: one save, approved over exactly
+     *  those routes (re-read once more first); the conflict stays open until it goes through. */
     fun keepDraftOverNewer() {
-        _state.update { st ->
-            val newer = st.routes.conflict ?: return@update st
-            // A conflicting "Remove all" is not a draft to save.
-            if (st.routes.pendingClear) return@update st
-            st.copy(routes = st.routes.copy(loaded = newer, conflict = null))
-        }
-        saveRoutes()
+        val routes = _state.value.routes
+        val newer = routes.conflict ?: return
+        // A conflicting "Remove all" is not a draft to save.
+        if (routes.pendingClear || routes.issue != null) return
+        runRoutesWrite(clear = false, expected = newer)
     }
 
     /** Save the draft routes — or, with [clear], remove them all. The stored routes are read
@@ -420,19 +424,35 @@ class DeepSeekPanel(
      *  the newer ones are put beside the draft ([DeepSeekRoutesState.conflict]) until the user
      *  takes them or keeps the draft over them. */
     fun saveRoutes(clear: Boolean = false) {
+        val routes = _state.value.routes
+        val loaded = routes.loaded ?: return
+        if (routes.conflict != null) return
+        if (!clear && !routes.canSave) return
+        runRoutesWrite(clear, expected = loaded)
+    }
+
+    /**
+     * Write the routes — the draft, or none with [clear] — only while the stored ones are still
+     * [expected] (the baseline, or the newer routes a conflict showed and the user approved), and
+     * only for an adapter positively identified as one that reads them (the row is re-read: it
+     * may have been downgraded since the panel opened). A conflict found stays open until a write
+     * goes through; a failure changes nothing that was approved.
+     */
+    private fun runRoutesWrite(clear: Boolean, expected: DeepSeekProviderRoutes) {
         val s = sessions.live() ?: return
         val st = _state.value
         val routes = st.routes
-        val loaded = routes.loaded ?: return
-        if (st.session != s.number || routes.saving || routes.readOnly || routes.conflict != null || !st.routesAvailable) return
-        if (!clear && !routes.canSave) return
+        if (st.session != s.number || routes.saving || routes.readOnly || !st.routesAvailable) return
+        val draft = routes.draft
         apply(s) { it.copy(routes = it.routes.copy(saving = true, saveError = null, saved = false)) }
         scope.launch {
             try {
+                val agent = s.client.latestRow(AgentType.DEEPSEEK)
+                if (!DeepSeekConfig.positivelyReadsRoutes(DeepSeekConfig.agentVersion(agent))) {
+                    throw DeepSeekRoutesAdapterException(DeepSeekConfig.agentVersion(agent))
+                }
                 val fresh = s.client.acpLoadDeepseekProviderRoutes()
-                if (fresh.error != null || fresh.path != loaded.path || fresh.source != loaded.source ||
-                    !DeepSeekRoutes.same(fresh.routes, loaded.routes)
-                ) {
+                if (!DeepSeekRoutes.sameDocument(fresh, expected)) {
                     // The draft's baseline stays the one it was made on, so a second Save cannot
                     // go through over routes the user has not seen.
                     apply(s) { it.copy(routes = it.routes.copy(saving = false, conflict = fresh, pendingClear = clear)) }
@@ -440,7 +460,7 @@ class DeepSeekPanel(
                 }
                 capabilities.gatedWrite(ServerFeature.DEEPSEEK_ROUTES, s.snapshot) {
                     sessions.ensureLive(s)
-                    s.client.acpUpdateDeepseekProviderRoutes(if (clear) null else routes.draft.map(DeepSeekRoutes::prune))
+                    s.client.acpUpdateDeepseekProviderRoutes(if (clear) null else draft.map(DeepSeekRoutes::prune))
                 }
                 val after = s.client.acpLoadDeepseekProviderRoutes()
                 apply(s) { it.copy(routes = DeepSeekRoutesState(loaded = after, draft = after.routes, saved = true)) }
@@ -459,3 +479,8 @@ class DeepSeekPanel(
  *  Anthropic Messages a bound provider's endpoint serves. Nothing was written. */
 class DeepSeekAdapterTooOldException(val version: String?) :
     IllegalStateException("Binding a model provider needs deepseek-acp 0.10.0 or later (this one is ${version ?: "unknown"}).")
+
+/** A routes write refused: the adapter is not positively identified as deepseek-acp ≥ 0.10.0,
+ *  the first release that reads `llm-pi-ai` routes. Nothing was written. */
+class DeepSeekRoutesAdapterException(val version: String?) :
+    IllegalStateException("Provider routes need deepseek-acp 0.10.0 or later (this one is ${version ?: "unknown"}).")
