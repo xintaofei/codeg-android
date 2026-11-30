@@ -99,6 +99,11 @@ data class TaskDraft(
      * project's now (this draft's were for the old one), for the user to look at.
      */
     val projectMoved: Boolean = false,
+    /**
+     * The images picked with this device's picker, still in [images]. Only these may be taken out
+     * to keep a request under the server's limit — never a saved image, nor a template's.
+     */
+    val pickedImages: List<JsonObject> = emptyList(),
 ) {
     fun imagesReviewed() = copy(imagesToReview = false)
 
@@ -121,11 +126,11 @@ data class TaskDraft(
      * fits under the server's body limit (with its margin) — the to-do's saved images always stay.
      * Whether any were dropped (the omission notice). Stops when nothing picked here is left.
      */
-    fun withPicksFitting(size: (TaskDraft) -> Long): Pair<TaskDraft, Boolean> {
+    fun withPicksFitting(limit: Long = REQUEST_BODY_LIMIT, size: (TaskDraft) -> Long): Pair<TaskDraft, Boolean> {
         var d = this
         var dropped = false
-        while (size(d) > REQUEST_BODY_LIMIT - REQUEST_MARGIN) {
-            val i = d.images.indexOfLast { it !in savedImages }
+        while (size(d) > limit) {
+            val i = d.images.indexOfLast { it in d.pickedImages }
             if (i < 0) break
             d = d.withImages(d.images.filterIndexed { j, _ -> j != i })
             dropped = true
@@ -133,8 +138,11 @@ data class TaskDraft(
         return d to dropped
     }
 
-    /** The images the to-do already has, as stored: never cut by the caps on new picks. */
-    val savedImages: List<JsonObject> get() = DescriptionBlocks.parse(original?.promptBlocks)?.images.orEmpty()
+    /** [added] picked with this device's picker, admitted by [fitNewImages]: they join [images] and [pickedImages]. */
+    fun withPicked(added: List<JsonObject>, admitted: List<JsonObject>): TaskDraft {
+        val newOnes = admitted.drop(images.size)
+        return withImages(admitted).copy(pickedImages = (pickedImages + newOnes.filter { it in added }).distinct())
+    }
 
     fun discardPendingImages() = copy(pendingImages = emptyList())
 
@@ -248,7 +256,7 @@ data class TaskDraft(
         if (DraftField.AGENT in touched && !next.agentLocked(selectionReplacesConversation) && !(moved && agent == AgentChoice.Inherit)) {
             next = next.withAgent(agent)
         }
-        return next.copy(projectMoved = moved)
+        return next.copy(projectMoved = moved, pickedImages = pickedImages.filter { it in next.images || it in next.pendingImages })
     }
 
     /**
@@ -457,7 +465,7 @@ private fun encodedSize(img: JsonObject): Long = img.toString().length.toLong()
  * [current] with as many of [added] (new picks) as the caps allow. Every image already there is
  * kept — the to-do's own (saved by the desktop or a chat, whatever their size) are never cut.
  * A new pick is admitted only while (a) the count stays within the cap, (b) the picks made here,
- * the ones already in [current] that are not [saved] included, stay within the byte budget for
+ * the ones already in [current] that are [picked] included, stay within the byte budget for
  * new images, and (c) the whole request — [otherBytes] for everything but the images, plus every
  * image as encoded, saved ones too, since they travel in it — stays under the server's body limit
  * with a margin. A pick that does not fit is left out (the caller says so).
@@ -465,11 +473,11 @@ private fun encodedSize(img: JsonObject): Long = img.toString().length.toLong()
 internal fun fitNewImages(
     current: List<JsonObject>,
     added: List<JsonObject>,
-    saved: List<JsonObject> = emptyList(),
+    picked: List<JsonObject> = current,
     otherBytes: Long = 0,
 ): List<JsonObject> {
     val prep = app.codeg.android.feature.sessiondetail.AttachmentPrep
-    var bytes = current.filter { it !in saved }.sumOf(::imageBytes)
+    var bytes = current.filter { it in picked }.sumOf(::imageBytes)
     var request = otherBytes + current.sumOf(::encodedSize)
     val out = ArrayList(current)
     for (img in added) {

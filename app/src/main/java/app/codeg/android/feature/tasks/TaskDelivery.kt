@@ -241,17 +241,21 @@ fun deliveryOutcome(shown: WorkTask, fresh: WorkTask, events: List<app.codeg.and
     val changes = sorted.withIndex().filter { it.value.kind == "status_changed" }
     fun payload(e: app.codeg.android.core.model.WorkTaskEvent) = e.payload as? kotlinx.serialization.json.JsonObject
     fun move(e: app.codeg.android.core.model.WorkTaskEvent) = payload(e)?.string("from") to payload(e)?.string("to")
-    // The attempt that began this round: the last review → merging, right after its deliver_attempt.
-    val began = changes.lastOrNull { move(it.value) == ("review" to "merging") } ?: return DeliveryOutcome.Unproven
+    // The latest status pair must be one attempt's: review → merging right after its
+    // deliver_attempt, then its terminal transition out of merging — nothing after. An older
+    // delivery's record, before a run or a follow-up moved the round on, is never this attempt's.
+    if (changes.size < 2) return DeliveryOutcome.Unproven
+    val began = changes[changes.size - 2]
+    val ended = changes[changes.size - 1]
+    if (move(began.value) != ("review" to "merging")) return DeliveryOutcome.Unproven
     if (sorted.getOrNull(began.index - 1)?.kind != "deliver_attempt") return DeliveryOutcome.Unproven
-    val after = sorted.drop(began.index + 1)
-    after.firstOrNull { it.kind == "delivered_pr" }?.let { return DeliveryOutcome.Delivered(payload(it)?.string("pr_url")) }
+    if (move(ended.value).first != "merging") return DeliveryOutcome.Unproven
+    val between = sorted.subList(began.index + 1, ended.index)
+    between.firstOrNull { it.kind == "delivered_pr" }?.let { return DeliveryOutcome.Delivered(payload(it)?.string("pr_url")) }
     if (fresh.status != WorkTaskStatus.Review) return DeliveryOutcome.Unproven
     if (fresh.mergeQueued != null || fresh.archivedAt != null || deliveryMode(fresh) != deliveryMode(shown)) return DeliveryOutcome.Unproven
-    // Exactly one change since — back to review, with the delivery's error on it.
-    val since = after.filter { it.kind == "status_changed" }
-    if (since.size != 1 || move(since[0]) != ("merging" to "review")) return DeliveryOutcome.Unproven
-    if (payload(since[0])?.string("error").isNullOrBlank()) return DeliveryOutcome.Unproven
+    // Back to review, with the delivery's error on it.
+    if (move(ended.value) != ("merging" to "review") || payload(ended.value)?.string("error").isNullOrBlank()) return DeliveryOutcome.Unproven
     return DeliveryOutcome.Bounced
 }
 

@@ -1302,10 +1302,11 @@ class TaskWrites(
                         problem = s.problem.takeUnless { it == DraftProblem.IMAGES_PREPARING },
                     )
                 }
-                // The to-do's saved images stay whatever their size; only the new picks are capped.
-                val fit = fitNewImages(s.draft.images, blocks, s.draft.savedImages, s.draft.requestBytesWithoutImages)
+                // The to-do's saved images (and a template's) stay whatever their size; only the
+                // pictures picked here are capped — and remembered as such.
+                val fit = fitNewImages(s.draft.images, blocks, s.draft.pickedImages, s.draft.requestBytesWithoutImages)
                 s.copy(
-                    draft = if (blocks.isEmpty()) s.draft else s.draft.withImages(fit),
+                    draft = if (blocks.isEmpty()) s.draft else s.draft.withPicked(blocks, fit),
                     preparingImages = (s.preparingImages - 1).coerceAtLeast(0),
                     imagesTrimmed = blocks.size < requested || fit.size < s.draft.images.size + blocks.size,
                     problem = s.problem.takeUnless { it == DraftProblem.IMAGES_PREPARING },
@@ -1469,19 +1470,22 @@ class TaskWrites(
         }
     }
 
+    /** The request's real size on the wire: its UTF-8 bytes. */
     private fun encodedSize(body: app.codeg.android.core.model.WorkTaskDraftBody): Long =
-        app.codeg.android.core.network.CodegJson.request.encodeToString(app.codeg.android.core.model.WorkTaskCreateBody.serializer(), app.codeg.android.core.model.WorkTaskCreateBody(body)).length.toLong()
+        app.codeg.android.core.network.CodegJson.request.encodeToString(app.codeg.android.core.model.WorkTaskCreateBody.serializer(), app.codeg.android.core.model.WorkTaskCreateBody(body))
+            .toByteArray(Charsets.UTF_8).size.toLong()
 
     private fun encodedSize(body: app.codeg.android.core.model.WorkTaskUpdateBody): Long =
-        app.codeg.android.core.network.CodegJson.request.encodeToString(app.codeg.android.core.model.WorkTaskUpdateBody.serializer(), body).length.toLong()
+        app.codeg.android.core.network.CodegJson.request.encodeToString(app.codeg.android.core.model.WorkTaskUpdateBody.serializer(), body)
+            .toByteArray(Charsets.UTF_8).size.toLong()
 
     /**
-     * When the request [size] says is over the server's body limit: drop the pictures picked here
-     * (last first) until it fits, keep the editor open on that draft with the omission notice, and
+     * When the request [size] says is over the server's hard body limit (no margin: that is for
+     * admitting picks): drop the pictures picked on this device (last first) until it fits, keep the editor open on that draft with the omission notice, and
      * say so (true) — the user saves again knowingly. Saved images are never dropped.
      */
     private fun dropPicksOverLimit(id: Long, draft: TaskDraft, size: (TaskDraft) -> Long): Boolean {
-        val (fit, dropped) = draft.withPicksFitting(size)
+        val (fit, dropped) = draft.withPicksFitting(size = size)
         if (!dropped) return false
         editEditor(id) { it.copy(saving = false, draft = fit, imagesTrimmed = true, revision = it.revision + 1) }
         return true

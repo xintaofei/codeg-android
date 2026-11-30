@@ -327,12 +327,79 @@ class TaskDeliveryCapsTest {
             status = WorkTaskStatus.Failed, conversationId = null,
             config = JsonObject(mapOf("prompt_blocks" to JsonArray(listOf(obj("""{"type":"text","text":"see"}"""), a, shot(600))), "display_text" to JsonPrimitive("see"))),
         )
-        val draft = TaskDraft.forEdit(saved).withImages(TaskDraft.forEdit(saved).images + shot(400) + shot(100))
+        val picks = listOf(shot(400), shot(100))
+        val draft = TaskDraft.forEdit(saved).let { it.withPicked(picks, it.images + picks) }
+        assertEquals(picks, draft.pickedImages)
         val (fit, dropped) = draft.withPicksFitting { d ->
             CodegJson.request.encodeToString(app.codeg.android.core.model.WorkTaskUpdateBody.serializer(), d.updateBody(saved, selectionFlags = true)).length.toLong()
         }
         assertTrue(dropped)
         assertEquals(TaskDraft.forEdit(saved).images, fit.images.take(2))
         assertTrue(fit.images.size < draft.images.size)
+    }
+
+    @Test
+    fun `an older delivery's record before a follow-up moved the round on is not this failed attempt's success`() = runTest {
+        val notices = mutableListOf<TaskNotice>()
+        val conn = panelConn()
+        val caps = PanelCaps(this, conn)
+        caps.health.answer(conn, "0.50.1")
+        runCurrent()
+        server.answer("work_task_settings_effective", "{}")
+        server.answer("work_task_uncommitted_files", "[]")
+        val w = TaskWrites(backgroundScope, caps.caps, server::clientFor, {})
+        backgroundScope.launch { w.notices.collect { notices += it } }
+        // Round 3 is the review an earlier update (kept in review) left; this update fails before
+        // it starts, while the desktop follows up: round 4, run and back to review.
+        val older = """[
+            {"id":11,"task_id":42,"kind":"deliver_attempt","actor":"user","payload":{}},
+            {"id":12,"task_id":42,"kind":"status_changed","actor":"user","payload":{"from":"review","to":"merging"}},
+            {"id":13,"task_id":42,"kind":"delivered_pr","actor":"engine","payload":{"pr_url":"https://github.com/o/r/pull/12","kept_in_review":true}},
+            {"id":14,"task_id":42,"kind":"status_changed","actor":"engine","payload":{"from":"merging","to":"review"}},
+            {"id":15,"task_id":42,"kind":"user_action","actor":"user","payload":{"action":"return"}},
+            {"id":16,"task_id":42,"kind":"status_changed","actor":"user","payload":{"from":"review","to":"running"}},
+            {"id":17,"task_id":42,"kind":"status_changed","actor":"engine","payload":{"from":"running","to":"review"}}
+        ]"""
+        val pr = first.copy(sourceKind = "forge_pr", sourceMeta = obj("""{"provider":"github","owner_repo":"o/r","number":12,"head_ref":"feat","writeback":false}"""))
+        assertEquals(DeliveryOutcome.Unproven, deliveryOutcome(pr, pr.copy(runSeq = 4), events(older)))
+        server.answer("work_task_get", json(pr), json(pr.copy(runSeq = 4)))
+        server.answer("work_task_set_writeback", "null")
+        server.answer("work_task_deliver_pr", PanelServer.dbError("validation error: the task ran again"))
+        server.answer("work_task_events", older)
+        w.requestDeliver(pr)
+        settle(this)
+        w.confirmDialog()
+        settle(this)
+        assertTrue(w.dialog.value == null)
+        assertEquals(TaskNotice.ChangedElsewhere, notices.last())
+        assertTrue(notices.none { it is TaskNotice.Delivered })
+    }
+
+    @Test
+    fun `a template's screenshots under the hard limit are saved whole - only pictures picked here are ever taken out`() = runTest {
+        val w = writes()
+        server.answer("list_all_folder_details", """[{"id":3,"name":"app","path":"/a","kind":"regular"}]""")
+        server.answer("work_task_create", json(first))
+        // ~1.9 MiB on the wire: under the server's 2 MiB, inside the 128 KiB admission margin.
+        val t1 = shot(730)
+        val t2 = shot(730)
+        val tpl = app.codeg.android.core.model.WorkTaskTemplate(
+            1, "Shots", "Layout",
+            JsonObject(mapOf("display_text" to JsonPrimitive("like this"), "prompt_blocks" to JsonArray(listOf(obj("""{"type":"text","text":"like this"}"""), t1, t2)))),
+        )
+        w.openNew(3)
+        settle(this)
+        w.applyTemplate(tpl)
+        assertTrue(w.editor.value!!.draft.pickedImages.isEmpty())
+        w.saveEditor()
+        settle(this)
+        val body = server.sentTo("work_task_create").single().body
+        assertTrue(body.toByteArray().size in (REQUEST_BODY_LIMIT - REQUEST_MARGIN)..REQUEST_BODY_LIMIT)
+        assertTrue(body.contains(t1["data"].toString()) && body.contains(t2["data"].toString()))
+        // A picture picked next to them that would pass the hard limit is the one taken out.
+        val d = TaskDraft.forNew(3).withTemplate(tpl).let { it.withPicked(listOf(shot(200)), it.images + shot(200)) }
+        val (fit, dropped) = d.withPicksFitting { x -> CodegJson.request.encodeToString(app.codeg.android.core.model.WorkTaskDraftBody.serializer(), x.withTitle("Layout").createBody()).toByteArray().size.toLong() }
+        assertTrue(dropped)
+        assertEquals(listOf(t1, t2), fit.images)
     }
 }
