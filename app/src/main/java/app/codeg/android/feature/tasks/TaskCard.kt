@@ -65,8 +65,12 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 
-/** What a card's long-press menu can do besides the task's own actions. */
-data class CardMoves(val canMoveUp: Boolean, val canMoveDown: Boolean, val onMove: (Int) -> Unit)
+/**
+ * What a card's long-press menu can do besides the task's own actions: move it within [column]
+ * — the to-do column as shown — whose snapshot the menu keeps from the moment it opens, so a
+ * refresh while it is open cannot change what a move is checked against.
+ */
+data class CardMoves(val canMoveUp: Boolean, val canMoveDown: Boolean, val column: List<WorkTask>, val onMove: (by: Int, column: List<WorkTask>) -> Unit)
 
 /**
  * A board card (appendix E §E.2.2): agent + title + status; `#id · folder · updated · +a −d`;
@@ -89,6 +93,8 @@ fun TaskCard(
 ) {
     val colors = CodegTheme.colors
     var menu by remember { mutableStateOf(false) }
+    // The moves (and the column they are checked against) as they were when the menu opened.
+    var menuMoves by remember { mutableStateOf<CardMoves?>(null) }
     Box(modifier) {
       SwipeReveal(swipe, task, onAction) {
         Column(
@@ -96,7 +102,7 @@ fun TaskCard(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(14.dp))
                 .background(colors.bgElevated.copy(alpha = 0.6f))
-                .combinedClickable(onClick = onOpen, onLongClick = { if (actions.isNotEmpty() || moves != null) menu = true })
+                .combinedClickable(onClick = onOpen, onLongClick = { if (actions.isNotEmpty() || moves != null) { menuMoves = moves; menu = true } })
                 .padding(horizontal = 12.dp, vertical = 10.dp)
                 .alpha(if (pending) 0.55f else 1f),
             verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -138,19 +144,20 @@ fun TaskCard(
                     },
                 )
             }
-            if (moves != null) {
+            val shownMoves = menuMoves
+            if (shownMoves != null) {
                 if (actions.isNotEmpty()) HorizontalDivider()
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.board_action_move_up)) },
                     leadingIcon = { Icon(Icons.Rounded.ArrowUpward, null) },
-                    enabled = moves.canMoveUp && !pending,
-                    onClick = { menu = false; moves.onMove(-1) },
+                    enabled = shownMoves.canMoveUp && !pending,
+                    onClick = { menu = false; shownMoves.onMove(-1, shownMoves.column) },
                 )
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.board_action_move_down)) },
                     leadingIcon = { Icon(Icons.Rounded.ArrowDownward, null) },
-                    enabled = moves.canMoveDown && !pending,
-                    onClick = { menu = false; moves.onMove(1) },
+                    enabled = shownMoves.canMoveDown && !pending,
+                    onClick = { menu = false; shownMoves.onMove(1, shownMoves.column) },
                 )
             }
         }

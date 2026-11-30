@@ -149,11 +149,13 @@ class TaskBoardViewModel @Inject constructor(
         viewModelScope.launch { filters.save(profile, next) }
     }
 
-    /** Move [task] up or down its folder's to-do column as shown now. */
-    fun move(task: WorkTask, by: Int) {
-        val view = ui.value.view
-        if (!view.reorderable) return
-        writes.move(task, by, view.columns[BoardColumn.TODO].orEmpty())
+    /**
+     * Move [task] up or down its folder's to-do column as [shown] when its menu opened — what the
+     * re-list is compared with, never the column a refresh brought in since.
+     */
+    fun move(task: WorkTask, by: Int, shown: List<WorkTask>) {
+        if (!ui.value.view.reorderable) return
+        writes.move(task, by, shown)
     }
 
     override fun onCleared() {

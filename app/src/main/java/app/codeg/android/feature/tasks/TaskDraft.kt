@@ -88,8 +88,25 @@ data class TaskDraft(
      * result ([imagesReviewed]) before it can be saved.
      */
     val imagesToReview: Boolean = false,
+    /**
+     * Images picked here that a reload could not keep in the description — it became one with
+     * references, which is the desktop's to edit. Kept, and shown, until the user discards them
+     * ([discardPendingImages]); the draft cannot be saved before.
+     */
+    val pendingImages: List<JsonObject> = emptyList(),
+    /**
+     * A reload found the to-do in another project: its base branch and inherited agent are that
+     * project's now (this draft's were for the old one), for the user to look at.
+     */
+    val projectMoved: Boolean = false,
 ) {
     fun imagesReviewed() = copy(imagesToReview = false)
+
+    fun discardPendingImages() = copy(pendingImages = emptyList())
+
+    /** The task's own description holds references or embedded files: it is the desktop's to edit. */
+    private val storedDescriptionLocked: Boolean
+        get() = original != null && DescriptionBlocks.parse(original.promptBlocks) == null
 
     val isEdit: Boolean get() = original != null
 
@@ -121,8 +138,12 @@ data class TaskDraft(
     fun withBaseBranch(v: String) = copy(baseBranch = v, touched = touched + DraftField.BASE_BRANCH)
     fun withAgent(v: AgentChoice) = copy(agent = v, touched = touched + DraftField.AGENT)
 
-    /** A template brings its title and description only (never an agent or a folder). */
+    /**
+     * A template brings its title and description only (never an agent or a folder) — only its
+     * title onto a to-do whose description is the desktop's to edit.
+     */
     fun withTemplate(t: WorkTaskTemplate): TaskDraft {
+        if (storedDescriptionLocked) return copy(title = t.title.ifBlank { title }, touched = touched + DraftField.TITLE)
         val blocks = t.promptBlocks
         val parsed = DescriptionBlocks.parse(blocks)
         return copy(
@@ -149,6 +170,7 @@ data class TaskDraft(
 
     /** Why it cannot be saved, or null. */
     fun problem(): DraftProblem? = when {
+        pendingImages.isNotEmpty() -> DraftProblem.IMAGES_PENDING
         imagesToReview -> DraftProblem.IMAGES_TO_REVIEW
         title.isBlank() -> DraftProblem.TITLE
         !hasPrompt() -> DraftProblem.DESCRIPTION
@@ -173,18 +195,26 @@ data class TaskDraft(
         // The phone's image changes are re-applied to the fresh list — its removals taken out, its
         // additions put after — so an image the desktop added meanwhile stays. When both sides
         // changed the images, the editor asks for a look before the next save ([imagesToReview]).
+        val before = DescriptionBlocks.parse(original?.promptBlocks)?.images.orEmpty()
+        val added = (images.filter { it !in before } + pendingImages).distinct()
         if (DraftField.ATTACHMENTS in touched && next.descriptionEditable) {
-            val before = DescriptionBlocks.parse(original?.promptBlocks)?.images.orEmpty()
-            val added = images.filter { it !in before }
             val removed = before.filter { it !in images }
             val freshImages = next.images
             val merged = freshImages.filter { it !in removed } + added.filter { it !in freshImages }
             next = next.withImages(merged).copy(imagesToReview = freshImages != before)
+        } else if (added.isNotEmpty() && !next.descriptionEditable) {
+            // The description is no longer this editor's: the picked images wait, shown, for the user.
+            next = next.copy(pendingImages = added)
         }
         if (DraftField.FOLDER in touched && next.folderEditable) folderId?.let { next = next.withFolder(it) }
-        if (DraftField.BASE_BRANCH in touched && next.baseBranchEditable) next = next.withBaseBranch(baseBranch)
-        if (DraftField.AGENT in touched && !next.agentLocked(selectionReplacesConversation)) next = next.withAgent(agent)
-        return next
+        // Moved to another project elsewhere (and not by this draft): a base branch or "inherit the
+        // project's settings" chosen for the old one means something else there — not carried.
+        val moved = original != null && fresh.folderId != original.folderId && DraftField.FOLDER !in touched
+        if (DraftField.BASE_BRANCH in touched && next.baseBranchEditable && !moved) next = next.withBaseBranch(baseBranch)
+        if (DraftField.AGENT in touched && !next.agentLocked(selectionReplacesConversation) && !(moved && agent == AgentChoice.Inherit)) {
+            next = next.withAgent(agent)
+        }
+        return next.copy(projectMoved = moved)
     }
 
     /**
@@ -236,7 +266,8 @@ data class TaskDraft(
         if (changed.isNotEmpty()) throw TaskChangedElsewhereException(changed)
 
         val config = LinkedHashMap(fresh.config)
-        if (descriptionTouched) putDescription(config)
+        // The lock holds here too: a description with references is never rewritten from the phone.
+        if (descriptionTouched && !storedDescriptionLocked) putDescription(config)
         if (DraftField.BASE_BRANCH in touched) {
             config["base_branch"] = baseBranch.trim().takeIf { it.isNotEmpty() }?.let(::JsonPrimitive) ?: JsonNull
         }
@@ -283,7 +314,15 @@ data class TaskDraft(
     fun conflictsWith(fresh: WorkTask, selectionReplacesConversation: Boolean = false): Set<TaskSnapshotField> {
         val opened = original ?: return emptySet()
         val out = TaskSnapshot.of(opened, TaskAction.EDIT).changedIn(fresh).toMutableSet()
-        if (fresh.status !in EDITABLE) out += TaskSnapshotField.STATUS
+        // Still editable as the board has it now: not archived, in an editable status.
+        if (fresh.status !in EDITABLE || !isStillOffered(TaskAction.EDIT, fresh)) out += TaskSnapshotField.STATUS
+        // Moved to another project elsewhere: a base branch or an inherited agent picked here was
+        // picked for the old one.
+        if (fresh.folderId != opened.folderId && DraftField.FOLDER !in touched &&
+            (DraftField.BASE_BRANCH in touched || (DraftField.AGENT in touched && agent == AgentChoice.Inherit))
+        ) {
+            out += TaskSnapshotField.FOLDER_ID
+        }
         val drifted = touched.filter { field ->
             when (field) {
                 DraftField.TITLE -> fresh.title != opened.title
@@ -360,6 +399,9 @@ enum class DraftProblem {
 
     /** Images were changed here and elsewhere: look at the merged set first. */
     IMAGES_TO_REVIEW,
+
+    /** Images picked here wait: the description became the desktop's to edit. */
+    IMAGES_PENDING,
 
     /** Picked images are still being prepared. */
     IMAGES_PREPARING,

@@ -124,6 +124,7 @@ fun TaskEditorSheet(state: TaskEditorState, writes: TaskWrites, folders: List<Fo
                     Note(stringResource(R.string.board_editor_description_locked))
                 }
             }
+            PendingAndMoved(draft, enabled = !state.saving, writes)
             FolderField(draft, folders, state.problem, enabled = !state.saving) { id -> writes.updateDraft { it.withFolder(id) } }
             if (draft.baseBranchEditable) {
                 OutlinedTextField(
@@ -148,7 +149,7 @@ fun TaskEditorSheet(state: TaskEditorState, writes: TaskWrites, folders: List<Fo
                 TextButton(onClick = writes::dismissEditor, enabled = !state.saving) { Text(stringResource(R.string.common_cancel)) }
                 Button(
                     onClick = writes::saveEditor,
-                    enabled = !state.saving && !state.conflict && state.preparingImages == 0 && !draft.imagesToReview &&
+                    enabled = !state.saving && !state.conflict && state.preparingImages == 0 && !draft.imagesToReview && draft.pendingImages.isEmpty() &&
                         writes.writable() == app.codeg.android.core.data.CapabilityState.SUPPORTED,
                     colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
                 ) {
@@ -248,7 +249,7 @@ private fun Templates(state: TaskEditorState, writes: TaskWrites) {
         }
         TextButton(
             onClick = { writes.saveTemplate() },
-            enabled = !busy && state.preparingImages == 0 && !state.draft.imagesToReview && writes.writable() == app.codeg.android.core.data.CapabilityState.SUPPORTED,
+            enabled = !busy && state.preparingImages == 0 && !state.draft.imagesToReview && state.draft.pendingImages.isEmpty() && writes.writable() == app.codeg.android.core.data.CapabilityState.SUPPORTED,
         ) {
             Text(stringResource(R.string.board_editor_template_save))
         }
@@ -305,6 +306,7 @@ private fun Templates(state: TaskEditorState, writes: TaskWrites) {
 }
 
 /** The description's images: the stored ones and any picked here, each removable, plus "attach". */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun Attachments(state: TaskEditorState, enabled: Boolean, writes: TaskWrites) {
     val draft = state.draft
@@ -325,5 +327,33 @@ private fun Attachments(state: TaskEditorState, enabled: Boolean, writes: TaskWr
             Text(stringResource(R.string.board_editor_images_review), color = colors.textPrimary, fontSize = 13.sp)
             OutlinedButton(onClick = { writes.updateDraft { it.imagesReviewed() } }, enabled = enabled) { Text(stringResource(R.string.board_editor_images_review_ok)) }
         }
+    }
+}
+
+/**
+ * After a reload: images picked here that the description, now with references, cannot take —
+ * shown until discarded — and a to-do moved to another project, whose base branch and agent are
+ * that project's now.
+ */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+internal fun PendingAndMoved(draft: TaskDraft, enabled: Boolean, writes: TaskWrites) {
+    val colors = CodegTheme.colors
+    if (draft.pendingImages.isNotEmpty()) {
+        Column(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(colors.danger.copy(alpha = 0.08f)).padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(stringResource(R.string.board_editor_images_pending), color = colors.textPrimary, fontSize = 13.sp)
+            androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                draft.pendingImages.forEachIndexed { i, img -> ImageThumb(img, i, onRemove = null) }
+            }
+            OutlinedButton(onClick = { writes.updateDraft { it.discardPendingImages() } }, enabled = enabled) {
+                Text(stringResource(R.string.board_editor_images_pending_discard))
+            }
+        }
+    }
+    if (draft.projectMoved) {
+        Text(stringResource(R.string.board_editor_project_moved), color = colors.danger, fontSize = 12.sp)
     }
 }

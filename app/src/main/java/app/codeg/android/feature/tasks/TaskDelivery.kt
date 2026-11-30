@@ -112,19 +112,19 @@ data class WritebackDraft(
         if (!matches(fresh)) throw WritebackChangedException(rebasedOn(fresh))
         val kept = LinkedHashMap<String, String>()
         for (n in numbers()) {
-            val text = drafts[n]?.trim()
-            if (!text.isNullOrEmpty()) kept[n.toString()] = text
+            normalizeReply(drafts[n].orEmpty())?.let { kept[n.toString()] = it }
         }
         return WorkTaskSetWritebackBody(id = shown.id, runSeq = shown.runSeq, writeback = enabled, drafts = kept)
     }
 
     /**
-     * After this comment was saved (and the acceptance that followed failed): the server's
-     * stored values — [saved], re-read, as the server normalized them — are the new baseline,
-     * so a retry does not take its own save for a change made elsewhere. The form stays as typed.
+     * After this comment was saved (and the acceptance that followed failed): what this attempt
+     * stored — [saved], as the server normalizes it — is the new baseline, so a retry does not
+     * take its own save for a change made elsewhere, while anything else on the server later is
+     * one. The form stays as typed.
      */
-    fun savedAs(saved: WorkTask): WritebackDraft =
-        copy(openedEnabled = saved.writebackEnabled, openedDrafts = saved.storedWritebackDrafts())
+    fun savedAs(saved: WorkTaskSetWritebackBody): WritebackDraft =
+        copy(openedEnabled = saved.writeback, openedDrafts = saved.drafts.mapNotNull { (k, v) -> k.toIntOrNull()?.let { it to v } }.toMap())
 
     companion object {
         /** The comment of [task], or null when it came from no issue or pull request (no thread). */
@@ -133,6 +133,22 @@ data class WritebackDraft(
             return WritebackDraft(task.numberedSourceItems(), task.writebackEnabled, task.storedWritebackDrafts())
         }
     }
+}
+
+/** A reply's cap, in characters (`thread_reply::REPLY_CAP`). */
+private const val REPLY_CAP = 8000
+
+/**
+ * A reply as the server stores it (`normalize_user_reply`): line breaks as `\n`, no NULs,
+ * trimmed, cut at [REPLY_CAP] characters with a trailing `…`; null when nothing is left. Sent so,
+ * what was saved is known exactly.
+ */
+fun normalizeReply(body: String): String? {
+    val text = body.replace("\r\n", "\n").replace('\r', '\n').replace("\u0000", "").trim()
+    if (text.isEmpty()) return null
+    val count = text.codePointCount(0, text.length)
+    if (count <= REPLY_CAP) return text
+    return text.substring(0, text.offsetByCodePoints(0, REPLY_CAP)).trimEnd() + "\n\n…"
 }
 
 /** The thread comment changed on the server since it was shown; [updated] shows the server's. Nothing was written. */
@@ -145,7 +161,20 @@ class WritebackChangedException(val updated: WritebackDraft) : IllegalStateExcep
 class DeliveryChangedException(
     val leftovers: List<app.codeg.android.core.model.WorkTaskUncommittedFile>?,
     val remote: RemoteRead?,
+    /** The row when what the delivery does changed (it now pushes into a pull request recorded since). */
+    val task: WorkTask? = null,
 ) : IllegalStateException("The delivery's destination or files changed")
+
+/**
+ * What a delivery of [task] does and where: back onto a pull request's branch, into the pull
+ * request it recorded (which one), or a new one. The desktop can deliver in the same round
+ * without finishing the task — the round stays, this changes.
+ */
+fun deliveryMode(task: WorkTask): Triple<Boolean, Boolean, String?> =
+    Triple(task.mustDeliverToPr(), task.deliversIntoOpenPr(), task.recordedPullRequest())
+
+/** The pull request this task delivered into before, if it did. */
+fun WorkTask.recordedPullRequest(): String? = sourceMeta?.string("result_pr") ?: delivery?.string("pr_url")
 
 /** How a delivery dialog reads the project's `origin` (an ordinary task's first delivery only). */
 sealed interface RemoteRead {

@@ -13,6 +13,7 @@ import app.codeg.android.core.model.WorkTask
 import app.codeg.android.core.model.WorkTaskCancelBody
 import app.codeg.android.core.model.WorkTaskCompleteBody
 import app.codeg.android.core.model.WorkTaskDeliverPrBody
+import app.codeg.android.core.model.WorkTaskSetWritebackBody
 import app.codeg.android.core.model.WorkTaskUncommittedFile
 import app.codeg.android.core.model.WorkTaskMergeBody
 import app.codeg.android.core.model.WorkTaskRestartBody
@@ -664,9 +665,9 @@ class TaskWrites(
             var delivered: String? = null
             // The row re-read after this confirm saved the thread comment and its acceptance then
             // failed: the comment's new baseline, so a retry does not take its own save for another's.
-            var savedRow: WorkTask? = null
+            var savedComment: WorkTaskSetWritebackBody? = null
             val ok = guarded(d.action, d.task, open.snapshot, onFailure = { e ->
-                val comment = (d as? TaskDialog.Accepts)?.writeback?.let { w -> savedRow?.let(w::savedAs) ?: w }
+                val comment = (d as? TaskDialog.Accepts)?.writeback?.let { w -> savedComment?.let(w::savedAs) ?: w }
                 when {
                     // The comment changed on the server since it was shown: show the server's,
                     // nothing was written — the next confirm sends what is on screen then.
@@ -676,6 +677,7 @@ class TaskWrites(
                     // Where the delivery goes, or what it commits, is not what was shown: show it.
                     e is DeliveryChangedException && d is TaskDialog.DeliverPr -> {
                         kept = d.copy(
+                            task = e.task ?: d.task,
                             files = e.leftovers?.let { FilesRead.Ready(it) } ?: d.files,
                             remote = e.remote ?: d.remote,
                             error = e,
@@ -707,13 +709,13 @@ class TaskWrites(
                     is TaskDialog.Restart -> restart(client, d)
                     is TaskDialog.FollowUp -> client.workTaskReturn(WorkTaskReturnBody(d.task.id, d.text.trim(), d.intent.wire, d.images))
                     is TaskDialog.StopWaiting -> client.workTaskStopBackgroundWait(d.task.id)
-                    is TaskDialog.Merge -> queued = merge(client, d, fresh) { savedRow = it }
+                    is TaskDialog.Merge -> queued = merge(client, d, fresh) { savedComment = it }
                     is TaskDialog.Complete -> {
                         val body = WorkTaskCompleteBody(d.task.id, d.deleteWorktree && !fresh.isWorktreeGone())
-                        accept(client, d, fresh, { savedRow = it }) { client.workTaskComplete(body) }
+                        accept(client, d, fresh, { savedComment = it }) { client.workTaskComplete(body) }
                     }
                     is TaskDialog.RemoveWorktree -> client.workTaskCleanup(d.task.id)
-                    is TaskDialog.DeliverPr -> delivered = deliver(client, d, fresh) { savedRow = it }
+                    is TaskDialog.DeliverPr -> delivered = deliver(client, d, fresh) { savedComment = it }
                 }
                 Unit
             }
@@ -781,7 +783,7 @@ class TaskWrites(
     }
 
     /** `work_task_merge` of the round shown, after the thread comment; whether it joined the queue. */
-    private suspend fun merge(client: CodegClient, d: TaskDialog.Merge, fresh: WorkTask, onSaved: (WorkTask) -> Unit): Boolean {
+    private suspend fun merge(client: CodegClient, d: TaskDialog.Merge, fresh: WorkTask, onSaved: (WorkTaskSetWritebackBody) -> Unit): Boolean {
         val body = WorkTaskMergeBody(
             id = d.task.id,
             message = if (d.autoMessage) null else d.message.trim(),
@@ -798,26 +800,22 @@ class TaskWrites(
      * reads the answer off the task. A task with no source thread sends no comment (the server
      * would refuse it); a comment that failed to save, or that changed on the server since it
      * was shown ([WritebackChangedException]), stops the acceptance. When the comment saved and
-     * the acceptance then failed, the row is read again and handed to [onSaved].
+     * the acceptance may still fail, what this attempt stored is handed to [onSaved] — the
+     * comment's baseline for a retry (a later difference on the server is someone else's).
      */
     private suspend fun <T> accept(
         client: CodegClient,
         d: TaskDialog.Accepts,
         fresh: WorkTask,
-        onSaved: (WorkTask) -> Unit,
+        onSaved: (WorkTaskSetWritebackBody) -> Unit,
         acceptance: suspend () -> T,
     ): T {
         val draft = d.writeback ?: return acceptance()
         val task = (d as TaskDialog).task
-        client.workTaskSetWriteback(draft.body(task, fresh))
-        try {
-            return acceptance()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            runCatching { client.workTaskGet(task.id) }.getOrNull()?.let(onSaved)
-            throw e
-        }
+        val body = draft.body(task, fresh)
+        client.workTaskSetWriteback(body)
+        onSaved(body)
+        return acceptance()
     }
 
     /**
@@ -828,7 +826,9 @@ class TaskWrites(
      * travels only on the delivery that fixes it; a commit message only when there is something
      * to commit.
      */
-    private suspend fun deliver(client: CodegClient, d: TaskDialog.DeliverPr, fresh: WorkTask, onSaved: (WorkTask) -> Unit): String {
+    private suspend fun deliver(client: CodegClient, d: TaskDialog.DeliverPr, fresh: WorkTask, onSaved: (WorkTaskSetWritebackBody) -> Unit): String {
+        // Opening a pull request, or pushing into the one recorded since: show which, ask again.
+        if (deliveryMode(fresh) != deliveryMode(d.task)) throw DeliveryChangedException(null, null, task = fresh)
         val nowFiles = if (fresh.isWorktreeGone()) emptyList() else client.workTaskUncommittedFiles(d.task.id)
         val filesMoved = !sameFiles(nowFiles, d.leftovers.orEmpty())
         val shownRemote = (d.remote as? RemoteRead.Ready)?.remote
@@ -929,7 +929,9 @@ class TaskWrites(
         val fresh = client.workTaskList(b.folderId)
         ensureLive(snap)
         val now = startAllTargets(fresh.filter { b.folderId == null || it.folderId == b.folderId })
-        fun key(t: WorkTask) = Triple(t.id, t.status.wire, t.runSeq)
+        // The project too: a to-do moved to another one meanwhile is not the one shown (a global
+        // start would start it there).
+        fun key(t: WorkTask) = listOf(t.id, t.folderId, t.status.wire, t.runSeq)
         if (now.map(::key).toSet() != b.tasks.map(::key).toSet()) {
             throw TaskChangedElsewhereException(setOf(TaskSnapshotField.RUN_SEQ, TaskSnapshotField.STATUS))
         }
@@ -1287,7 +1289,8 @@ class TaskWrites(
         if (s.saving || s.templateBusy) return
         if (s.preparingImages > 0) return editEditor(open.id) { it.copy(problem = DraftProblem.IMAGES_PREPARING) }
         when (val p = s.draft.problem()) {
-            DraftProblem.TITLE, DraftProblem.DESCRIPTION, DraftProblem.IMAGES_TO_REVIEW -> return editEditor(open.id) { it.copy(problem = p) }
+            DraftProblem.TITLE, DraftProblem.DESCRIPTION, DraftProblem.IMAGES_TO_REVIEW, DraftProblem.IMAGES_PENDING ->
+                return editEditor(open.id) { it.copy(problem = p) }
             else -> Unit
         }
         val body = s.draft.templateBody()

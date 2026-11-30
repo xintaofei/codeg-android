@@ -2187,4 +2187,7 @@
     <string name="board_editor_images_review">Images were changed here and elsewhere; both changes are combined above. Check them before saving.</string>
     <string name="board_editor_images_review_ok">Looks right</string>
     <string name="board_settings_agent_reset">Another agent runs these to-dos then: the mode and options set for the current one (model, effort…) are cleared when you save.</string>
+    <string name="board_editor_images_pending">The description now holds references or embedded files, so it is edited on the desktop — the images you picked here were not added. Discard them to save your other changes.</string>
+    <string name="board_editor_images_pending_discard">Discard these images</string>
+    <string name="board_editor_project_moved">This to-do moved to another project elsewhere: its base branch and agent are now that project\'s — review them before saving.</string>
 </resources>

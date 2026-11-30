@@ -281,7 +281,7 @@ private fun Columns(
     pending: Set<Int>,
     onOpenTask: (Int) -> Unit,
     onAction: (WorkTask, TaskAction) -> Unit,
-    onMove: (WorkTask, Int) -> Unit,
+    onMove: (WorkTask, Int, List<WorkTask>) -> Unit,
     onBulk: (BoardColumn, List<WorkTask>) -> Unit,
 ) {
     val colors = CodegTheme.colors
@@ -344,7 +344,7 @@ private fun ColumnList(
     pending: Set<Int>,
     onOpenTask: (Int) -> Unit,
     onAction: (WorkTask, TaskAction) -> Unit,
-    onMove: (WorkTask, Int) -> Unit,
+    onMove: (WorkTask, Int, List<WorkTask>) -> Unit,
     onBulk: (BoardColumn, List<WorkTask>) -> Unit,
 ) {
     val colors = CodegTheme.colors
@@ -395,7 +395,7 @@ private fun ColumnList(
                 swipe = swipeActions(set).let { SwipeActions(usable(it.start), usable(it.end)) },
                 onOpen = { onOpenTask(task.id) },
                 onAction = { a -> onAction(task, a) },
-                moves = if (reorder) CardMoves(index > 0, index in 0 until folderRows.size - 1) { by -> onMove(task, by) } else null,
+                moves = if (reorder) CardMoves(index > 0, index in 0 until folderRows.size - 1, rows) { by, column -> onMove(task, by, column) } else null,
                 modifier = Modifier.animateItem(),
             )
         }

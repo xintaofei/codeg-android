@@ -111,6 +111,7 @@ class TaskSettingsTest {
         server.answer("work_task_settings_get", global.toString())
         server.answer("work_task_settings_get_own", own.toString(), withPreflight(own, "pnpm test:ci").toString())
         server.answer("work_task_settings_set", "null")
+        server.answer("list_all_folder_details", """[{"id":3,"name":"app","path":"/a","kind":"regular","default_agent_type":"claude_code"}]""")
         editor.open(3)
         settle(this)
         assertEquals("pnpm test", editor.state.value!!.draft!!.string(SettingKey.PREFLIGHT_COMMAND))

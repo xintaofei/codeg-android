@@ -2,12 +2,17 @@ package app.codeg.android.feature.tasks
 
 import androidx.annotation.StringRes
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Clear
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -350,6 +355,7 @@ internal fun DeliverPrDialog(d: TaskDialog.DeliverPr, writes: TaskWrites) {
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Hint(description)
+                if (!d.opensOne) d.task.recordedPullRequest()?.let { Text(it, color = colors.accent, fontSize = 12.sp) }
                 if (d.opensOne) {
                     OutlinedTextField(
                         value = d.title,
@@ -413,10 +419,12 @@ internal fun DeliverPrDialog(d: TaskDialog.DeliverPr, writes: TaskWrites) {
                             color = colors.textPrimary,
                             fontSize = 13.sp,
                         )
-                        leftovers.take(20).forEach { f ->
-                            Text("${f.status}  ${f.file}", fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = colors.textSecondary, maxLines = 1)
+                        // Every file the commit takes, scrollable — Confirm publishes all of them.
+                        Column(Modifier.fillMaxWidth().heightIn(max = 180.dp).verticalScroll(rememberScrollState())) {
+                            leftovers.forEach { f ->
+                                Text("${f.status}  ${f.file}", fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = colors.textSecondary)
+                            }
                         }
-                        if (leftovers.size > 20) Text("…", fontSize = 11.sp, color = colors.textTertiary)
                         OutlinedTextField(
                             value = d.commitMessage,
                             onValueChange = { v -> edit { it.copy(commitMessage = v) } },
@@ -477,22 +485,8 @@ internal fun ImageAttachRow(
         onPrepare(uris.size) { uris.mapNotNull { prep.fromUri(it, resolver) }.map { DescriptionBlocks.image(it.base64, it.mimeType) } }
     }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        images.forEachIndexed { i, _ ->
-            androidx.compose.material3.InputChip(
-                selected = false,
-                onClick = {},
-                enabled = enabled,
-                label = { Text(stringResource(R.string.board_editor_image, i + 1)) },
-                trailingIcon = {
-                    androidx.compose.material3.IconButton(onClick = { onRemove(i) }, enabled = enabled) {
-                        androidx.compose.material3.Icon(
-                            androidx.compose.material.icons.Icons.Rounded.Clear,
-                            stringResource(R.string.board_editor_image_remove),
-                            tint = colors.textTertiary,
-                        )
-                    }
-                },
-            )
+        images.forEachIndexed { i, img ->
+            ImageThumb(img, i, onRemove = if (enabled) ({ onRemove(i) }) else null)
         }
         if (preparing > 0) androidx.compose.material3.CircularProgressIndicator(Modifier.padding(4.dp), strokeWidth = 2.dp)
         TextButton(
@@ -525,4 +519,41 @@ internal fun BulkDialog(b: BulkConfirm, writes: TaskWrites) {
         },
         dismissButton = { TextButton(onClick = writes::dismissBulk, enabled = !b.sending) { Text(stringResource(R.string.common_cancel)) } },
     )
+}
+
+/**
+ * One image block as a recognizable preview: its picture when it carries its bytes (`data`),
+ * otherwise the name its `uri` ends in; [onRemove] adds a remove badge.
+ */
+@Composable
+internal fun ImageThumb(img: kotlinx.serialization.json.JsonObject, index: Int, onRemove: (() -> Unit)?) {
+    val colors = CodegTheme.colors
+    val data = (img["data"] as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { it.isString }?.content
+    val bitmap = androidx.compose.runtime.remember(data) {
+        data?.let {
+            runCatching {
+                val bytes = android.util.Base64.decode(it, android.util.Base64.DEFAULT)
+                val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = 4 }
+                android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.asImageBitmap()
+            }.getOrNull()
+        }
+    }
+    val label = stringResource(R.string.board_editor_image, index + 1)
+    androidx.compose.foundation.layout.Box(Modifier.size(64.dp).clip(RoundedCornerShape(8.dp)).background(colors.textTertiary.copy(alpha = 0.12f))) {
+        if (bitmap != null) {
+            androidx.compose.foundation.Image(bitmap, label, contentScale = androidx.compose.ui.layout.ContentScale.Crop, modifier = Modifier.matchParentSize())
+        } else {
+            val name = (img["uri"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: label
+            Text(name, fontSize = 10.sp, color = colors.textSecondary, maxLines = 3, modifier = Modifier.align(androidx.compose.ui.Alignment.Center).padding(4.dp))
+        }
+        if (onRemove != null) {
+            androidx.compose.foundation.layout.Box(
+                Modifier.align(androidx.compose.ui.Alignment.TopEnd).padding(2.dp).size(20.dp).clip(RoundedCornerShape(10.dp))
+                    .background(colors.bg.copy(alpha = 0.8f)).clickable(onClick = onRemove),
+                contentAlignment = androidx.compose.ui.Alignment.Center,
+            ) {
+                androidx.compose.material3.Icon(Icons.Rounded.Clear, stringResource(R.string.board_editor_image_remove), tint = colors.textPrimary, modifier = Modifier.size(14.dp))
+            }
+        }
+    }
 }
