@@ -277,6 +277,17 @@ class AgentsViewModel @Inject constructor(
      */
     fun rebakeDraft() = editDraft { it }
 
+    /**
+     * Flip Codex's under-development warning switch. No re-bake: the draft's config.toml is
+     * not rebuilt (a rebuild re-derives the root `model` from the whole file, which a profile's
+     * `model` can leak into); the save writes just that root line over the latest file.
+     * Flipping back to what the file says clears the edit.
+     */
+    fun setCodexSuppressWarning(on: Boolean) = updateDetail { d ->
+        val inFile = AgentToml.codexSuppressUnstableWarning(d.original.codexConfigTomlText)
+        d.copy(draft = d.draft.copy(codexSuppressWarning = on.takeIf { it != inFile }), saveError = null)
+    }
+
     /** Edit the raw config text (Advanced editor) verbatim — no re-bake, so it overrides the fields above. */
     fun editRawConfig(text: String) = updateDetail { d ->
         val draft = when (d.agentType) {
@@ -598,6 +609,26 @@ internal fun makeConfigBody(agentType: AgentType, draft: AgentDraft, original: A
         }
     }
 
+/**
+ * Codex's config.toml for a detail save, with the warning switch ([AgentDraft.codexSuppressWarning]).
+ *
+ * A save that changes nothing but the switch patches that one root line over the server's
+ * LATEST file ([latest]) — every other line as it is now, a desktop edit since the panel opened
+ * included; only `disable_response_storage = true` is added when missing, the invariant every
+ * Codex save carries. Any other edit sends the panel's rebuilt text as before ([built]), with the
+ * switch's line patched over it.
+ */
+internal fun codexTomlForSave(state: AgentDetailState, latest: AcpAgentInfo, built: String?): String? {
+    val warning = state.draft.codexSuppressWarning
+    val warningOnly = warning != null && state.draft.copy(codexSuppressWarning = null) == state.original
+    if (warningOnly) {
+        val fresh = AgentToml.patchRootBoolLine(latest.codexConfigToml ?: "", "disable_response_storage", true)
+        return AgentToml.patchRootBoolLine(fresh, AgentToml.CODEX_SUPPRESS_UNSTABLE_WARNING_KEY, if (warning == true) true else null)
+    }
+    if (warning == null || built == null) return built
+    return AgentToml.patchRootBoolLine(built, AgentToml.CODEX_SUPPRESS_UNSTABLE_WARNING_KEY, if (warning) true else null)
+}
+
 /** The native-file payload of `acp_update_agent_config` for a detail save. */
 internal data class ConfigPayload(
     val configJson: String?,
@@ -677,7 +708,7 @@ internal suspend fun saveDetail(
         configFor(type, payload, state.agent).let {
             if (binding.providerId == null) it
             else it.copy(configJson = configWithBindingModel(it.configJson, type, modelValue))
-        }
+        }.let { if (type == AgentType.CODEX) it.copy(codexConfigToml = codexTomlForSave(state, latest, it.codexConfigToml)) else it }
     }
     try {
         c.acpUpdateAgentConfig(

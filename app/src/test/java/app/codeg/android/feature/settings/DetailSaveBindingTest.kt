@@ -150,4 +150,41 @@ class DetailSaveBindingTest {
         saveDetail(c2, state.copy(draft = state.draft.copy(codexReasoningEffort = state.draft.codexReasoningEffort)), overwriteBinding = false, ::makeConfigBody)
         assertEquals(JsonPrimitive(structured), body("acp_update_agent_env")["modelProviderModel"])
     }
+
+    @Test
+    fun `a warning-only Codex save patches that one root line over the latest config, profiles untouched`() = runTest {
+        val opened = row("""{"agent_type":"codex","enabled":true,"env":{},
+            "codex_config_toml":"model = \"a\"\n\n[profiles.review]\nmodel = \"b\"\n"}""")
+        val draft = AgentDraft.fromAgent(opened)
+        // The switch is flipped on its own: no re-bake of the draft's config.toml.
+        val state = AgentDetailState(AgentType.CODEX, opened, draft = draft.copy(codexSuppressWarning = true), original = draft)
+        // Meanwhile the desktop added a profile; CRLF endings on disk.
+        val latest = "model = \"a\"\r\ndisable_response_storage = true\r\n\r\n[profiles.review]\r\nmodel = \"b\"\r\n[profiles.fast]\r\nmodel = \"c\"\r\n"
+        val c = client(mapOf("acp_list_agents" to "[" + CodegJson.request.encodeToString(
+            kotlinx.serialization.json.JsonObject.serializer(),
+            kotlinx.serialization.json.buildJsonObject {
+                put("agent_type", JsonPrimitive("codex")); put("enabled", JsonPrimitive(true))
+                put("env", JsonObject(emptyMap())); put("codex_config_toml", JsonPrimitive(latest))
+            },
+        ) + "]"))
+        assertEquals(DetailSaveOutcome.SAVED, saveDetail(c, state, overwriteBinding = false, ::makeConfigBody))
+        val toml = body("acp_update_agent_config")["codexConfigToml"]!!.jsonPrimitive.content
+        // Exactly one line added, at the end of the root table; nothing else moved.
+        assertEquals(
+            "model = \"a\"\r\ndisable_response_storage = true\r\nsuppress_unstable_features_warning = true\r\n\r\n[profiles.review]\r\nmodel = \"b\"\r\n[profiles.fast]\r\nmodel = \"c\"\r\n",
+            toml,
+        )
+    }
+
+    @Test
+    fun `a re-bake keeps the root model and leaves a profile's alone`() {
+        val draft = AgentDraft.fromAgent(row("""{"agent_type":"codex","enabled":true,"env":{},
+            "codex_config_toml":"model = \"a\"\n\n[profiles.review]\nmodel = \"b\"\nmodel_reasoning_effort = \"low\"\n"}"""))
+        assertEquals("a", draft.model)
+        val rebaked = draft.reapplied(AgentType.CODEX).codexConfigTomlText
+        // Counterfactual: reading `model` in any section made every patch write "b" to the root.
+        val root = rebaked.substringBefore("[")
+        assertTrue(root, "model = \"a\"" in root && "\"b\"" !in root)
+        assertTrue("[profiles.review]\nmodel = \"b\"" in rebaked)
+    }
 }

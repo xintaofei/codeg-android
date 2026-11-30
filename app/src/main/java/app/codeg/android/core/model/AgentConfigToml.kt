@@ -142,10 +142,15 @@ object AgentToml {
         val providerNames = LinkedHashSet<String>()
         var currentProviderSection: String? = null
         var inFeaturesSection = false
+        // Above the first section header: the root table. The same keys under
+        // `[profiles.<name>]` apply to that profile alone — read as the root's, a profile's
+        // `model` was written back to the root by every patch (the desktop's fix, ported).
+        var inRootTable = true
 
         for (rawLine in lines(configTomlText)) {
             val line = rawLine.trim()
             if (line.isEmpty() || line.startsWith("#")) continue
+            if (line.startsWith("[")) inRootTable = false
 
             val section = capture("^\\[\\s*model_providers\\.([A-Za-z0-9_-]+)\\s*\\]$", line)
             if (section != null) {
@@ -164,9 +169,9 @@ object AgentToml {
             val assignment = parseStringAssignment(rawLine)
             if (assignment != null) {
                 val (key, value) = assignment
-                if (key == "model") { model = value; continue }
-                if (key == "model_provider") { modelProvider = value; continue }
-                if (key == "model_reasoning_effort") { reasoning = CodexReasoningEffort.fromWire(value); continue }
+                if (inRootTable && key == "model") { model = value; continue }
+                if (inRootTable && key == "model_provider") { modelProvider = value; continue }
+                if (inRootTable && key == "model_reasoning_effort") { reasoning = CodexReasoningEffort.fromWire(value); continue }
                 if (currentProviderSection == null && !inFeaturesSection && key == "service_tier") {
                     serviceTierFast = value.lowercase() == "fast"; continue
                 }
@@ -370,6 +375,33 @@ object AgentToml {
         val lineText = "$key = ${if (value) "true" else "false"}"
         if (idx >= 0) ls[idx] = lineText else ls.add(0, lineText)
         return join(ls)
+    }
+
+    /**
+     * Set (or, for null, delete) root boolean [key] changing only that one line — the desktop's
+     * `updateTomlRootBooleanKey`: every other line, blank lines, the trailing newline and the
+     * line endings (CRLF stays CRLF) are kept as they were. A new key goes at the end of the root
+     * table (before the first `[section]`, past its trailing blank lines).
+     */
+    fun patchRootBoolLine(tomlText: String, key: String, value: Boolean?): String {
+        val eol = if ("\r\n" in tomlText) "\r\n" else "\n"
+        val ls = tomlText.split(Regex("\r?\n")).toMutableList()
+        val idx = rootAssignmentIndex(ls, key)
+        if (value == null) {
+            if (idx >= 0) ls.removeAt(idx)
+            return ls.joinToString(eol)
+        }
+        val lineText = "$key = ${if (value) "true" else "false"}"
+        if (idx >= 0) {
+            if (parseBooleanAssignment(ls[idx])?.second == value) return tomlText
+            ls[idx] = lineText
+        } else {
+            var insertAt = rootEndIndex(ls)
+            while (insertAt > 0 && ls[insertAt - 1].trim().isEmpty()) insertAt--
+            ls.add(insertAt, lineText)
+        }
+        if (tomlText.isEmpty()) return lineText + eol
+        return ls.joinToString(eol)
     }
 
     /** Codex's root `suppress_unstable_features_warning` (server ≥ 0.49.0): silences the

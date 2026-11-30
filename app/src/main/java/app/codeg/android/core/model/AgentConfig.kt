@@ -399,6 +399,10 @@ data class AgentDraft(
     val codexServiceTierFast: Boolean = false,
     val codexAuthJsonText: String = "",
     val codexConfigTomlText: String = "",
+    /** The under-development warning switch, when flipped in this panel (null: untouched). Kept
+     *  apart from [codexConfigTomlText]: it is saved as a patch of that one root line over the
+     *  server's latest config.toml, never through a rebuild of the draft's text. */
+    val codexSuppressWarning: Boolean? = null,
 
     // Gemini
     val geminiAuthMode: GeminiAuthMode = GeminiAuthMode.LOGIN_GOOGLE,

@@ -519,13 +519,13 @@ private fun CodexSection(state: AgentDetailState, vm: AgentsViewModel) {
         ToggleRow(stringResource(R.string.agents_codex_enable_skills), d.codexSkills) { v -> vm.editDraft { it.copy(codexSkills = v) } }
         ToggleRow(stringResource(R.string.agents_codex_enable_fast), d.codexServiceTierFast) { v -> vm.editDraft { it.copy(codexServiceTierFast = v) } }
         // Server ≥ 0.49.0 only; the key round-trips in the raw config either way. The switch
-        // edits that one root line of the draft's config.toml.
+        // is saved as that one root line patched over the latest config.toml.
         val suppressShown by vm.codexSuppressWarningShown.collectAsStateWithLifecycle()
         if (suppressShown) {
             ToggleRow(
                 stringResource(R.string.agents_codex_suppress_warning),
-                AgentToml.codexSuppressUnstableWarning(d.codexConfigTomlText),
-            ) { on -> vm.editDraft { it.copy(codexConfigTomlText = AgentToml.patchCodexSuppressUnstableWarning(it.codexConfigTomlText, on)) } }
+                d.codexSuppressWarning ?: AgentToml.codexSuppressUnstableWarning(d.codexConfigTomlText),
+            ) { on -> vm.setCodexSuppressWarning(on) }
             Text(stringResource(R.string.agents_codex_suppress_warning_hint), fontSize = 12.sp, color = colors.textTertiary)
         }
     }
