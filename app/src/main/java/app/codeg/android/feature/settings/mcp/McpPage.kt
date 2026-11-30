@@ -172,12 +172,17 @@ sealed interface McpDialog {
         override val flow: McpFlow = McpFlow(),
     ) : McpDialog
 
-    data class Rename(override val id: Long, val key: String, override val flow: McpFlow = McpFlow()) : McpDialog {
-        // A rename keeps every definition as it is; nothing to compare.
-        override val baseline: McpModel? get() = null
-        override val accepted: Map<McpRowKey, List<McpEntry>> get() = emptyMap()
-        override val pinned: Map<String, McpPin> get() = emptyMap()
-    }
+    /** A rename keeps every definition as it is — but it is pinned to the files it was decided
+     *  on like a remove: the engine renames a shadowed copy of the key too (and can delete
+     *  one), so a file whose hash moved needs its own acknowledgement. */
+    data class Rename(
+        override val id: Long,
+        val key: String,
+        override val baseline: McpModel? = null,
+        override val accepted: Map<McpRowKey, List<McpEntry>> = emptyMap(),
+        override val pinned: Map<String, McpPin> = emptyMap(),
+        override val flow: McpFlow = McpFlow(),
+    ) : McpDialog
 
     /** [holders]: the agents it can be removed from now (all ticked at first). */
     data class Remove(
@@ -433,7 +438,7 @@ class McpPage(
     fun openPaste(generation: Long): McpDialog? = open(generation) { model, id -> McpDialog.Paste(id, baseline = model) }
 
     fun openRename(generation: Long, key: String): McpDialog? = open(generation) { model, id ->
-        model.server(key)?.let { McpDialog.Rename(id, key) }
+        model.server(key)?.let { McpDialog.Rename(id, key, baseline = model) }
     }
 
     fun openRemove(generation: Long, key: String): McpDialog? = open(generation) { model, id ->
@@ -497,7 +502,7 @@ class McpPage(
             }
             is McpDialog.Paste -> d.copy(accepted = d.accepted + observed, pinned = d.pinned + pins, flow = cleared)
             is McpDialog.Remove -> d.copy(accepted = d.accepted + observed, pinned = d.pinned + pins, flow = cleared)
-            is McpDialog.Rename -> d
+            is McpDialog.Rename -> d.copy(accepted = d.accepted + observed, pinned = d.pinned + pins, flow = cleared)
         }
     }
 
@@ -637,12 +642,14 @@ class McpPage(
                 // new hashes — a hidden change that came with them is asked about on its own.
                 return problem(McpInputProblem.Conflict(changed.map { it.agent }.distinct(), observed))
             }
-            // A destructive op (a remove, a set replacing an entry) is pinned to the file the
+            // A destructive op (a remove, a rename, a set replacing an entry) is pinned to the file the
             // dialog decided on: ANY move of the target agent's file hash since then needs the
             // user's say-so for that agent and key — whatever else visibly changed in the same
             // file, a change the inventory does not show (a shadowed definition of the key, which
             // the engine would delete or rewrite too) may have come with it.
-            val destructive = ops.filter { it is McpOp.Remove || (it is McpOp.Set && entriesAt(model, it.agent, it.key).isNotEmpty()) }
+            val destructive = ops.filter {
+                it is McpOp.Remove || it is McpOp.Rename || (it is McpOp.Set && entriesAt(model, it.agent, it.key).isNotEmpty())
+            }
             val hidden = destructive.map { it.agent }.distinct().filter { agent ->
                 val was = dialog.pinned[agent] ?: pinOf(base, agent)
                 val now = pinOf(model, agent)

@@ -567,4 +567,33 @@ class McpPageTest {
         until("the review") { h.page.state.value.dialog?.flow?.step == McpFlowStep.REVIEW }
         assertEquals(1, applies().size)
     }
+
+    @Test
+    fun `a rename is pinned to the files it was decided on`() = runTest {
+        // Codex's file gains a shadowed `github` (its hash moves, nothing shown changes): the
+        // engine would rename — or delete — that copy too.
+        var shadowed = false
+        val moved = McpFixtures.inventory.replace("\"basis\":\"bbb\"", "\"basis\":\"bbb4\"")
+        answers["$a mcp_inventory"] = mutableListOf({ HttpStatusCode.OK to if (shadowed) moved else McpFixtures.inventory })
+        answer(a, "mcp_apply", preflight())
+        versions[conn(a).identity] = "0.50.1"
+        val h = Harness(this, conn(a))
+        val st = loaded(h)
+        val dialog = h.page.openRename(st.generation, "github")!!
+        shadowed = true
+        h.page.reload()
+        until("the new hash") { h.page.state.value.model?.inventory?.agents?.first { it.agent == "codex" }?.config?.basis == "bbb4" }
+        h.page.review(dialog.id, McpDialogInput.Rename("gh"))
+        until("the stop") { h.page.state.value.dialog?.flow?.problem != null }
+        val problem = h.page.state.value.dialog!!.flow.problem as McpInputProblem.Conflict
+        assertTrue(problem.hidden)
+        assertEquals(listOf("codex"), problem.agents)
+        assertEquals(setOf(McpRowKey("codex", "github")), problem.observed.keys)
+        // Counterfactual: unpinned, the rename went out on the new hash.
+        assertTrue(applies().isEmpty())
+        h.page.keepMine(dialog.id)
+        h.page.review(dialog.id, McpDialogInput.Rename("gh"))
+        until("the review") { h.page.state.value.dialog?.flow?.step == McpFlowStep.REVIEW }
+        assertTrue(applies().single().body.contains("\"codex\":\"bbb4\""))
+    }
 }
