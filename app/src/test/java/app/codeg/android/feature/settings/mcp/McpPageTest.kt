@@ -194,7 +194,7 @@ class McpPageTest {
         // Counterfactual: planning the stale draft would overwrite the desktop's edit.
         assertTrue(applies().isEmpty())
         // Keeping their version rebases the editor; the review then goes ahead.
-        h.page.keepEditorVersion(dialog.id)
+        h.page.keepMine(dialog.id)
         h.page.review(dialog.id, McpDialogInput.Editor("github", "{}", listOf("claude_code", "gemini")))
         until("the review") { h.page.state.value.dialog?.flow?.step == McpFlowStep.REVIEW }
         assertEquals(1, applies().size)
@@ -250,5 +250,103 @@ class McpPageTest {
         runCurrent()
         assertEquals(asked, sent.count { it.baseUrl == b && it.route == "mcp_inventory" })
         assertNull(h.page.state.value.model)
+    }
+
+    private val npxSnippet = """{"format":"json_server","servers":[{"key":null,"definition":{"type":"stdio","command":"npx"},"extra":{},"problems":[]}],"problems":[]}"""
+
+    @Test
+    fun `an entry added elsewhere under an agent the editor ticks is not written over on a newer hash`() = runTest {
+        // Kiro has no `github` when the editor opens on Codex's definition; the desktop then adds one.
+        val added = McpFixtures.inventory.replace(
+            "{\"key\":\"remote\"",
+            "{\"key\":\"github\",\"definition\":{\"type\":\"stdio\",\"command\":\"desk\"},\"extra\":{},\"enabled\":true,\"fingerprint\":\"fpD\",\"read_only\":false,\"reserved\":false,\"legacy\":false,\"problems\":[]},{\"key\":\"remote\"",
+        )
+        check(added != McpFixtures.inventory)
+        var desktopAdded = false
+        answers["$a mcp_inventory"] = mutableListOf({ HttpStatusCode.OK to if (desktopAdded) added else McpFixtures.inventory })
+        answer(a, "mcp_parse_snippet", npxSnippet)
+        answer(a, "mcp_apply", preflight())
+        versions[conn(a).identity] = "0.50.1"
+        val h = Harness(this, conn(a))
+        val st = loaded(h)
+        val dialog = h.page.openEdit(st.generation, "github", "fpB")!!
+        desktopAdded = true
+        h.page.reload()
+        until("the new inventory") { h.page.state.value.model?.agent("kiro")?.inventory?.entries?.any { it.key == "github" } == true }
+        h.page.review(dialog.id, McpDialogInput.Editor("github", "{}", listOf("codex", "kiro")))
+        until("the stop") { h.page.state.value.dialog?.flow?.problem != null }
+        // Codex's own group did not drift; the conflict is Kiro's new entry.
+        assertEquals(McpInputProblem.Conflict(listOf("kiro")), h.page.state.value.dialog!!.flow.problem)
+        assertTrue(applies().isEmpty())
+        h.page.keepMine(dialog.id)
+        h.page.review(dialog.id, McpDialogInput.Editor("github", "{}", listOf("codex", "kiro")))
+        until("the review") { h.page.state.value.dialog?.flow?.step == McpFlowStep.REVIEW }
+        assertEquals(1, applies().size)
+    }
+
+    @Test
+    fun `a remove whose entry was redefined elsewhere since the dialog opened stops`() = runTest {
+        var redefined = false
+        val moved = McpFixtures.inventory.replaceFirst("\"fpA\"", "\"fpZ\"")
+        answers["$a mcp_inventory"] = mutableListOf({ HttpStatusCode.OK to if (redefined) moved else McpFixtures.inventory })
+        answer(a, "mcp_apply", preflight())
+        versions[conn(a).identity] = "0.50.1"
+        val h = Harness(this, conn(a))
+        val st = loaded(h)
+        val dialog = h.page.openRemove(st.generation, "github")!!
+        redefined = true
+        h.page.reload()
+        until("the new inventory") { h.page.state.value.model?.server("github")?.holders?.first()?.entry?.fingerprint == "fpZ" }
+        h.page.review(dialog.id, McpDialogInput.Remove(listOf("claude_code", "codex")))
+        until("the stop") { h.page.state.value.dialog?.flow?.problem != null }
+        assertEquals(McpInputProblem.Conflict(listOf("claude_code")), h.page.state.value.dialog!!.flow.problem)
+        assertTrue(applies().isEmpty())
+    }
+
+    @Test
+    fun `a definition the engine read with changes is not saved until the user accepts it`() = runTest {
+        answer(a, "mcp_inventory", McpFixtures.inventory)
+        // `headers` given as an array: usable, but `invalid_headers` — the Authorization header is gone.
+        answer(a, "mcp_parse_snippet", """{"format":"json_server","servers":[{"key":null,"definition":{"type":"http","url":"https://x"},"extra":{},
+            "problems":[{"code":"invalid_headers","field":"headers"}]}],"problems":[]}""")
+        answer(a, "mcp_apply", preflight())
+        versions[conn(a).identity] = "0.50.1"
+        val h = Harness(this, conn(a))
+        val st = loaded(h)
+        val dialog = h.page.openCreate(st.generation)!!
+        val input = McpDialogInput.Editor("web", "{\"url\":\"https://x\",\"headers\":[\"Authorization: x\"]}", listOf("claude_code"))
+        h.page.review(dialog.id, input)
+        until("the stop") { h.page.state.value.dialog?.flow?.problem != null }
+        val problem = h.page.state.value.dialog!!.flow.problem as McpInputProblem.Lossy
+        assertEquals(listOf("invalid_headers"), problem.issues.map { it.code })
+        // Counterfactual: preflighting the normalized definition would erase the header unseen.
+        assertTrue(applies().isEmpty())
+        h.page.review(dialog.id, input.copy(acceptNormalized = true))
+        until("the review") { h.page.state.value.dialog?.flow?.step == McpFlowStep.REVIEW }
+        assertEquals(1, applies().size)
+    }
+
+    @Test
+    fun `a switch that did not save cleanly keeps its result and backups after a refresh removes the server`() = runTest {
+        var gone = false
+        // After the failed save the re-read lists no `remote` any more.
+        val without = McpFixtures.inventory.replace(Regex("""\{"key":"remote".*?"problems":\[\]\}""", RegexOption.DOT_MATCHES_ALL), "")
+        check(without != McpFixtures.inventory)
+        answers["$a mcp_inventory"] = mutableListOf({ HttpStatusCode.OK to if (gone) without else McpFixtures.inventory })
+        answers["$a mcp_apply"] = mutableListOf({
+            gone = true
+            HttpStatusCode.OK to """{"outcome":"write_failed","ok":false,"agents":[{"agent":"kiro","path":"/h/.kiro/mcp.json","status":"restore_skipped",
+                "basis":null,"issues":[{"code":"changed_after_write"}],"warnings":[],"ops":[],"writes":[],"backup_paths":["/h/.codeg/mcp-backups/kiro.1"]}]}"""
+        })
+        versions[conn(a).identity] = "0.50.1"
+        val h = Harness(this, conn(a))
+        val st = loaded(h)
+        h.page.select(st.generation, "remote")
+        h.page.flip(st.generation, "kiro", "remote")
+        until("the re-read") { h.page.state.value.model?.server("remote") == null }
+        val write = h.page.state.value.rows[McpRowKey("kiro", "remote")]!!
+        assertEquals("restore_skipped", write.result!!.agents.single().status)
+        assertEquals(listOf("/h/.codeg/mcp-backups/kiro.1"), write.result!!.agents.single().backupPaths)
+        assertNull(h.page.state.value.selected)
     }
 }

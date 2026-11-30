@@ -21,7 +21,9 @@ object McpTexts {
     fun issue(context: Context, issue: McpOpIssue, path: String? = null): String =
         issue(context, issue.code, issue.field ?: issue.key, issue.detail, path)
 
-    private fun issue(context: Context, code: String, field: String?, detail: String?, path: String?): String {
+    private fun issue(context: Context, code: String, field: String?, rawDetail: String?, path: String?): String {
+        // Never a source excerpt or a credential on screen (a parse error echoes the line).
+        val detail = rawDetail?.let(McpSecrets::redactDetail)?.takeIf { it.isNotEmpty() }
         val arg = field ?: detail ?: ""
         fun s(@StringRes id: Int, vararg args: Any) = context.getString(id, *args)
         val text = when (code) {

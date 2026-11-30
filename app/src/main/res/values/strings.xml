@@ -468,6 +468,11 @@
     <string name="mcp_editor_drift_removed">This server was removed from some of its agents elsewhere since you opened it. Keep your version to write it to them again.</string>
     <string name="mcp_editor_drift_reload">Reload</string>
     <string name="mcp_editor_drift_keep">Keep my version</string>
+    <string name="mcp_conflict">Since this was opened, the server\'s entry changed elsewhere in %1$s. Saving now would write over that change. Keep your version to save over it.</string>
+    <string name="mcp_editor_lossy">Codeg read this definition, but not exactly as written. This is what would be saved; fix the JSON, or use it as read.</string>
+    <string name="mcp_editor_lossy_accept">Use it as read</string>
+    <string name="mcp_row_details">Details</string>
+    <string name="mcp_row_not_saved">%1$s in %2$s was not saved.</string>
     <string name="mcp_targets_cannot_hold">Cannot use %1$s servers</string>
     <string name="mcp_targets_key_not_new">Does not have it, and this name cannot be used for a new entry</string>
     <string name="mcp_targets_entry_read_only">Has an entry with this name that Codeg does not change</string>

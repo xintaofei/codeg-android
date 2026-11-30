@@ -72,6 +72,34 @@ object McpSecrets {
 
     fun urlHasSecret(url: String): Boolean = maskUrl(url) != url
 
+    private val EXCERPT_LINE = Regex("^\\s*(\\d+\\s*)?\\|")
+    private val CARET_LINE = Regex("^[\\s^~]+$")
+    private val NAMED_SECRET = Regex(
+        "((?:[\\w.-]*(?:key|token|secret|passw(?:or)?d|credential|auth|cookie)[\\w.-]*)\\s*[\"']?\\s*[=:]\\s*)(\"[^\"]*\"|'[^']*'|[^\\s,;}\\]]+)",
+        RegexOption.IGNORE_CASE,
+    )
+    private val SCHEME_SECRET = Regex("\\b(bearer|basic|token)\\s+[^\\s\"',;]+", RegexOption.IGNORE_CASE)
+    private val TOKEN_ANYWHERE = Regex("(?:gh[pousr]_|github_pat_|glpat-|sk-|xox[abprs]-)[\\w-]+|AKIA[0-9A-Z]{12,}")
+    private val QUOTED = Regex("\"[^\"\\n]{6,}\"|'[^'\\n]{6,}'")
+
+    /**
+     * A diagnostic's technical detail, safe for a read-only view: a parser's echo of the source
+     * (the `3 | url = …` excerpt and its caret line — a TOML error on a line with inline
+     * `http_headers` would carry the Authorization header) is dropped, keeping the message and
+     * its location, and whatever still looks like a secret — a named secret's value, a bearer
+     * token, a recognisable key, any quoted value — is masked. Local paths stay.
+     */
+    fun redactDetail(detail: String): String {
+        val kept = detail.lines().filterNot { EXCERPT_LINE.containsMatchIn(it) || (it.isNotBlank() && CARET_LINE.matches(it)) }
+        var text = kept.joinToString(" ").replace(Regex("\\s+"), " ").trim()
+        // The scheme first: `Authorization: Bearer x` must lose the token, not just the word.
+        text = SCHEME_SECRET.replace(text) { it.groupValues[1] + " " + MASK }
+        text = NAMED_SECRET.replace(text) { it.groupValues[1] + MASK }
+        text = TOKEN_ANYWHERE.replace(text, MASK)
+        text = QUOTED.replace(text) { "\"$MASK\"" }
+        return text
+    }
+
     private fun decode(text: String): String =
         runCatching { URLDecoder.decode(text, "UTF-8") }.getOrDefault(text)
 }

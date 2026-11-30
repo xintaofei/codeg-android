@@ -124,11 +124,51 @@ fun McpContent(viewModel: McpViewModel = hiltViewModel()) {
     val model = ui.model
     val selected = ui.selected?.let { model?.server(it) }
 
-    if (selected != null && model != null) {
-        BackHandler { viewModel.select(generation, null) }
-        McpDetail(ui, model, selected, viewModel)
-    } else {
-        McpList(ui, viewModel)
+    // A switch that did not save cleanly stays here, list or detail, until dismissed — a refresh
+    // may remove the server it was about, and its result (restore states, backups) must stay
+    // reachable (plan §6.1).
+    var rowDetails by remember(generation) { mutableStateOf<McpRowKey?>(null) }
+    val failed = ui.rows.filterValues { !it.saving && !it.saved }
+    Column(Modifier.fillMaxSize()) {
+        if (failed.isNotEmpty()) {
+            Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                failed.keys.forEach { row ->
+                    Banner(
+                        stringResource(R.string.mcp_row_not_saved, row.key, McpTexts.agentName(row.agent)),
+                        danger = true,
+                        action = stringResource(R.string.mcp_row_details) to { rowDetails = row },
+                    )
+                }
+            }
+        }
+        Box(Modifier.weight(1f)) {
+            if (selected != null && model != null) {
+                BackHandler { viewModel.select(generation, null) }
+                McpDetail(ui, model, selected, viewModel)
+            } else {
+                McpList(ui, viewModel)
+            }
+        }
+    }
+    rowDetails?.let { row ->
+        // Gone (dismissed, or another server selected): nothing to show.
+        val write = failed[row]
+        if (write != null) {
+            val colors = CodegTheme.colors
+            AlertDialog(
+                onDismissRequest = { rowDetails = null },
+                title = { Text(stringResource(R.string.mcp_row_not_saved, row.key, McpTexts.agentName(row.agent))) },
+                text = {
+                    Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        write.result?.let { ResultView(it, reread = false) }
+                        write.failure?.let { Text(viewModel.messageOf(it), fontSize = 13.sp, color = colors.danger) }
+                    }
+                },
+                confirmButton = { TextButton(onClick = { rowDetails = null; viewModel.dismissRow(row) }) { Text(stringResource(R.string.mcp_row_dismiss)) } },
+                dismissButton = { TextButton(onClick = { rowDetails = null }) { Text(stringResource(R.string.mcp_dialog_close)) } },
+                containerColor = colors.bgElevated,
+            )
+        }
     }
 
     ui.question?.let { q -> McpQuestionDialog(q, model, onAnswer = { ok, choice -> viewModel.answer(generation, ok, choice) }) }
@@ -538,7 +578,12 @@ private fun McpFlowDialog(dialog: McpDialog, ui: McpPageState, viewModel: McpVie
                                 Text(stringResource(R.string.mcp_remove_others), fontSize = 11.sp, color = colors.textTertiary)
                             }
                         }
-                        flow.problem?.let { ProblemText(it, dialog, viewModel) }
+                        flow.problem?.let { problem ->
+                            ProblemText(problem, dialog, viewModel) {
+                                // "Use it as read": the same draft, this time accepting the engine's reading.
+                                (input() as? McpDialogInput.Editor)?.let { viewModel.review(dialog.id, it.copy(acceptNormalized = true)) }
+                            }
+                        }
                         flow.failure?.let { Text(viewModel.messageOf(it), fontSize = 13.sp, color = colors.danger) }
                         if (flow.step == McpFlowStep.CHECKING) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -692,7 +737,7 @@ private fun ColumnScope.PasteInput(
 }
 
 @Composable
-private fun ProblemText(problem: McpInputProblem, dialog: McpDialog, viewModel: McpViewModel) {
+private fun ProblemText(problem: McpInputProblem, dialog: McpDialog, viewModel: McpViewModel, onAcceptNormalized: () -> Unit) {
     val colors = CodegTheme.colors
     val context = LocalContext.current
     when (problem) {
@@ -700,8 +745,23 @@ private fun ProblemText(problem: McpInputProblem, dialog: McpDialog, viewModel: 
             Text(stringResource(if (problem.drift == McpDrift.CHANGED) R.string.mcp_editor_drift_changed else R.string.mcp_editor_drift_removed), fontSize = 13.sp, color = colors.danger)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TextButton(onClick = { viewModel.reloadEditor(dialog.id) }) { Text(stringResource(R.string.mcp_editor_drift_reload)) }
-                TextButton(onClick = { viewModel.keepEditorVersion(dialog.id) }) { Text(stringResource(R.string.mcp_editor_drift_keep)) }
+                TextButton(onClick = { viewModel.keepMine(dialog.id) }) { Text(stringResource(R.string.mcp_editor_drift_keep)) }
             }
+        }
+        is McpInputProblem.Conflict -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(stringResource(R.string.mcp_conflict, problem.agents.joinToString(", ") { McpTexts.agentName(it) }), fontSize = 13.sp, color = colors.danger)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (dialog is McpDialog.Editor && !dialog.create) {
+                    TextButton(onClick = { viewModel.reloadEditor(dialog.id) }) { Text(stringResource(R.string.mcp_editor_drift_reload)) }
+                }
+                TextButton(onClick = { viewModel.keepMine(dialog.id) }) { Text(stringResource(R.string.mcp_editor_drift_keep)) }
+            }
+        }
+        is McpInputProblem.Lossy -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(stringResource(R.string.mcp_editor_lossy), fontSize = 13.sp, color = colors.danger)
+            problem.issues.forEach { Text(McpTexts.issue(context, it), fontSize = 12.sp, color = colors.danger) }
+            DefinitionLines(problem.definition, revealed = false)
+            TextButton(onClick = onAcceptNormalized) { Text(stringResource(R.string.mcp_editor_lossy_accept)) }
         }
         else -> {
             val text = when (problem) {
@@ -711,7 +771,7 @@ private fun ProblemText(problem: McpInputProblem, dialog: McpDialog, viewModel: 
                 McpInputProblem.OneServer -> context.getString(R.string.mcp_editor_one_server)
                 McpInputProblem.NoTargets -> context.getString(R.string.mcp_editor_no_targets)
                 McpInputProblem.NothingToDo -> context.getString(R.string.mcp_nothing_to_do)
-                is McpInputProblem.Drift -> ""
+                is McpInputProblem.Drift, is McpInputProblem.Conflict, is McpInputProblem.Lossy -> ""
             }
             Text(text, fontSize = 13.sp, color = colors.danger)
         }

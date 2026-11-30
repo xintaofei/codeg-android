@@ -147,4 +147,28 @@ class McpModelTest {
         assertEquals(listOf("kiro" to "web", "codex" to "local", "kiro" to "local"), ops.map { it.agent to it.key })
         assertTrue(ops.all { it is McpOp.Set && "alwaysAllow" !in it.definition })
     }
+
+    @Test
+    fun `a diagnostic's source excerpt and secrets never reach a read-only view`() {
+        // `toml_edit`'s error on a line with inline `http_headers`.
+        val detail = "TOML parse error at line 3, column 52\n  |\n3 | github = { url = \"https://x\", http_headers = { Authorization = \"Bearer ghp_abcdef123\" } \n  |                                                    ^\nexpected `}`\n"
+        val shown = McpSecrets.redactDetail(detail)
+        assertEquals("TOML parse error at line 3, column 52 expected `}`", shown)
+        // What a message still echoes is masked: named secrets, bearer tokens, known prefixes, quoted values.
+        assertTrue("ghp_" !in McpSecrets.redactDetail("bad value ghp_abcdef123 here"))
+        assertTrue("s3cr3t" !in McpSecrets.redactDetail("invalid type: string \"s3cr3t-value\", expected map"))
+        assertTrue("xyz" !in McpSecrets.redactDetail("api_key=xyz"))
+        assertTrue("abc123" !in McpSecrets.redactDetail("Authorization: Bearer abc123"))
+        // A path stays.
+        assertEquals("/h/.codex/config.toml.lock", McpSecrets.redactDetail("/h/.codex/config.toml.lock"))
+    }
+
+    @Test
+    fun `a pasted server the engine read with changes comes unticked`() {
+        val snippet = CodegJson.response.decodeFromString(McpSnippet.serializer(), """{"format":"json_servers","servers":[
+            {"key":"a","definition":{"type":"http","url":"https://a"},"extra":{},"problems":[{"code":"invalid_headers"}]},
+            {"key":"b.c","definition":{"type":"http","url":"https://b"},"extra":{},"problems":[{"code":"key_invalid","field":"key"}]}],"problems":[]}""")
+        // Only its own name's problem leaves it ticked (the name field then says what to fix).
+        assertEquals(listOf(false, true), pasteChoicesOf(snippet).map { it.chosen })
+    }
 }

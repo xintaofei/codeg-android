@@ -450,8 +450,12 @@ fun editorTargetBlock(model: McpModel, agent: String, transport: String, key: St
 /** One pasted server: the name it is added under, and whether it is ticked. */
 data class McpPasteChoice(val name: String, val chosen: Boolean)
 
+/** A server comes ticked when it is one — unless the engine read it with changes (`invalid_headers`
+ *  and the like, its own name aside): then ticking it is the user's explicit "use it as read". */
 fun pasteChoicesOf(snippet: McpSnippet): List<McpPasteChoice> =
-    snippet.servers.map { McpPasteChoice(it.key.orEmpty(), it.definition != null) }
+    snippet.servers.map { s ->
+        McpPasteChoice(s.key.orEmpty(), s.definition != null && s.problems.all { it.code in setOf("key_invalid", "key_reserved") })
+    }
 
 sealed interface McpPasteIssue {
     data class Key(val problem: McpKeyProblem) : McpPasteIssue

@@ -67,11 +67,21 @@ sealed interface McpInputProblem {
 
     /** The definition being edited changed elsewhere since the editor opened. */
     data class Drift(val drift: McpDrift) : McpInputProblem
+
+    /** The entries these agents hold under the key changed since the dialog opened — one
+     *  added, removed or redefined elsewhere: writing over them needs the user's say-so. */
+    data class Conflict(val agents: List<String>) : McpInputProblem
+
+    /** The engine read the JSON, but not as written ([issues], e.g. `invalid_headers`):
+     *  [definition] is what would be written. Needs fixing, or an explicit "use it as read". */
+    data class Lossy(val issues: List<McpIssue>, val definition: JsonObject) : McpInputProblem
 }
 
 /** What the user put into a dialog — kept by the screen as a draft, handed over to review. */
 sealed interface McpDialogInput {
-    data class Editor(val key: String, val json: String, val targets: List<String>) : McpDialogInput
+    /** [acceptNormalized]: the user chose to save the definition as the engine read it
+     *  despite the issues it named ([McpInputProblem.Lossy]). */
+    data class Editor(val key: String, val json: String, val targets: List<String>, val acceptNormalized: Boolean = false) : McpDialogInput
     data class Paste(val choices: List<McpPasteChoice>, val targets: List<String>) : McpDialogInput
     data class Rename(val newKey: String) : McpDialogInput
     data class Remove(val agents: List<String>) : McpDialogInput
@@ -103,6 +113,11 @@ sealed interface McpDialog {
     val id: Long
     val flow: McpFlow
 
+    /** The inventory as the dialog opened on it (or as last accepted): what its writes were
+     *  decided against. Every entry a set or remove would touch is compared with it before a
+     *  newer basis is used ([McpInputProblem.Conflict]). */
+    val baseline: McpModel?
+
     /** Add ([create]) or edit one definition of [key]. An edit applies by default to the agents
      *  holding that definition ([snapshot]: agent → fingerprint, what it opened on). */
     data class Editor(
@@ -113,6 +128,7 @@ sealed interface McpDialog {
         val initialTargets: List<String>,
         val letter: String?,
         val snapshot: Map<String, String>,
+        override val baseline: McpModel? = null,
         override val flow: McpFlow = McpFlow(),
     ) : McpDialog
 
@@ -121,13 +137,23 @@ sealed interface McpDialog {
         val snippet: McpSnippet? = null,
         val parsing: Boolean = false,
         val parseFailure: Throwable? = null,
+        override val baseline: McpModel? = null,
         override val flow: McpFlow = McpFlow(),
     ) : McpDialog
 
-    data class Rename(override val id: Long, val key: String, override val flow: McpFlow = McpFlow()) : McpDialog
+    data class Rename(override val id: Long, val key: String, override val flow: McpFlow = McpFlow()) : McpDialog {
+        // A rename keeps every definition as it is; nothing to compare.
+        override val baseline: McpModel? get() = null
+    }
 
     /** [holders]: the agents it can be removed from now (all ticked at first). */
-    data class Remove(override val id: Long, val key: String, val holders: List<String>, override val flow: McpFlow = McpFlow()) : McpDialog
+    data class Remove(
+        override val id: Long,
+        val key: String,
+        val holders: List<String>,
+        override val baseline: McpModel? = null,
+        override val flow: McpFlow = McpFlow(),
+    ) : McpDialog
 }
 
 /** Everything the MCP page shows, for one server session ([generation]). */
@@ -353,7 +379,7 @@ class McpPage(
 
     /** A new server: a JSON template, ticked for the installed agents that can hold stdio. */
     fun openCreate(generation: Long): McpDialog? = open(generation) { model, id ->
-        McpDialog.Editor(id, true, "", NEW_SERVER_TEMPLATE, defaultCreateTargets(model, "stdio"), null, emptyMap())
+        McpDialog.Editor(id, true, "", NEW_SERVER_TEMPLATE, defaultCreateTargets(model, "stdio"), null, emptyMap(), baseline = model)
     }
 
     /** One definition ([fingerprint]) of [key], for the agents holding it now. */
@@ -365,17 +391,18 @@ class McpPage(
             group.holders.filter { it.info.known }.map { it.info.id }.distinct(),
             if (server.groups.size > 1) group.letter else null,
             snapshotOf(group),
+            baseline = model,
         )
     }
 
-    fun openPaste(generation: Long): McpDialog? = open(generation) { _, id -> McpDialog.Paste(id) }
+    fun openPaste(generation: Long): McpDialog? = open(generation) { model, id -> McpDialog.Paste(id, baseline = model) }
 
     fun openRename(generation: Long, key: String): McpDialog? = open(generation) { model, id ->
         model.server(key)?.let { McpDialog.Rename(id, key) }
     }
 
     fun openRemove(generation: Long, key: String): McpDialog? = open(generation) { model, id ->
-        editableHolders(model, key).takeIf { it.isNotEmpty() }?.let { McpDialog.Remove(id, key, it) }
+        editableHolders(model, key).takeIf { it.isNotEmpty() }?.let { McpDialog.Remove(id, key, it, baseline = model) }
     }
 
     fun closeDialog() = _state.update { it.copy(dialog = null) }
@@ -400,21 +427,33 @@ class McpPage(
             initialTargets = group.holders.filter { it.info.known }.map { it.info.id }.distinct(),
             letter = if (server.groups.size > 1) group.letter else null,
             snapshot = snapshotOf(group),
+            baseline = st.model,
             flow = McpFlow(),
         )
         _state.update { if (it.dialog?.id == id) it.copy(dialog = next) else it }
         return true
     }
 
-    /** The definition changed elsewhere and the user keeps theirs: what is in the files now
-     *  becomes the base the editor is measured against (the save writes over it, as told). */
-    fun keepEditorVersion(id: Long) = updateDialog(id) { d ->
-        val editor = d as? McpDialog.Editor ?: return@updateDialog d
-        val server = _state.value.model?.server(editor.key)
-        val rebased = editor.snapshot.keys.mapNotNull { agent ->
-            server?.holders?.firstOrNull { it.info.id == agent }?.entry?.fingerprint?.let { agent to it }
-        }.toMap()
-        editor.copy(snapshot = rebased, flow = editor.flow.copy(problem = null))
+    /**
+     * The files changed elsewhere since the dialog opened and the user keeps their version: what
+     * is in the files now becomes the base the dialog is measured against (the save writes over
+     * it, as they were told). An editor's definition snapshot is rebased with it.
+     */
+    fun keepMine(id: Long) = updateDialog(id) { d ->
+        val now = _state.value.model ?: return@updateDialog d
+        val cleared = d.flow.copy(problem = null)
+        when (d) {
+            is McpDialog.Editor -> {
+                val server = now.server(d.key)
+                val rebased = d.snapshot.keys.mapNotNull { agent ->
+                    server?.holders?.firstOrNull { it.info.id == agent }?.entry?.fingerprint?.let { agent to it }
+                }.toMap()
+                d.copy(snapshot = rebased, baseline = now, flow = cleared)
+            }
+            is McpDialog.Paste -> d.copy(baseline = now, flow = cleared)
+            is McpDialog.Remove -> d.copy(baseline = now, flow = cleared)
+            is McpDialog.Rename -> d
+        }
     }
 
     /** Read pasted text (`mcp_parse_snippet`, which writes nothing). */
@@ -498,8 +537,12 @@ class McpPage(
                 val snippet = s.client.mcpParseSnippet(input.json)
                 val described = snippet.servers.filter { it.definition != null }
                 if (snippet.servers.size > 1) return problem(McpInputProblem.OneServer)
-                val definition = described.singleOrNull()?.definition
+                val server = described.singleOrNull()
+                val definition = server?.definition
                     ?: return problem(McpInputProblem.Definition(snippet.problems + snippet.servers.flatMap { it.problems }))
+                // Read, but not as written (headers given as an array, …): never saved silently.
+                val lossy = (snippet.problems + server.problems).filter { it.code !in NAME_CODES }
+                if (lossy.isNotEmpty() && !input.acceptNormalized) return problem(McpInputProblem.Lossy(lossy, definition))
                 if (!dialog.create) editorDrift(dialog.snapshot, model.server(key))?.let { return problem(McpInputProblem.Drift(it)) }
                 val targets = input.targets.distinct().filter { editorTargetBlock(model, it, definition.mcpTransport, key, editing = !dialog.create) == null }
                 if (targets.isEmpty()) return problem(McpInputProblem.NoTargets)
@@ -523,6 +566,15 @@ class McpPage(
             else -> emptyList()
         }
         if (ops.isEmpty()) return problem(McpInputProblem.NothingToDo)
+        // Every entry a set or remove reaches must be as the dialog saw it: one added, removed
+        // or redefined elsewhere since (even under an agent the user ticked that lacked it) is
+        // not written over on the strength of a newer hash.
+        dialog.baseline?.let { base ->
+            val changed = ops.filter { it is McpOp.Set || it is McpOp.Remove }
+                .filter { entriesOf(base, it.agent, it.key) != entriesOf(model, it.agent, it.key) }
+                .map { it.agent }.distinct()
+            if (changed.isNotEmpty()) return problem(McpInputProblem.Conflict(changed))
+        }
         return Planned.Ops(planOf(ops, model.inventory))
     }
 
@@ -588,6 +640,14 @@ class McpPage(
         _state.update { st -> st.dialog?.takeIf { it.id == id }?.let { st.copy(dialog = block(it)) } ?: st }
 
     companion object {
+        /** A pasted entry's own name problems: no concern of the editor, whose key is its own. */
+        private val NAME_CODES = setOf("key_invalid", "key_reserved")
+
+        /** What [agent] holds under [key] in [model], for comparing two reads: each entry's
+         *  definition fingerprint (an undescribed one as such); empty when it holds none. */
+        private fun entriesOf(model: McpModel, agent: String, key: String): List<String> =
+            model.agent(agent)?.inventory?.entries.orEmpty().filter { it.key == key }.map { it.fingerprint ?: "<undescribed>" }
+
         const val NEW_SERVER_TEMPLATE = "{\n  \"type\": \"stdio\",\n  \"command\": \"\",\n  \"args\": []\n}"
 
         private val pretty = Json { prettyPrint = true; prettyPrintIndent = "  " }

@@ -69,7 +69,7 @@ class McpViewModel @Inject constructor(
     fun commit(id: Long) = page.commit(id)
     fun backToInput(id: Long) = page.backToInput(id)
     fun reloadEditor(id: Long) = page.reloadEditor(id)
-    fun keepEditorVersion(id: Long) = page.keepEditorVersion(id)
+    fun keepMine(id: Long) = page.keepMine(id)
 
     fun messageOf(error: Throwable): String = error.userMessage(appContext)
 }
