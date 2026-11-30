@@ -71,6 +71,9 @@ internal data class TurnMetadataPatch(
     val completedAt: Instant?,
     /** The parser's name for the turn, only where its position is proven (see [turnMetadataPatches]). */
     val sourceTurnId: String? = null,
+    /** A user turn's agent id — what "edit and resend" cuts at — only where its position is
+     *  proven too, and stricter still (see [turnMetadataPatches]). */
+    val agentMessageId: String? = null,
 )
 
 /**
@@ -158,14 +161,51 @@ internal fun turnMetadataPatches(local: List<MessageTurn>, parsed: List<MessageT
     val localAssistant = local.indices.filter { local[it].role == TurnRole.ASSISTANT }
     val parsedAssistant = parsed.filter { it.role == TurnRole.ASSISTANT }
     val linesUp = localRounds.indices.all { r -> parsedRounds.getOrNull(r)?.size == localRounds[r].size }
-    if (linesUp && parsedAssistant.size == localAssistant.size) {
+    val idIsPlaceable = linesUp && parsedAssistant.size == localAssistant.size
+    if (idIsPlaceable) {
         localAssistant.forEachIndexed { i, index ->
             val named = parsedAssistant[i].id
             out[index] = (out[index] ?: TurnMetadataPatch(null, null, null, null)).copy(sourceTurnId = named)
         }
     }
+    // A user turn's agent id is what "edit and resend" cuts the agent's session at, so a wrong
+    // one cuts the conversation somewhere the user did not point (web `computeTurnMetadataPatches`).
+    // On top of the replies' gate: the batch's user and system turns come in the same order on
+    // both sides, as many prompts, each one's text matching — a parse that merged a repeated
+    // prompt, or holds another client's, or a failed attempt's record this client lacks, names
+    // none of them. Unnamed, the message offers no edit until a later read (or a reopen) does.
+    val localUsers = local.indices.filter { local[it].role == TurnRole.USER }
+    val parsedUsers = parsed.filter { it.role == TurnRole.USER }
+    val usersArePlaceable = idIsPlaceable &&
+        nonReplyRoles(parsed) == nonReplyRoles(local) &&
+        parsedUsers.size == localUsers.size &&
+        localUsers.withIndex().all { (i, index) -> userTurnText(local[index]) == userTurnText(parsedUsers[i]) }
+    if (usersArePlaceable) {
+        localUsers.forEachIndexed { i, index ->
+            val parsedUser = parsedUsers[i]
+            val agentId = parsedUser.agentMessageId?.takeIf { it.isNotBlank() } ?: return@forEachIndexed
+            out[index] = (out[index] ?: TurnMetadataPatch(null, null, null, null))
+                .copy(sourceTurnId = parsedUser.id, agentMessageId = agentId)
+        }
+    }
     return out
 }
+
+private fun nonReplyRoles(turns: List<MessageTurn>): List<TurnRole> =
+    turns.mapNotNull { it.role.takeIf { r -> r != TurnRole.ASSISTANT } }
+
+/**
+ * A user turn's text as the server's rewind compares it (`user_turn_text`, `acp/rewind.rs`): its
+ * text blocks joined with a newline, every whitespace run collapsed to one space.
+ */
+internal fun userTurnText(turn: MessageTurn): String =
+    turn.blocks.filterIsInstance<app.codeg.android.core.model.ContentBlock.Text>()
+        .joinToString("\n") { it.text }
+        .split(WHITESPACE_RUN)
+        .filter { it.isNotEmpty() }
+        .joinToString(" ")
+
+private val WHITESPACE_RUN = Regex("(?U)\\s+")
 
 /** Fill [patches] into [local]: first write wins per field, and nothing else changes. */
 internal fun applyMetadataPatches(local: List<MessageTurn>, patches: Map<Int, TurnMetadataPatch>): List<MessageTurn> {
@@ -178,6 +218,7 @@ internal fun applyMetadataPatches(local: List<MessageTurn>, patches: Map<Int, Tu
             model = turn.model ?: p.model,
             completedAt = turn.completedAt ?: p.completedAt,
             sourceTurnId = turn.sourceTurnId ?: p.sourceTurnId,
+            agentMessageId = turn.agentMessageId ?: p.agentMessageId,
         )
     }
 }

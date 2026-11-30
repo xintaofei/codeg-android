@@ -101,6 +101,13 @@ data class SessionDetailUiState(
     val remoteControl: app.codeg.android.core.model.RemoteControlInfo? = null,
     /** Whether this connection's agent can fork its session (`fork_supported`). */
     val forkSupported: Boolean = false,
+    /**
+     * Whether the connection this screen sends on reported `rewind_supported` — the edit
+     * entry's gate (EditResend.kt). False with no connection, so an edit needs one first,
+     * as on the desktop. Never a version check: an older server would send the edit as a new
+     * message.
+     */
+    val rewindSupported: Boolean = false,
     /** The open folders this conversation may move to; null while they load. */
     val moveTargets: List<FolderDetail>? = null,
     /** Whether the server has the outline route (its windowed detail says how many user turns

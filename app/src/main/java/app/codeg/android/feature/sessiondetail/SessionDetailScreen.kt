@@ -62,6 +62,8 @@ import androidx.compose.runtime.CompositionLocalProvider
 import app.codeg.android.feature.sessiondetail.composer.ComposerReferenceCodec
 import app.codeg.android.feature.sessiondetail.timeline.ForkControl
 import app.codeg.android.feature.sessiondetail.timeline.LocalForkControl
+import app.codeg.android.feature.sessiondetail.timeline.LocalMessageActions
+import app.codeg.android.feature.sessiondetail.timeline.MessageActions
 import app.codeg.android.feature.sessiondetail.rendering.ActivityLive
 import app.codeg.android.feature.sessiondetail.timeline.launchCardTitle
 import app.codeg.android.feature.sessiondetail.timeline.runningSubAgents
@@ -291,6 +293,34 @@ fun SessionDetailScreen(
     val canFork = ui.forkSupported && ui.summary != null
     val forkControl = remember(canFork, ui.isInFlight) {
         ForkControl(onFork = if (canFork) viewModel::forkFrom else null, busy = ui.isInFlight, onBlocked = viewModel::showNotice)
+    }
+    // Edit and resend: only on a connection that reported `rewind_supported` (an older server
+    // would send the edit as a new message), on a saved conversation — not a delegated
+    // sub-session's view. While a turn runs or messages wait the entry stays, saying why on tap.
+    var editing by remember { mutableStateOf<app.codeg.android.core.model.MessageTurn?>(null) }
+    val canEditHere = EditResend.offersEdit(ui.rewindSupported, ui.summary)
+    val editable = remember(ui.turns, ui.localTurns, ui.window, canEditHere) {
+        if (canEditHere) EditResend.editableTurns(ui.window, ui.turns, ui.localTurns) else emptyMap()
+    }
+    val editBlocked = when {
+        ui.isInFlight -> R.string.edit_message_busy_wait
+        ui.queue.isNotEmpty() -> R.string.edit_message_queued
+        else -> null
+    }
+    val messageActions = remember(editable, canEditHere, editBlocked) {
+        MessageActions(
+            editable = editable,
+            onEdit = if (canEditHere) ({ turn -> editing = turn }) else null,
+            editBlocked = editBlocked,
+            onNotice = viewModel::showNotice,
+        )
+    }
+    editing?.let { turn ->
+        EditMessageSheet(
+            turn = turn,
+            onSubmit = { text -> viewModel.editUserTurn(turn.id, text) },
+            onDismiss = { editing = null },
+        )
     }
     // The "load older" row sits at the head of the list, so every list index the
     // screen computes from a NODE index has to step over it.
@@ -735,6 +765,7 @@ fun SessionDetailScreen(
                     LocalOpenConversation provides onOpenConversation,
                     LocalGoalControl provides goalControl,
                     LocalForkControl provides forkControl,
+                    LocalMessageActions provides messageActions,
                     LocalRichBlockGrew provides richBlockGrew,
                 ) {
                     LazyColumn(

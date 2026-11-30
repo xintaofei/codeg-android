@@ -1736,4 +1736,28 @@
     <string name="error_id_taken">“%1$s” is already taken.</string>
     <string name="error_id_taken_generic">A skill of this name already exists.</string>
     <string name="error_work_task_not_found">This to-do was deleted elsewhere</string>
+    <!-- Edit and resend (server ≥ 0.49, the connection's rewind_supported) -->
+    <string name="edit_message">Edit message</string>
+    <string name="edit_message_hint">Everything after this message is replaced</string>
+    <string name="edit_message_send">Send</string>
+    <string name="edit_message_busy_wait">Wait for the reply to finish to edit</string>
+    <string name="edit_message_busy">Couldn\'t edit the message: a turn is running</string>
+    <string name="edit_message_queued">Couldn\'t edit the message: send or remove the queued messages first</string>
+    <string name="edit_message_refused_busy">Couldn\'t edit the message: the agent is still working</string>
+    <string name="edit_message_refused_background_work">Couldn\'t edit the message: background work is still running</string>
+    <string name="edit_message_refused_before_compaction">Couldn\'t edit the message: the message is from before the conversation was compacted</string>
+    <string name="edit_message_refused_cleared_context">Couldn\'t edit the message: the conversation was cleared after it</string>
+    <string name="edit_message_refused_unavailable">Couldn\'t edit the message: the agent can\'t go back to this message</string>
+    <string name="edit_message_refused_other">Couldn\'t edit the message: the agent declined</string>
+    <string name="edit_message_failed">Couldn\'t edit the message: %1$s</string>
+    <string name="edit_message_unsupported">Couldn\'t edit the message: this connection can\'t edit messages. Reopen the conversation and try again.</string>
+    <string name="edit_message_not_editable">Couldn\'t edit the message: it can\'t be edited any more</string>
+    <string name="edit_message_images_not_stored">This message can\'t be edited: its images weren\'t saved with the conversation, and an edit would drop them</string>
+    <plurals name="edit_message_images_resent">
+        <item quantity="one">Its image is sent again with it</item>
+        <item quantity="other">Its %d images are sent again with it</item>
+    </plurals>
+    <string name="message_menu_label">Message actions</string>
+    <string name="ask_about_this">Ask about this</string>
+    <string name="ask_action">Ask</string>
 </resources>

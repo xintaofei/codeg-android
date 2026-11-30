@@ -39,6 +39,7 @@ import app.codeg.android.core.network.CodegClient
 import app.codeg.android.core.network.conversationMoved
 import app.codeg.android.core.network.displayMessage
 import app.codeg.android.core.network.isStaleConnection
+import app.codeg.android.core.network.rewindRefusedReason
 import app.codeg.android.core.model.WorkspaceSearchRequest
 import app.codeg.android.feature.sessiondetail.composer.ComposerReferenceCodec
 import app.codeg.android.feature.sessiondetail.composer.ComposerSuggestions
@@ -58,6 +59,7 @@ import java.time.Instant
 import java.util.UUID
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -173,6 +175,12 @@ class SessionDetailViewModel @Inject constructor(
      *  `user_message`, which proves the turn started even when a reconnect snapshot skipped
      *  its `prompting` (see [opensOwnTurn]). */
     private var ownClientMessageId: String? = null
+    /** Which connection reported `rewind_supported` (EditResend.kt). Declared before `init`: the
+     *  stream's callbacks read it. */
+    private val rewind = RewindGate()
+
+    /** The edit on its way, from its first check to the server's answer. */
+    private var editJob: Job? = null
     private var agent: AgentType = AgentType.CLAUDE_CODE
     private var externalId: String? = null
     /**
@@ -296,7 +304,9 @@ class SessionDetailViewModel @Inject constructor(
             // next prompt; and a turn whose end went unseen is still being read back — a send
             // now would cancel that and keep only the part that streamed. Each re-arms the
             // flush when it clears.
-            !screenVisible || planAnswersInFlight > 0 || reconcileJob?.isActive == true || connectionOps > 0
+            !screenVisible || planAnswersInFlight > 0 || reconcileJob?.isActive == true || connectionOps > 0 ||
+                // An edit on its way: a queued message must not overtake it onto the cut history.
+                editJob?.isActive == true
         },
         sendQueued = { next -> send(next.text, next.attachments, SendOrigin.QUEUE) },
     )
@@ -342,6 +352,7 @@ class SessionDetailViewModel @Inject constructor(
             // snapshot that could has already done so: either way the seed is no longer owed.
             override fun onAttached(cause: SessionStream.AttachCause) {
                 pendingReattachSeed = false
+                syncRewind()
             }
 
             // The stream follows the connection while the screen is up, between turns too:
@@ -357,6 +368,7 @@ class SessionDetailViewModel @Inject constructor(
             // the next send must connect afresh.
             override fun onConnectionGone() {
                 connectionId = null
+                rewind.clear()
                 _ui.update { it.withoutConnectionState() }
                 if (_ui.value.isInFlight) reconcileAfterTurn()
             }
@@ -646,6 +658,211 @@ class SessionDetailViewModel @Inject constructor(
             }
         }
     }
+
+    // region Edit and resend
+
+    /** What the transcript held before an edit cut it, put back when the edit doesn't go through. */
+    private data class EditRollback(
+        val turns: List<MessageTurn>,
+        val localTurns: List<MessageTurn>,
+        val window: app.codeg.android.core.model.TurnWindowState?,
+        val backgroundTurns: List<BackgroundOverlay>,
+        val batchStart: Int?,
+        val batchPrefixHash: String?,
+    )
+
+    /** The connection this screen sends on reported `rewind_supported`, and the stream follows it. */
+    private fun rewindOffered(): Boolean = rewind.allows(connectionId) && stream.connectionId == connectionId
+
+    /** Whether the edit entry shows: the connection this screen sends on reported
+     *  `rewind_supported`. A hint only — [editUserTurn] checks again before anything goes out. */
+    private fun syncRewind() {
+        val supported = rewindOffered()
+        _ui.update { if (it.rewindSupported == supported) it else it.copy(rewindSupported = supported) }
+    }
+
+    /**
+     * Send [newText] in place of the user message [turnId] (desktop `handleEditUserTurn`): one
+     * prompt carrying a `rewind` target, on the connection that reported `rewind_supported`
+     * and nowhere else. The view is cut the way the agent's session will be at once — the
+     * message and everything after it — and the new message streams in its place.
+     *
+     * Nothing is sent, and the outcome says why, while a turn runs or a send is on its way,
+     * while messages are queued, or when the connection never reported `rewind_supported`
+     * (an older server would send the edit as a new message). Never retried: a second try
+     * could rewind twice. When it doesn't go through the transcript goes back as it was — and
+     * after a failure whose effect can't be known, is read afresh from the server.
+     */
+    fun editUserTurn(turnId: String, newText: String): Deferred<EditOutcome> {
+        val outcome = CompletableDeferred<EditOutcome>()
+        fun refuse(reason: EditRefusal): Deferred<EditOutcome> = outcome.apply { complete(EditOutcome.Refused(reason)) }
+        val c = client ?: return refuse(EditRefusal.UNSUPPORTED)
+        // Anything about to change the transcript or the connection: a turn (or its optimistic
+        // start), a send or edit on its way, a move or fork, a plan answer whose notes must go
+        // next, a turn end still being read back.
+        val busy = _ui.value.isInFlight || sendJob?.isActive == true || editJob?.isActive == true ||
+            connectionOps > 0 || forking || planAnswersInFlight > 0 || reconcileJob?.isActive == true
+        // A finished reply still in the live slot joins the transcript first, so the cut below
+        // sees everything that is shown.
+        if (!busy) liveBuilder?.takeIf { !it.isStreaming && !it.isEmpty }?.let { promoteLocally() }
+        val state = _ui.value
+        val conn = connectionId
+        val turn = state.turns.firstOrNull { it.id == turnId } ?: state.localTurns.firstOrNull { it.id == turnId }
+        val plan = EditResend.plan(
+            turn = turn,
+            firstUserTurnId = EditResend.firstUserTurnId(state.window, state.turns, state.localTurns),
+            newText = newText,
+            connectionId = conn,
+            rewindConnection = rewind.connection,
+            streamAttached = conn != null && stream.isAttachedTo(conn),
+            busy = busy,
+            queued = state.queue.isNotEmpty(),
+            conversationId = conversationId,
+        )
+        val send = when (plan) {
+            is EditPlan.Refuse -> return refuse(plan.reason)
+            is EditPlan.Send -> plan
+        }
+        val target = turn ?: return refuse(EditRefusal.NOT_EDITABLE)
+        val cut = EditResend.cut(state.turns, state.localTurns, state.window, batchStart, turnId)
+            ?: return refuse(EditRefusal.NOT_EDITABLE)
+        val text = newText.trim()
+        val rollback = EditRollback(state.turns, state.localTurns, state.window, state.backgroundTurns, batchStart, batchPrefixHash)
+
+        // The cut, before anything goes out, so every read of the round from here on (the
+        // hand-off, a reconcile, a reconnect's check) counts from where the edited message sits.
+        metadataJob?.cancel()
+        if (!cut.keepsBatch) clearBatch()
+        val userTurn = MessageTurn(
+            id = "pending-${UUID.randomUUID()}",
+            role = TurnRole.USER,
+            blocks = EditResend.optimisticBlocks(target, text),
+            timestamp = Instant.now(),
+        )
+        val clientMessageId = UUID.randomUUID().toString()
+        val builder = LiveTurnBuilder()
+        liveBuilder = builder
+        ownTurnStarted = false
+        observedTurn = false
+        ownPendingTurn = userTurn
+        ownClientMessageId = clientMessageId
+        verifyJob?.cancel()
+        turnBaseline = cut.baseline
+        turnPriorPrompts = cut.priorPrompts
+        notes.clear()
+        _ui.update {
+            it.copy(
+                turns = cut.turns,
+                localTurns = cut.localTurns,
+                window = cut.window,
+                // Overlays of out-of-turn work; the next read brings back whatever stays.
+                backgroundTurns = emptyList(),
+                pendingUserTurns = it.pendingUserTurns + userTurn,
+                sendSignal = it.sendSignal + 1,
+                live = builder.snapshot(),
+                liveFromReattach = false,
+                isInFlight = true,
+                noteTurnOpen = false,
+                sendStatus = "Sending…",
+                notice = null,
+            )
+        }
+        val job = viewModelScope.launch {
+            try {
+                // The last word before it goes: the same connection, still reporting rewind, the
+                // stream still on it — a reconnect in between is a connection with no evidence.
+                if (connectionId != send.connectionId || !rewind.allows(send.connectionId) || !stream.isAttachedTo(send.connectionId)) {
+                    undoEdit(userTurn, builder, rollback, reload = false)
+                    outcome.complete(EditOutcome.Refused(EditRefusal.UNSUPPORTED))
+                    return@launch
+                }
+                c.prompt(
+                    connectionId = send.connectionId,
+                    blocks = send.blocks,
+                    folderId = folder?.id,
+                    conversationId = conversationId,
+                    clientMessageId = clientMessageId,
+                    rewind = send.rewind,
+                )
+                _ui.update { if (it.isInFlight && liveBuilder === builder) it.copy(sendStatus = STATUS_THINKING) else it }
+                repository.notifyConversationsChanged()
+                outcome.complete(EditOutcome.Sent)
+            } catch (e: CancellationException) {
+                outcome.complete(EditOutcome.Failed(appContext.getString(R.string.live_cancelled)))
+                throw e
+            } catch (e: ApiError.TurnInProgress) {
+                // Another client's turn holds the connection: nothing was cut.
+                undoEdit(userTurn, builder, rollback, reload = false)
+                outcome.complete(EditOutcome.Busy)
+            } catch (e: Exception) {
+                val declined = (e as? ApiError)?.rewindRefusedReason
+                when {
+                    // The agent declined: the conversation is exactly as it was.
+                    declined != null -> {
+                        undoEdit(userTurn, builder, rollback, reload = false)
+                        outcome.complete(EditOutcome.Declined(declined))
+                    }
+                    // The connection is gone (refused before anything else): the entry goes with it.
+                    e is ApiError && e.isStaleConnection -> {
+                        undoEdit(userTurn, builder, rollback, reload = false)
+                        forgetConnection()
+                        outcome.complete(EditOutcome.Failed(e.displayMessage()))
+                    }
+                    // Anything else may have happened after the cut (a lost answer, an admission
+                    // that failed past it): show what was, then read what is.
+                    else -> {
+                        undoEdit(userTurn, builder, rollback, reload = true)
+                        outcome.complete(EditOutcome.Failed(e.displayMessage()))
+                    }
+                }
+            }
+        }
+        editJob = job
+        sendJob = job
+        return outcome
+    }
+
+    /** An edit that didn't go through: its optimistic turn goes, the transcript comes back as it
+     *  was, and — when the server may have acted on it after all — is read afresh. The stream
+     *  stays: the connection is fine. */
+    private fun undoEdit(userTurn: MessageTurn, builder: LiveTurnBuilder, rollback: EditRollback, reload: Boolean) {
+        if (liveBuilder === builder) liveBuilder = null
+        ownPendingTurn = null
+        batchStart = rollback.batchStart
+        batchPrefixHash = rollback.batchPrefixHash
+        _ui.update {
+            it.copy(
+                turns = rollback.turns,
+                localTurns = rollback.localTurns,
+                window = rollback.window,
+                backgroundTurns = rollback.backgroundTurns,
+                pendingUserTurns = it.pendingUserTurns.filterNot { t -> t.id == userTurn.id },
+                live = if (liveBuilder == null) null else it.live,
+                isInFlight = liveBuilder != null && it.isInFlight,
+                sendStatus = if (liveBuilder == null) null else it.sendStatus,
+            )
+        }
+        if (reload) reloadAfterEdit()
+        queue.schedule()
+    }
+
+    /** Take the transcript as the server has it now, wholesale — a fresh tail, as after a fork:
+     *  an edit whose outcome is unknown may have cut it. */
+    private fun reloadAfterEdit() {
+        val c = client ?: return
+        val id = conversationId ?: return
+        viewModelScope.launch {
+            // A turn running meanwhile (the edit went through after all, or another client's) is
+            // shown live; the read waits for it to end, then takes what the server holds.
+            while (liveBuilder?.isStreaming == true) delay(500)
+            val generation = bumpFetchGeneration()
+            val detail = orNull { c.conversationDetail(id, TurnWindow.Tail(INITIAL_TAIL_TURNS)) } ?: return@launch
+            if (!isLatestFetch(generation) || conversationId != id || liveBuilder?.isStreaming == true) return@launch
+            adoptDetail(detail)
+        }
+    }
+
+    // endregion
 
     /**
      * Point this session at the folder it was moved to ([movedTo], from the server's refusal;
@@ -1276,13 +1493,22 @@ class SessionDetailViewModel @Inject constructor(
                         it.copy(apiRetry = null, sessionFailures = failures, promptSuggestion = null)
                     }
                 }
-                // Remote Control lives in the agent process, and this is that process ending.
-                ConnectionStatus.DISCONNECTED, ConnectionStatus.ERROR ->
+                // Remote Control lives in the agent process, and this is that process ending — and
+                // so does what its agent offered (an edit's rewind).
+                ConnectionStatus.DISCONNECTED, ConnectionStatus.ERROR -> {
                     _ui.update { if (it.remoteControl == null) it else it.copy(remoteControl = null) }
+                    rewind.clear()
+                    syncRewind()
+                }
                 else -> Unit
             }
             is AcpEvent.RemoteControl -> _ui.update { if (it.remoteControl == event.info) it else it.copy(remoteControl = event.info) }
             is AcpEvent.ForkSupported -> _ui.update { if (it.forkSupported == event.supported) it else it.copy(forkSupported = event.supported) }
+            // The attached connection's own word: the only thing an edit's `rewind` goes by.
+            is AcpEvent.RewindSupported -> {
+                rewind.onEvent(stream.connectionId, event.supported)
+                syncRewind()
+            }
             is AcpEvent.PromptSuggestion -> _ui.update { if (it.promptSuggestion == event.text) it else it.copy(promptSuggestion = event.text) }
             is AcpEvent.TurnComplete -> _ui.update {
                 val failures = if (event.stopReason == "end_turn") {
@@ -2034,6 +2260,8 @@ class SessionDetailViewModel @Inject constructor(
             appliedSeq = 0
         }
         connectionSessionId = snapshot.externalId
+        // The connection's whole state: what it says about rewind replaces what was held.
+        rewind.onSnapshot(snapshot.connectionId ?: stream.connectionId, snapshot.rewindSupported)
         // Rows carry no revision, so only a snapshot newer than every event applied may replace
         // them; an overtaken one may only add tasks never seen.
         val overtaken = sameConnection && (snapshot.eventSeq ?: Long.MAX_VALUE) < appliedSeq
@@ -2070,6 +2298,7 @@ class SessionDetailViewModel @Inject constructor(
                 remoteControl = if (overtaken) it.remoteControl else snapshot.remoteControl,
                 // Latched once `initialize` answers, so a snapshot only ever adds it.
                 forkSupported = snapshot.forkSupported || (sameConnection && it.forkSupported),
+                rewindSupported = rewindOffered(),
                 // Whole sets, the server's current state.
                 backgroundTasks = snapshot.backgroundOutstandingTasks,
                 delegatedChildren = snapshot.delegatedChildren,
@@ -2536,12 +2765,14 @@ class SessionDetailViewModel @Inject constructor(
 
     private fun closeStream() {
         stream.stop()
+        syncRewind()
     }
 
     /** Forget [connectionId]. The stream goes with it: kept attached between turns now, it
      *  would otherwise go on reporting a connection this session no longer uses. */
     private fun forgetConnection() {
         connectionId = null
+        rewind.clear()
         closeStream()
         _ui.update { it.withoutConnectionState() }
     }
@@ -2549,8 +2780,8 @@ class SessionDetailViewModel @Inject constructor(
     /** What only a live connection has: a goal control and a fork need one to go out on, and
      *  Remote Control ran in its agent process. */
     private fun SessionDetailUiState.withoutConnectionState(): SessionDetailUiState =
-        if (goalActions.isEmpty() && remoteControl == null && !forkSupported) this
-        else copy(goalActions = emptyList(), remoteControl = null, forkSupported = false)
+        if (goalActions.isEmpty() && remoteControl == null && !forkSupported && !rewindSupported) this
+        else copy(goalActions = emptyList(), remoteControl = null, forkSupported = false, rewindSupported = false)
 
     override fun onCleared() {
         sendJob?.cancel()

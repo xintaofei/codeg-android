@@ -24,6 +24,15 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.CallSplit
+import androidx.compose.material.icons.automirrored.rounded.HelpOutline
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.onLongClick
+import app.codeg.android.feature.sessiondetail.EditEligibility
+import app.codeg.android.feature.sessiondetail.EditResend
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Check
@@ -101,6 +110,24 @@ data class ForkControl(val onFork: ((String?) -> Unit)?, val busy: Boolean, val 
 val LocalForkControl = staticCompositionLocalOf { ForkControl(onFork = null, busy = false) }
 
 /**
+ * What a message's long-press menu (and a reply's footer) offers, as the session screen decides
+ * it. [onEdit] is null where no edit can go out — the connection never reported
+ * `rewind_supported`, a sub-session's view — and then the menu has no edit at all; [editable]
+ * names the user turns that offer one ([EditResend.editableTurns]); [editBlocked] is why the
+ * edit can't go out right now, said on tap. [onAsk] (null: no Ask here) opens an ask about the
+ * text it is handed.
+ */
+data class MessageActions(
+    val editable: Map<String, EditEligibility> = emptyMap(),
+    val onEdit: ((MessageTurn) -> Unit)? = null,
+    val editBlocked: Int? = null,
+    val onAsk: ((String) -> Unit)? = null,
+    val onNotice: (Int) -> Unit = {},
+)
+
+val LocalMessageActions = staticCompositionLocalOf { MessageActions() }
+
+/**
  * Renders a node's content to the right of the rail. A pure dispatcher that reuses
  * the existing render leaves verbatim — the timeline is only a new shell. Port of
  * the iOS `NodeBody`.
@@ -152,28 +179,69 @@ fun NodeBody(node: TimelineNode, modifier: Modifier = Modifier) {
     }
 }
 
-/** The user's prompt — a left-aligned faint-accent card filling the content column. */
+/**
+ * The user's prompt — a left-aligned faint-accent card filling the content column. A long press
+ * opens its menu: Copy, and — where [LocalMessageActions] offers them — Edit message and Ask.
+ */
 @Composable
 private fun UserNodeBody(turn: MessageTurn, modifier: Modifier) {
     val colors = CodegTheme.colors
-    Column(
-        modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(colors.accent.copy(alpha = 0.12f))
-            .border(0.5.dp, colors.accent.copy(alpha = 0.28f), RoundedCornerShape(14.dp))
-            .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        for (block in turn.blocks) {
-            when (block) {
-                is ContentBlock.Text -> if (block.text.isNotBlank()) MarkdownContent(block.text)
-                is ContentBlock.Image -> InlineImage(block.image, null)
-                is ContentBlock.ImageGeneration ->
-                    if (block.image != null) InlineImage(block.image, block.revisedPrompt)
-                    else if (!block.revisedPrompt.isNullOrBlank()) MarkdownContent(block.revisedPrompt)
-                else -> {}
+    val actions = LocalMessageActions.current
+    val clipboard = LocalClipboardManager.current
+    var menu by remember { mutableStateOf(false) }
+    val text = remember(turn) { EditResend.originalText(turn).trim() }
+    val eligibility = actions.editable[turn.id].takeIf { actions.onEdit != null }
+    val menuLabel = stringResource(R.string.message_menu_label)
+    Box(modifier.fillMaxWidth()) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .pointerInput(turn.id) { detectTapGestures(onLongPress = { menu = true }) }
+                .semantics { onLongClick(menuLabel) { menu = true; true } }
+                .clip(RoundedCornerShape(14.dp))
+                .background(colors.accent.copy(alpha = 0.12f))
+                .border(0.5.dp, colors.accent.copy(alpha = 0.28f), RoundedCornerShape(14.dp))
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            for (block in turn.blocks) {
+                when (block) {
+                    is ContentBlock.Text -> if (block.text.isNotBlank()) MarkdownContent(block.text)
+                    is ContentBlock.Image -> InlineImage(block.image, null)
+                    is ContentBlock.ImageGeneration ->
+                        if (block.image != null) InlineImage(block.image, block.revisedPrompt)
+                        else if (!block.revisedPrompt.isNullOrBlank()) MarkdownContent(block.revisedPrompt)
+                    else -> {}
+                }
             }
+        }
+        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+            if (text.isNotEmpty()) DropdownMenuItem(
+                text = { Text(stringResource(R.string.timeline_copy)) },
+                leadingIcon = { Icon(Icons.Rounded.ContentCopy, contentDescription = null) },
+                onClick = { menu = false; clipboard.setText(AnnotatedString(text)) },
+            )
+            val onEdit = actions.onEdit
+            if (onEdit != null && eligibility != null) DropdownMenuItem(
+                text = { Text(stringResource(R.string.edit_message)) },
+                leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
+                // Kept in the menu while it can't go out, saying why on tap (the desktop greys it).
+                modifier = Modifier.alpha(if (actions.editBlocked != null || eligibility != EditEligibility.EDITABLE) 0.5f else 1f),
+                onClick = {
+                    menu = false
+                    when {
+                        eligibility == EditEligibility.IMAGES_NOT_STORED -> actions.onNotice(R.string.edit_message_images_not_stored)
+                        actions.editBlocked != null -> actions.onNotice(actions.editBlocked)
+                        else -> onEdit(turn)
+                    }
+                },
+            )
+            val onAsk = actions.onAsk
+            if (onAsk != null && text.isNotEmpty()) DropdownMenuItem(
+                text = { Text(stringResource(R.string.ask_about_this)) },
+                leadingIcon = { Icon(Icons.AutoMirrored.Rounded.HelpOutline, contentDescription = null) },
+                onClick = { menu = false; onAsk(text) },
+            )
         }
     }
 }
@@ -216,6 +284,8 @@ private fun TurnFooter(footer: NodeContent.Footer, agent: AgentType, modifier: M
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         if (copyText.isNotEmpty()) CopyButton(copyText)
+        val onAsk = LocalMessageActions.current.onAsk
+        if (onAsk != null && copyText.isNotEmpty()) AskButton { onAsk(copyText) }
         if (questionId != null) JumpToQuestionButton(questionId)
         footer.forkOffer(agent)?.let { ForkButton(it) }
         Spacer(Modifier.weight(1f))
@@ -295,6 +365,23 @@ private fun ForkButton(offer: ReplyFork.Offer) {
                 TextButton(onClick = { confirm = false }) { Text(stringResource(R.string.common_cancel), color = colors.textSecondary) }
             },
         )
+    }
+}
+
+/** Ask about this reply (an ask conversation quoting it), beside Copy. */
+@Composable
+private fun AskButton(onClick: () -> Unit) {
+    val colors = CodegTheme.colors
+    Row(
+        Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 4.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Icon(Icons.AutoMirrored.Rounded.HelpOutline, contentDescription = null, tint = colors.textTertiary, modifier = Modifier.size(13.dp))
+        Text(stringResource(R.string.ask_action), fontSize = 11.sp, color = colors.textTertiary)
     }
 }
 

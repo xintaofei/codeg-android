@@ -1692,4 +1692,27 @@
     <string name="error_id_taken">“%1$s” 已被占用。</string>
     <string name="error_id_taken_generic">已经有一个同名的技能。</string>
     <string name="error_work_task_not_found">此待办已在别处删除</string>
+    <!-- 编辑并重发（服务器 ≥ 0.49，连接上报 rewind_supported） -->
+    <string name="edit_message">编辑消息</string>
+    <string name="edit_message_hint">这条消息之后的内容会被替换</string>
+    <string name="edit_message_send">发送</string>
+    <string name="edit_message_busy_wait">等回复结束后再编辑</string>
+    <string name="edit_message_busy">无法编辑这条消息：有回合正在运行</string>
+    <string name="edit_message_queued">无法编辑这条消息：请先发送或移除排队中的消息</string>
+    <string name="edit_message_refused_busy">无法编辑这条消息：智能体仍在工作</string>
+    <string name="edit_message_refused_background_work">无法编辑这条消息：仍有后台任务在运行</string>
+    <string name="edit_message_refused_before_compaction">无法编辑这条消息：这条消息在会话压缩之前</string>
+    <string name="edit_message_refused_cleared_context">无法编辑这条消息：这条消息之后会话被清空过</string>
+    <string name="edit_message_refused_unavailable">无法编辑这条消息：智能体无法回到这条消息</string>
+    <string name="edit_message_refused_other">无法编辑这条消息：智能体拒绝了</string>
+    <string name="edit_message_failed">无法编辑这条消息：%1$s</string>
+    <string name="edit_message_unsupported">无法编辑这条消息：当前连接不支持编辑消息。请重新打开会话后再试。</string>
+    <string name="edit_message_not_editable">无法编辑这条消息：它已经不能编辑了</string>
+    <string name="edit_message_images_not_stored">这条消息不能编辑：它的图片没有随会话保存，编辑会丢掉这些图片</string>
+    <plurals name="edit_message_images_resent">
+        <item quantity="other">这条消息里的 %d 张图片会一起重新发送</item>
+    </plurals>
+    <string name="message_menu_label">消息操作</string>
+    <string name="ask_about_this">就此提问</string>
+    <string name="ask_action">提问</string>
 </resources>
