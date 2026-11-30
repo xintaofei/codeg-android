@@ -1934,6 +1934,7 @@
     <string name="board_editor_folder_required">Select a folder</string>
     <string name="board_editor_description_locked">This description has attachments or references — edit it on the desktop</string>
     <string name="board_editor_agent_locked">Agent is fixed: this to-do already has a conversation</string>
+    <string name="board_editor_folder_gone">This project is no longer on the server — pick another</string>
     <string name="board_editor_folder_locked">A to-do that already ran, or came from a forge item, stays in its project</string>
     <string name="board_editor_base_branch_locked">The branch is recorded once the to-do has a worktree</string>
     <string name="board_editor_conflict">This to-do changed elsewhere since you opened it. Your edits are kept — reload to apply them over the latest version.</string>

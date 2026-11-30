@@ -263,3 +263,15 @@ fun reorderedTodoIds(todoColumn: List<WorkTask>, folderId: Int, taskId: Int, by:
 internal fun JsonObject.string(key: String): String? = (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
 
 internal fun JsonObject.int(key: String): Int? = (this[key] as? JsonPrimitive)?.intOrNull
+
+/**
+ * Whether [fresh] (the folder's tasks as just listed) still has [folderId]'s to-do column exactly
+ * as [shown]: the same tasks, in the same order, each in the same status and round. A reorder is
+ * sent only then — the server renumbers whatever ids it is given.
+ */
+fun sameTodoColumn(shown: List<WorkTask>, fresh: List<WorkTask>, folderId: Int): Boolean {
+    val now = groupByColumn(fresh.filter { it.folderId == folderId }, showCanceled = true, showArchived = false)
+        .getValue(BoardColumn.TODO)
+    fun key(t: WorkTask) = Triple(t.id, t.status.wire, t.runSeq)
+    return shown.filter { it.folderId == folderId }.map(::key) == now.map(::key)
+}

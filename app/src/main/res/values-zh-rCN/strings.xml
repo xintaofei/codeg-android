@@ -1889,6 +1889,7 @@
     <string name="board_editor_folder_required">请选择文件夹</string>
     <string name="board_editor_description_locked">此描述含附件或引用，请在桌面端编辑</string>
     <string name="board_editor_agent_locked">此待办已有会话，智能体不可更改</string>
+    <string name="board_editor_folder_gone">该项目已不在服务器上，请另选一个</string>
     <string name="board_editor_folder_locked">已运行过或来自 forge 条目的待办不能更换项目</string>
     <string name="board_editor_base_branch_locked">待办创建 worktree 后，基准分支即已确定</string>
     <string name="board_editor_conflict">此待办在你打开后已在别处变化。你的修改已保留——重新加载后可在最新版本上保存。</string>

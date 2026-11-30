@@ -49,6 +49,8 @@ data class BoardState(
     /** The last refresh's failure; the rows from before it stay shown. */
     val error: Throwable? = null,
     val lastUpdated: Instant? = null,
+    /** When (the repository's clock, ms) the request behind [tasks] was issued — what settles a write acknowledged before it. */
+    val listedAt: Long? = null,
 ) {
     val folderNames: Map<Int, String> get() = folders.associate { it.id to it.name }
 
@@ -127,6 +129,8 @@ class WorkTaskRepository internal constructor(
     private var fetching = false
     private var again = false
     private var lastRequestAt = 0L
+    /** The folders should be listed (again) with the next list: never read yet this session, or possibly changed. */
+    private var foldersStale = true
     /** List requests issued this session; a tombstone names the last one issued before it. */
     private var issued = 0L
     private val tombstones = HashMap<Int, Long>()
@@ -143,11 +147,18 @@ class WorkTaskRepository internal constructor(
     fun setVisible(owner: Any, visible: Boolean) {
         val before = viewers.value
         viewers.update { if (visible) it + owner else it - owner }
-        if (visible && owner !in before && _state.value.tasks == null) request(immediate = true)
+        if (visible && owner !in before) {
+            // Coming (back) to a board: the project list may have changed since it was read.
+            synchronized(lock) { foldersStale = true }
+            request(immediate = _state.value.tasks == null)
+        }
     }
 
-    /** Refresh now (pull to refresh, after a write) — still one request at a time. */
-    fun refreshNow() = request(immediate = true)
+    /** Refresh now (pull to refresh, after a write), the folders too — still one request at a time. */
+    fun refreshNow() {
+        synchronized(lock) { foldersStale = true }
+        request(immediate = true)
+    }
 
     /** Ask for a refresh; see the class doc for the coalescing. */
     fun request(immediate: Boolean = false) {
@@ -197,12 +208,14 @@ class WorkTaskRepository internal constructor(
         val snap = capabilities.snapshot() ?: return
         val session = snap.capabilities.session
         if (snap.capabilities.state(ServerFeature.WORK_TASKS) == CapabilityState.UNSUPPORTED) return
-        val seq = synchronized(lock) {
+        val issuedAt = now()
+        val (seq, needFolders) = synchronized(lock) {
             if (_state.value.session != session) return
             issued += 1
-            issued
+            val folders = foldersStale
+            foldersStale = false
+            issued to folders
         }
-        val needFolders = _state.value.folders.isEmpty()
         _state.update { if (it.session == session) it.copy(loading = true) else it }
         val client = clientFor(snap.connection)
         val result = try {
@@ -216,10 +229,11 @@ class WorkTaskRepository internal constructor(
         } catch (e: Exception) {
             Result.failure(e)
         }
-        apply(snap, seq, result)
+        if (needFolders && result.getOrNull()?.second == null) synchronized(lock) { foldersStale = true }
+        apply(snap, seq, issuedAt, result)
     }
 
-    private fun apply(snap: CapabilitySnapshot, seq: Long, result: Result<Pair<List<WorkTask>, List<FolderDetail>?>>) {
+    private fun apply(snap: CapabilitySnapshot, seq: Long, issuedAt: Long, result: Result<Pair<List<WorkTask>, List<FolderDetail>?>>) {
         synchronized(lock) {
             val session = snap.capabilities.session
             // An answer for a session that is gone: the rows it lists are another server's.
@@ -234,6 +248,7 @@ class WorkTaskRepository internal constructor(
                             loading = false,
                             error = null,
                             lastUpdated = Instant.ofEpochMilli(now()),
+                            listedAt = issuedAt,
                         )
                     }
                 },
@@ -261,6 +276,7 @@ class WorkTaskRepository internal constructor(
             again = false
             issued = 0
             tombstones.clear()
+            foldersStale = true
             val sameServer = now != null && now == identity
             identity = now
             _state.value = if (sameServer) _state.value.copy(session = session, loading = false) else BoardState(session = session)

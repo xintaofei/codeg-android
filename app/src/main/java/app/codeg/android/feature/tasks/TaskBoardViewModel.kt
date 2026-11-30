@@ -99,7 +99,7 @@ class TaskBoardViewModel @Inject constructor(
 
     init {
         viewModelScope.launch {
-            tasks.state.distinctUntilChangedBy { it.lastUpdated }.collect { writes.onListUpdated(it.lastUpdated) }
+            tasks.state.distinctUntilChangedBy { it.session to it.listedAt }.collect { writes.onListUpdated(it.listedAt, it.session) }
         }
         viewModelScope.launch {
             capabilities.current.map { it.identity?.profileId }.distinctUntilChanged().collect { profile ->

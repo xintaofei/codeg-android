@@ -218,4 +218,37 @@ class WorkTaskRepositoryTest {
         advanceTimeBy(120_000); runCurrent()
         assertEquals(4, fired)
     }
+
+    @Test
+    fun `the project list is read again on pull to refresh and on coming back to a board`() = runTest {
+        val h = harness()
+        server.answer("work_task_list", list(1))
+        h.repo.setVisible("board", true)
+        settle(this)
+        assertEquals(1, server.sentTo("list_all_folder_details").size)
+        // An event's refresh keeps the list it has.
+        h.triggers.emit(Unit)
+        advanceTimeBy(WorkTaskRepository.DEBOUNCE_MAX_MS)
+        settle(this)
+        assertEquals(2, server.sentTo("work_task_list").size)
+        assertEquals(1, server.sentTo("list_all_folder_details").size)
+        h.repo.refreshNow()
+        settle(this)
+        assertEquals(2, server.sentTo("list_all_folder_details").size)
+        h.repo.setVisible("board", false)
+        h.repo.setVisible("project tab", true)
+        advanceTimeBy(WorkTaskRepository.DEBOUNCE_MAX_MS)
+        settle(this)
+        assertEquals(3, server.sentTo("list_all_folder_details").size)
+    }
+
+    @Test
+    fun `the list stamps when its request went out`() = runTest {
+        val h = harness()
+        server.answer("work_task_list", list(1))
+        advanceTimeBy(5_000)
+        h.repo.setVisible("board", true)
+        settle(this)
+        assertEquals(5_000L, h.repo.state.value.listedAt)
+    }
 }

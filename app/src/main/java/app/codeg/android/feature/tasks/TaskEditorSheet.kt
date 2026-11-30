@@ -77,14 +77,17 @@ fun TaskEditorSheet(state: TaskEditorState, writes: TaskWrites, folders: List<Fo
                     OutlinedButton(onClick = writes::rebaseEditor, enabled = !state.saving) { Text(stringResource(R.string.board_editor_reload)) }
                 }
             }
-            // Typed text is held here too (seeded from the draft, re-seeded when a template replaces it),
-            // so the field never waits on a round trip through the view model while typing.
+            // Typed text is held here too (seeded from the draft, re-seeded whenever the draft changes other
+            // than by typing — a template, a reload), so the field never waits on a round trip through
+            // the view model. A keystroke shows only once the draft took it, and the fields are locked
+            // while a save or a reload is out, so what they show is always the draft a save sends.
             var title by rememberSaveable(state.revision) { mutableStateOf(draft.title) }
             var description by rememberSaveable(state.revision) { mutableStateOf(draft.description) }
             var baseBranch by rememberSaveable(state.revision) { mutableStateOf(draft.baseBranch) }
             OutlinedTextField(
                 value = title,
-                onValueChange = { v -> title = v; writes.updateDraft { it.withTitle(v) } },
+                onValueChange = { v -> if (writes.updateDraft { it.withTitle(v) }) title = v },
+                enabled = !state.saving,
                 label = { Text(stringResource(R.string.board_editor_title)) },
                 placeholder = { Text(stringResource(R.string.board_editor_title_placeholder)) },
                 isError = state.problem == DraftProblem.TITLE,
@@ -95,7 +98,8 @@ fun TaskEditorSheet(state: TaskEditorState, writes: TaskWrites, folders: List<Fo
             if (draft.descriptionEditable) {
                 OutlinedTextField(
                     value = description,
-                    onValueChange = { v -> description = v; writes.updateDraft { it.withDescription(v) } },
+                    onValueChange = { v -> if (writes.updateDraft { it.withDescription(v) }) description = v },
+                    enabled = !state.saving,
                     label = { Text(stringResource(R.string.board_editor_description)) },
                     placeholder = { Text(stringResource(R.string.board_editor_description_placeholder)) },
                     isError = state.problem == DraftProblem.DESCRIPTION,
@@ -105,15 +109,16 @@ fun TaskEditorSheet(state: TaskEditorState, writes: TaskWrites, folders: List<Fo
                 )
             } else {
                 Labeled(stringResource(R.string.board_editor_description)) {
-                    Text(draft.description, color = colors.textPrimary, maxLines = 8)
+                    Text(draft.description.ifBlank { "—" }, color = colors.textPrimary, maxLines = 8)
                     Note(stringResource(R.string.board_editor_description_locked))
                 }
             }
-            FolderField(draft, folders, state.problem == DraftProblem.FOLDER) { id -> writes.updateDraft { it.withFolder(id) } }
+            FolderField(draft, folders, state.problem, enabled = !state.saving) { id -> writes.updateDraft { it.withFolder(id) } }
             if (draft.baseBranchEditable) {
                 OutlinedTextField(
                     value = baseBranch,
-                    onValueChange = { v -> baseBranch = v; writes.updateDraft { it.withBaseBranch(v) } },
+                    onValueChange = { v -> if (writes.updateDraft { it.withBaseBranch(v) }) baseBranch = v },
+                    enabled = !state.saving,
                     label = { Text(stringResource(R.string.board_editor_base_branch)) },
                     placeholder = { Text(stringResource(R.string.board_editor_base_branch_hint)) },
                     singleLine = true,
@@ -179,15 +184,17 @@ private fun Picker(label: String, value: String, enabled: Boolean, isError: Bool
 }
 
 @Composable
-private fun FolderField(draft: TaskDraft, folders: List<FolderDetail>, missing: Boolean, onPick: (Int) -> Unit) {
+private fun FolderField(draft: TaskDraft, folders: List<FolderDetail>, problem: DraftProblem?, enabled: Boolean, onPick: (Int) -> Unit) {
+    val missing = problem == DraftProblem.FOLDER || problem == DraftProblem.FOLDER_GONE
     val name = folders.firstOrNull { it.id == draft.folderId }?.name
         ?: draft.folderId?.let { "#$it" }
         ?: stringResource(R.string.board_editor_folder_required)
-    Picker(stringResource(R.string.board_editor_project), name, enabled = draft.folderEditable, isError = missing) { close ->
+    Picker(stringResource(R.string.board_editor_project), name, enabled = draft.folderEditable && enabled, isError = missing) { close ->
         folders.forEach { f ->
             DropdownMenuItem(text = { Text(f.name) }, onClick = { close(); onPick(f.id) })
         }
     }
+    if (problem == DraftProblem.FOLDER_GONE) Text(stringResource(R.string.board_editor_folder_gone), color = CodegTheme.colors.danger, fontSize = 12.sp)
     if (!draft.folderEditable) Note(stringResource(R.string.board_editor_folder_locked))
 }
 
@@ -202,7 +209,7 @@ private fun AgentField(state: TaskEditorState, onPick: (AgentChoice) -> Unit) {
         AgentChoice.Inherit -> stringResource(R.string.board_editor_agent_inherit)
         is AgentChoice.Agent -> agentName(a.wire, state)
     }
-    Picker(stringResource(R.string.board_editor_agent), label, enabled = !locked) { close ->
+    Picker(stringResource(R.string.board_editor_agent), label, enabled = !locked && !state.saving) { close ->
         DropdownMenuItem(text = { Text(stringResource(R.string.board_editor_agent_inherit)) }, onClick = { close(); onPick(AgentChoice.Inherit) })
         agents.forEach { a ->
             DropdownMenuItem(
@@ -221,7 +228,7 @@ private fun agentName(wire: String, state: TaskEditorState): String =
 private fun Templates(state: TaskEditorState, onLoad: () -> Unit, onApply: (app.codeg.android.core.model.WorkTaskTemplate) -> Unit) {
     val colors = CodegTheme.colors
     var shown by rememberSaveable { mutableStateOf(false) }
-    TextButton(onClick = { shown = !shown; if (shown && state.templates == null) onLoad() }) { Text(stringResource(R.string.board_editor_templates)) }
+    TextButton(onClick = { shown = !shown; if (shown && state.templates == null) onLoad() }, enabled = !state.saving) { Text(stringResource(R.string.board_editor_templates)) }
     if (!shown) return
     when {
         state.templatesLoading && state.templates == null -> CircularProgressIndicator(Modifier.heightIn(max = 20.dp), strokeWidth = 2.dp)
@@ -229,7 +236,7 @@ private fun Templates(state: TaskEditorState, onLoad: () -> Unit, onApply: (app.
         else -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             state.templates.forEach { t ->
                 Column(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { onApply(t); shown = false }.padding(8.dp),
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable(enabled = !state.saving) { onApply(t); shown = false }.padding(8.dp),
                 ) {
                     Text(t.name.ifBlank { t.title }, color = colors.textPrimary, fontWeight = FontWeight.Medium)
                     if (t.displayText.isNotBlank()) Text(t.displayText, color = colors.textSecondary, fontSize = 12.sp, maxLines = 2)

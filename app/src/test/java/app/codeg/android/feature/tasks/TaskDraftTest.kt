@@ -174,4 +174,34 @@ class TaskDraftTest {
         assertFalse(TaskDraft.forEdit(opened).baseBranchEditable)
         assertTrue(TaskDraft.forEdit(WorkTaskFixtures.v046).baseBranchEditable)
     }
+
+    private val imageOnly = JsonArray(listOf(JsonObject(mapOf("type" to JsonPrimitive("image"), "uri" to JsonPrimitive("upload://1")))))
+
+    @Test
+    fun `an attachment-only task can be edited, its blocks kept`() {
+        val shot = opened.copy(config = JsonObject(opened.config + ("prompt_blocks" to imageOnly) + ("display_text" to JsonPrimitive(""))))
+        val draft = TaskDraft.forEdit(shot).withTitle("Renamed")
+        assertNull(draft.problem())
+        val body = draft.updateBody(shot, selectionFlags = true)
+        assertEquals(imageOnly, body.draft.config["prompt_blocks"])
+        // Plain text blanked by hand is still no brief.
+        assertEquals(DraftProblem.DESCRIPTION, TaskDraft.forEdit(opened).withDescription("  ").problem())
+    }
+
+    @Test
+    fun `reload after a conflict rebuilds on the fresh row - a description that gained an attachment is left alone`() {
+        val draft = TaskDraft.forEdit(opened).withTitle("Phone title").withDescription("phone text")
+        val fresh = opened.copy(title = "Desktop title", config = JsonObject(opened.config + ("prompt_blocks" to imageOnly)))
+        val rebased = draft.rebasedOn(fresh)
+        assertEquals(fresh, rebased.original)
+        assertFalse(rebased.descriptionEditable)
+        assertFalse(DraftField.DESCRIPTION in rebased.touched)
+        assertEquals("Phone title", rebased.title)
+        val body = rebased.updateBody(fresh, selectionFlags = true)
+        assertEquals(imageOnly, body.draft.config["prompt_blocks"])
+        assertEquals("Phone title", body.draft.title)
+        // A description still plain text keeps the phone's edit.
+        val plain = opened.copy(title = "Desktop title")
+        assertEquals(JsonPrimitive("phone text"), draft.rebasedOn(plain).updateBody(plain, selectionFlags = true).draft.config["display_text"])
+    }
 }

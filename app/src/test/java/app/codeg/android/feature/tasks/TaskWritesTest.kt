@@ -43,12 +43,15 @@ class TaskWritesTest {
 
     private class Harness(val caps: PanelCaps, val writes: TaskWrites, val notices: MutableList<TaskNotice>, val nav: MutableList<TaskNavigation>)
 
+    /** The writes' clock (ms), moved by hand. */
+    private var clock = 1_000L
+
     private fun TestScope.harness(version: String?, beforeSend: suspend (TaskAction) -> Unit = {}): Harness {
         val conn = panelConn()
         val caps = PanelCaps(this, conn)
         if (version != null) caps.health.answer(conn, version)
         runCurrent()
-        val writes = TaskWrites(backgroundScope, caps.caps, server::clientFor, { written++ }, beforeSend)
+        val writes = TaskWrites(backgroundScope, caps.caps, server::clientFor, { written++ }, beforeSend, clock = { clock })
         val notices = mutableListOf<TaskNotice>()
         val nav = mutableListOf<TaskNavigation>()
         backgroundScope.launch { writes.notices.collect { notices += it } }
@@ -245,6 +248,79 @@ class TaskWritesTest {
         assertTrue(server.sentTo("work_task_update").single().body.contains("\"title\":\"Phone title\""))
     }
 
+    @Test
+    fun `typing is refused while a save is out, and a retry sends exactly what is shown`() = runTest {
+        val h = harness("0.50.1")
+        val gate = CompletableDeferred<Unit>().also { server.gates["work_task_update"] = it }
+        server.answer("work_task_get", json(editable))
+        server.answer("acp_list_agents", "[]")
+        server.answer("work_task_update", null, json(editable))
+        h.writes.openEdit(editable)
+        settle(this)
+        assertTrue(h.writes.updateDraft { it.withTitle("First") })
+        h.writes.saveEditor()
+        settle(this)
+        assertTrue(h.writes.editor.value!!.saving)
+        assertFalse(h.writes.updateDraft { it.withTitle("Typed while saving") })
+        assertEquals("First", h.writes.editor.value!!.draft.title)
+        gate.complete(Unit)
+        settle(this)
+        // The save failed (a 500): the draft is as shown, and editable again.
+        assertFalse(h.writes.editor.value!!.saving)
+        assertTrue(h.writes.updateDraft { it.withTitle("Second") })
+        h.writes.saveEditor()
+        settle(this)
+        assertTrue(server.sentTo("work_task_update").last().body.contains("\"title\":\"Second\""))
+    }
+
+    @Test
+    fun `a draft survives a lapse in the version check and saves on the session that follows`() = runTest {
+        val h = harness("0.50.1")
+        server.answer("work_task_get", json(editable))
+        server.answer("acp_list_agents", "[]")
+        server.answer("work_task_update", json(editable))
+        h.writes.openEdit(editable)
+        settle(this)
+        h.writes.updateDraft { it.withTitle("Kept") }
+        val first = h.caps.caps.current.value.session
+        // `/health` fails once (a new session, version unknown), then answers again (another one).
+        h.caps.health.down = true
+        h.caps.rechecks.emit(Unit)
+        settle(this)
+        h.writes.saveEditor()
+        settle(this)
+        assertTrue(server.sentTo("work_task_update").isEmpty())
+        assertTrue(h.writes.editor.value!!.error is FeatureUnavailableException)
+        h.caps.health.down = false
+        h.caps.rechecks.emit(Unit)
+        settle(this)
+        assertTrue(h.caps.caps.current.value.session > first)
+        assertEquals("Kept", h.writes.editor.value!!.draft.title)
+        h.writes.saveEditor()
+        settle(this)
+        assertTrue(server.sentTo("work_task_update").single().body.contains("\"title\":\"Kept\""))
+        assertNull(h.writes.editor.value)
+    }
+
+    @Test
+    fun `a new to-do aimed at a project that is gone is not created`() = runTest {
+        val h = harness("0.50.1")
+        server.answer("list_all_folder_details", """[{"id":5,"name":"other","path":"/o","kind":"regular"}]""")
+        server.answer("acp_list_agents", "[]")
+        h.writes.openNew(3)
+        settle(this)
+        h.writes.updateDraft { it.withTitle("T").withDescription("D") }
+        h.writes.saveEditor()
+        settle(this)
+        assertTrue(server.sentTo("work_task_create").isEmpty())
+        assertEquals(DraftProblem.FOLDER_GONE, h.writes.editor.value!!.problem)
+        server.answer("work_task_create", json(todo(9, folder = 5)))
+        h.writes.updateDraft { it.withFolder(5) }
+        h.writes.saveEditor()
+        settle(this)
+        assertTrue(server.sentTo("work_task_create").single().body.contains("\"folder_id\":5"))
+    }
+
     // endregion
 
     // region Delete, start, conversation
@@ -261,8 +337,98 @@ class TaskWritesTest {
         assertEquals("""{"id":42,"deleteWorktree":false}""", server.sentTo("work_task_delete").single().body)
         assertTrue(42 in h.writes.pending.value)
         assertEquals(listOf<TaskNavigation>(TaskNavigation.Deleted(42)), h.nav)
-        h.writes.onListUpdated(Instant.now().plusSeconds(1))
+        val session = h.caps.caps.current.value.session
+        // A read issued before the ack does not settle it; one issued after it does.
+        h.writes.onListUpdated(clock - 1, session)
+        assertTrue(42 in h.writes.pending.value)
+        h.writes.onListUpdated(clock, session)
         assertFalse(42 in h.writes.pending.value)
+    }
+
+    @Test
+    fun `a write's pending mark settles on a read issued after it, in its own session only`() = runTest {
+        // The detail page's case: its actions stay off while the mark is up.
+        val h = harness("0.50.1")
+        val todo = running(0).copy(status = WorkTaskStatus.Todo)
+        server.answer("work_task_get", json(todo))
+        server.answer("work_task_start", "null")
+        h.writes.start(todo)
+        settle(this)
+        assertTrue(42 in h.writes.pending.value)
+        val session = h.caps.caps.current.value.session
+        clock += 10
+        h.writes.onListUpdated(clock, session)
+        assertFalse(42 in h.writes.pending.value)
+        // A mark left from another session is dropped by the next read, whatever its time.
+        h.writes.start(todo)
+        settle(this)
+        assertTrue(42 in h.writes.pending.value)
+        h.writes.onListUpdated(0, session + 1)
+        assertFalse(42 in h.writes.pending.value)
+    }
+
+    // endregion
+
+    // region Reorder, moved to-dos
+
+    private fun todo(id: Int, folder: Int = 3) = WorkTask(id = id, folderId = folder, title = "T$id", status = WorkTaskStatus.Todo, updatedAt = Instant.parse("2026-11-29T03:00:00Z"))
+
+    private fun list(vararg t: WorkTask) = CodegJson.response.encodeToString(kotlinx.serialization.builtins.ListSerializer(WorkTask.serializer()), t.toList())
+
+    @Test
+    fun `a reorder re-lists the folder and sends only over the column as shown`() = runTest {
+        val h = harness("0.50.1")
+        val column = listOf(todo(1), todo(2), todo(3))
+        server.answer("work_task_list", list(*column.toTypedArray()))
+        server.answer("work_task_reorder", "null")
+        h.writes.move(column[1], -1, column)
+        settle(this)
+        assertEquals("""{"folderId":3}""", server.sentTo("work_task_list").single().body)
+        assertEquals("""{"folderId":3,"orderedIds":[2,1,3]}""", server.sentTo("work_task_reorder").single().body)
+    }
+
+    @Test
+    fun `a reorder whose column changed since - a task left it - is not sent, the board is read again`() = runTest {
+        val h = harness("0.50.1")
+        val column = listOf(todo(1), todo(2), todo(3))
+        server.answer("work_task_list", list(todo(1), todo(2).copy(status = WorkTaskStatus.Preparing, runSeq = 1), todo(3)))
+        val before = written
+        h.writes.move(column[0], 1, column)
+        settle(this)
+        assertTrue(server.sentTo("work_task_reorder").isEmpty())
+        assertEquals(listOf<TaskNotice>(TaskNotice.ChangedElsewhere), h.notices)
+        assertTrue(written > before)
+        assertTrue(h.writes.pending.value.isEmpty())
+    }
+
+    @Test
+    fun `start, schedule and delete stop on a to-do moved to another project meanwhile`() = runTest {
+        val h = harness("0.50.1")
+        val shown = todo(42)
+        server.answer("work_task_get", json(shown.copy(folderId = 4)))
+        h.writes.start(shown)
+        settle(this)
+        h.writes.requestSchedule(shown)
+        h.writes.editDialog { (it as TaskDialog.Schedule).copy(at = Instant.parse("2026-12-01T09:00:00Z")) }
+        h.writes.confirmDialog()
+        settle(this)
+        h.writes.requestDelete(shown)
+        h.writes.confirmDialog()
+        settle(this)
+        assertTrue(server.sentTo("work_task_start").isEmpty())
+        assertTrue(server.sentTo("work_task_schedule").isEmpty())
+        assertTrue(server.sentTo("work_task_delete").isEmpty())
+        assertEquals(3, h.notices.count { it == TaskNotice.ChangedElsewhere })
+    }
+
+    @Test
+    fun `start stops on a to-do planned for later meanwhile`() = runTest {
+        val h = harness("0.50.1")
+        val shown = todo(42)
+        server.answer("work_task_get", json(shown.copy(scheduledAt = Instant.parse("2026-12-01T09:00:00Z"))))
+        h.writes.start(shown)
+        settle(this)
+        assertTrue(server.sentTo("work_task_start").isEmpty())
     }
 
     @Test

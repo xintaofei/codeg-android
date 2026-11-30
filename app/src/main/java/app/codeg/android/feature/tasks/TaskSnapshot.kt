@@ -33,13 +33,15 @@ fun snapshotFieldsFor(action: TaskAction): Set<TaskSnapshotField> = when (action
     TaskAction.DEFER, TaskAction.UNDEFER -> RUN_AND_STATUS
     TaskAction.ARCHIVE, TaskAction.UNARCHIVE -> RUN_AND_STATUS + TaskSnapshotField.ARCHIVED
     TaskAction.REMOVE_WORKTREE, TaskAction.RETRY_CLEANUP -> RUN_AND_STATUS + WORKTREE
-    // A start of a to-do that was claimed, scheduled away or ran meanwhile is not what was asked.
-    TaskAction.START -> RUN_AND_STATUS
-    // A plan over one set elsewhere since would replace it unseen.
-    TaskAction.SCHEDULE -> RUN_AND_STATUS + TaskSnapshotField.SCHEDULED_AT
+    // A start of a to-do that was claimed, planned for later, or moved to another project meanwhile
+    // (the desktop moves a pristine to-do without touching its status, round or worktree) is not
+    // what was asked.
+    TaskAction.START -> RUN_AND_STATUS + TaskSnapshotField.FOLDER_ID + TaskSnapshotField.SCHEDULED_AT
+    // A plan over one set elsewhere since would replace it unseen; nor is it this project's any more once moved.
+    TaskAction.SCHEDULE -> RUN_AND_STATUS + TaskSnapshotField.SCHEDULED_AT + TaskSnapshotField.FOLDER_ID
     // A delete cancels an active run first, and its "also delete the worktree" was asked about
-    // the worktree shown.
-    TaskAction.DELETE -> RUN_AND_STATUS + WORKTREE
+    // the worktree shown — of the task in the project shown.
+    TaskAction.DELETE -> RUN_AND_STATUS + WORKTREE + TaskSnapshotField.FOLDER_ID
     // An edit is merged field by field instead (`TaskDraft`); its run and status still gate it.
     TaskAction.EDIT -> RUN_AND_STATUS
     TaskAction.STOP_WAITING -> RUN_AND_STATUS

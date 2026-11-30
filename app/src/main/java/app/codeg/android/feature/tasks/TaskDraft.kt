@@ -82,12 +82,42 @@ data class TaskDraft(
         )
     }
 
+    /**
+     * Whether what the task would run with says anything: typed text, or the blocks it keeps —
+     * a template's, or the task's own (a brief that is only a screenshot is still a brief, as the
+     * desktop says) while its description is not being replaced.
+     */
+    private fun hasPrompt(): Boolean {
+        if (description.isNotBlank()) return true
+        if (!templateBlocks.isNullOrEmpty()) return true
+        val stored = original?.promptBlocks
+        return DraftField.DESCRIPTION !in touched && !stored.isNullOrEmpty() && !isPlainTextBlocks(stored)
+    }
+
     /** Why it cannot be saved, or null. */
     fun problem(): DraftProblem? = when {
         title.isBlank() -> DraftProblem.TITLE
-        description.isBlank() && templateBlocks == null -> DraftProblem.DESCRIPTION
+        !hasPrompt() -> DraftProblem.DESCRIPTION
         folderId == null -> DraftProblem.FOLDER
         else -> null
+    }
+
+    /**
+     * This draft rebuilt on [fresh] (the row re-read after a conflict): the editor starts over from
+     * it, and only the changes to fields still editable there carry over. A description that now
+     * holds attachments or references is left as the server has it, so a save cannot replace the
+     * desktop's new blocks with this draft's plain text.
+     */
+    fun rebasedOn(fresh: WorkTask, selectionReplacesConversation: Boolean = false): TaskDraft {
+        var next = forEdit(fresh)
+        if (DraftField.TITLE in touched) next = next.withTitle(title)
+        if (DraftField.DESCRIPTION in touched && next.descriptionEditable) {
+            next = next.withDescription(description).copy(templateBlocks = templateBlocks)
+        }
+        if (DraftField.FOLDER in touched && next.folderEditable) folderId?.let { next = next.withFolder(it) }
+        if (DraftField.BASE_BRANCH in touched && next.baseBranchEditable) next = next.withBaseBranch(baseBranch)
+        if (DraftField.AGENT in touched && !next.agentLocked(selectionReplacesConversation)) next = next.withAgent(agent)
+        return next
     }
 
     /** `work_task_create`'s draft. An inherited agent travels as `agent_type: null` (the server freezes it). */
@@ -219,4 +249,11 @@ data class TaskDraft(
 }
 
 /** Why a draft cannot be saved. */
-enum class DraftProblem { TITLE, DESCRIPTION, FOLDER }
+enum class DraftProblem {
+    TITLE,
+    DESCRIPTION,
+    FOLDER,
+
+    /** The picked project is no longer a live project folder on the server. */
+    FOLDER_GONE,
+}

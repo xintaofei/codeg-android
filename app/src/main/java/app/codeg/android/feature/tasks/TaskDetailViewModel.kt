@@ -106,6 +106,9 @@ class TaskDetailViewModel @Inject constructor(
             }
         }
         viewModelScope.launch {
+            tasks.state.distinctUntilChangedBy { it.session to it.listedAt }.collect { writes.onListUpdated(it.listedAt, it.session) }
+        }
+        viewModelScope.launch {
             tasks.deletions.filter { it == taskId }.collect { detail.update { it.copy(deleted = true) } }
         }
         viewModelScope.launch {
@@ -134,6 +137,8 @@ class TaskDetailViewModel @Inject constructor(
         val snap = session ?: capabilities.snapshot() ?: return
         if (detail.value.deleted) return
         loadJob?.cancel()
+        // Stamped before it goes out: a write acknowledged before this read is settled by its answer.
+        val issuedAt = writes.now()
         loadJob = viewModelScope.launch {
             val client = servers.client(snap.connection)
             try {
@@ -145,6 +150,7 @@ class TaskDetailViewModel @Inject constructor(
                 }
                 if (!isLive(snap)) return@launch
                 detail.update { it.copy(task = task, events = events ?: it.events, files = files ?: it.files, loading = false, error = null) }
+                writes.onListUpdated(issuedAt, snap.capabilities.session)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

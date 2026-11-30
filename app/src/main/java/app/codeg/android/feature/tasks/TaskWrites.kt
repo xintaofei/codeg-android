@@ -7,6 +7,7 @@ import app.codeg.android.core.data.FeatureUnavailableException
 import app.codeg.android.core.data.ServerCapabilities
 import app.codeg.android.core.data.ServerConnection
 import app.codeg.android.core.data.ServerFeature
+import app.codeg.android.core.data.VersionStatus
 import app.codeg.android.core.model.AcpAgentInfo
 import app.codeg.android.core.model.WorkTask
 import app.codeg.android.core.model.WorkTaskCancelBody
@@ -119,8 +120,14 @@ class TaskWrites(
     private val onWritten: () -> Unit,
     /** Test hook: runs after the re-read compared clean, right before the request. */
     private val beforeSend: suspend (TaskAction) -> Unit = {},
+    /** Milliseconds; the same clock the board stamps its list requests with. */
+    private val clock: () -> Long = System::currentTimeMillis,
 ) {
-    private class Bound<T : Any>(val value: T, val snapshot: CapabilitySnapshot)
+    /** One open dialog or editor: what it holds, the session it is bound to, and which one it is
+     *  ([id] survives a rebind to a newer session of the same connection). */
+    private class Bound<T : Any>(val value: T, val snapshot: CapabilitySnapshot, val id: Long = 0)
+
+    private var editorSeq = 0L
 
     private val boundDialog = MutableStateFlow<Bound<TaskDialog>?>(null)
     private val _dialog = MutableStateFlow<TaskDialog?>(null)
@@ -131,8 +138,10 @@ class TaskWrites(
     val editor: StateFlow<TaskEditorState?> = _editor.asStateFlow()
 
     private val inFlight = MutableStateFlow<Set<Int>>(emptySet())
-    /** Acknowledged writes waiting for a list newer than the ack. */
-    private val acked = MutableStateFlow<Map<Int, Instant>>(emptyMap())
+    /** Acknowledged writes waiting for a read issued after the ack: when ([Ack.at]) and in which session. */
+    private val acked = MutableStateFlow<Map<Int, Ack>>(emptyMap())
+
+    private data class Ack(val at: Long, val session: Long)
     private val _pending = MutableStateFlow<Set<Int>>(emptySet())
 
     /** Tasks with a write out, or acknowledged and not yet seen in a fresh list. */
@@ -151,7 +160,14 @@ class TaskWrites(
                     if (open.snapshot.capabilities.session != now.session || open.snapshot.identity != now.identity) closeDialog()
                 }
                 boundEditor.value?.let { open ->
-                    if (open.snapshot.identity != now.identity) closeEditor()
+                    when {
+                        open.snapshot.identity != now.identity -> closeEditor()
+                        // The same connection with its version confirmed again after a lapse (a
+                        // `/health` failure, a reconnect): keep the draft, re-check its target on
+                        // the new session and bind it there — or every save would fail for good.
+                        open.snapshot.capabilities.session != now.session &&
+                            now.status is VersionStatus.Known && !now.reconfirming -> rebindEditor(open.id)
+                    }
                 }
             }
         }
@@ -178,17 +194,24 @@ class TaskWrites(
         republishPending()
     }
 
-    private fun markAcked(id: Int) {
-        acked.update { it + (id to Instant.now()) }
+    private fun markAcked(id: Int, snap: CapabilitySnapshot) {
+        acked.update { it + (id to Ack(clock(), snap.capabilities.session)) }
         republishPending()
     }
 
-    /** The board read its rows again ([at] = when): writes acknowledged before it are settled. */
-    fun onListUpdated(at: Instant?) {
-        if (at == null) return
-        acked.update { m -> m.filterValues { it.isAfter(at) } }
+    /**
+     * A read of the rows came back for server session [session], issued at [issuedAt] (the
+     * [clock]'s milliseconds): every write acknowledged at or before that is settled — its row
+     * now shows what the server did. A mark from another session is dropped; those rows are gone.
+     */
+    fun onListUpdated(issuedAt: Long?, session: Long) {
+        if (issuedAt == null) return
+        acked.update { m -> m.filterValues { it.session == session && it.at > issuedAt } }
         republishPending()
     }
+
+    /** The clock reads are stamped with (for a caller that reads the rows itself). */
+    fun now(): Long = clock()
 
     private fun republishPending() {
         _pending.value = inFlight.value + acked.value.keys
@@ -305,13 +328,26 @@ class TaskWrites(
             ids.forEach { markInFlight(it, true) }
             try {
                 ensureLive(snap)
-                capabilities.gatedWrite(ServerFeature.WORK_TASKS, snap) {
-                    clientFor(snap.connection).workTaskReorder(task.folderId, ids)
+                gate(snap)
+                val client = clientFor(snap.connection)
+                // The server renumbers exactly the rows it is given — one that left the column
+                // meanwhile too — so the column is read again and must still be the one shown.
+                val fresh = client.workTaskList(task.folderId)
+                ensureLive(snap)
+                if (!sameTodoColumn(todoColumn.filter { it.folderId == task.folderId }, fresh, task.folderId)) {
+                    throw TaskChangedElsewhereException(setOf(TaskSnapshotField.RUN_SEQ, TaskSnapshotField.STATUS))
                 }
-                ids.forEach(::markAcked)
+                beforeSend(TaskAction.EDIT)
+                capabilities.gatedWrite(ServerFeature.WORK_TASKS, snap) { client.workTaskReorder(task.folderId, ids) }
+                ids.forEach { markAcked(it, snap) }
                 onWritten()
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: TaskChangedElsewhereException) {
+                if (isLive(snap)) {
+                    _notices.tryEmit(TaskNotice.ChangedElsewhere)
+                    onWritten()
+                }
             } catch (e: Exception) {
                 if (isLive(snap)) _notices.tryEmit(TaskNotice.Failed(e))
             } finally {
@@ -341,7 +377,7 @@ class TaskWrites(
             if (changed.isNotEmpty()) throw TaskChangedElsewhereException(changed)
             beforeSend(action)
             capabilities.gatedWrite(ServerFeature.WORK_TASKS, snap) { send(client, fresh) }
-            markAcked(shown.id)
+            markAcked(shown.id, snap)
             onWritten()
             return true
         } catch (e: CancellationException) {
@@ -417,31 +453,65 @@ class TaskWrites(
 
     fun openEdit(task: WorkTask) {
         val snap = capabilities.snapshot() ?: return
-        bindEditor(TaskEditorState(TaskDraft.forEdit(task)), snap)
+        val id = bindEditor(TaskEditorState(TaskDraft.forEdit(task)), snap)
         loadAgents()
         // The row as the server has it now: whether its agent is unlocked (a legacy replacement).
         scope.launch {
             val fresh = runCatching { clientFor(snap.connection).workTaskGet(task.id) }.getOrNull() ?: return@launch
-            editEditor(snap) { it.copy(replacesConversation = fresh.conversationSelection?.replacesConversation == true) }
+            editEditor(id) { it.copy(replacesConversation = fresh.conversationSelection?.replacesConversation == true) }
         }
     }
 
-    private fun bindEditor(state: TaskEditorState, snap: CapabilitySnapshot) {
-        boundEditor.value = Bound(state, snap)
+    private fun bindEditor(state: TaskEditorState, snap: CapabilitySnapshot): Long {
+        editorSeq += 1
+        boundEditor.value = Bound(state, snap, editorSeq)
         _editor.value = state
+        return editorSeq
     }
 
-    private fun editEditor(snap: CapabilitySnapshot? = null, transform: (TaskEditorState) -> TaskEditorState) {
+    /** Change the open editor — only editor [id] when given (a late answer for a closed one is dropped). */
+    private fun editEditor(id: Long? = null, transform: (TaskEditorState) -> TaskEditorState) {
         val open = boundEditor.value ?: return
-        if (snap != null && open.snapshot !== snap) return
+        if (id != null && open.id != id) return
         val next = transform(open.value)
-        boundEditor.value = Bound(next, open.snapshot)
+        boundEditor.value = Bound(next, open.snapshot, open.id)
         _editor.value = next
     }
 
-    /** Change the draft (typing, picking) — kept while a save is out, so nothing typed is lost. */
-    fun updateDraft(transform: (TaskDraft) -> TaskDraft) = editEditor { s ->
-        if (s.saving) s else s.copy(draft = transform(s.draft), problem = null)
+    /**
+     * Change the draft (typing, picking). Refused — false, nothing changes — while a save or a
+     * reload is out: the fields are locked then, and what they show is always the draft a save sends.
+     */
+    fun updateDraft(transform: (TaskDraft) -> TaskDraft): Boolean {
+        val open = boundEditor.value ?: return false
+        if (open.value.saving) return false
+        editEditor(open.id) { s -> s.copy(draft = transform(s.draft), problem = null) }
+        return true
+    }
+
+    /**
+     * Bind the open editor to the session now current (same connection), after checking its
+     * target there: the task it edits must still exist. The draft itself is kept as typed.
+     */
+    private fun rebindEditor(id: Long) {
+        val open = boundEditor.value?.takeIf { it.id == id } ?: return
+        val snap = capabilities.snapshot() ?: return
+        if (snap.identity != open.snapshot.identity) return
+        val original = open.value.draft.original
+        scope.launch {
+            val problem: Throwable? = if (original == null) null else try {
+                clientFor(snap.connection).workTaskGet(original.id)
+                null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                e
+            }
+            val now = boundEditor.value?.takeIf { it.id == id } ?: return@launch
+            if (!isLive(snap)) return@launch
+            boundEditor.value = Bound(now.value.copy(error = problem ?: now.value.error.takeUnless { it is ConnectionChangedException }), snap, id)
+            _editor.value = boundEditor.value?.value
+        }
     }
 
     fun closeEditor() {
@@ -459,7 +529,7 @@ class TaskWrites(
         val open = boundEditor.value ?: return
         scope.launch {
             val agents = runCatching { clientFor(open.snapshot.connection).acpListAgents() }.getOrNull() ?: return@launch
-            editEditor(open.snapshot) { it.copy(agents = agents.filter { a -> a.enabled }) }
+            editEditor(open.id) { it.copy(agents = agents.filter { a -> a.enabled }) }
         }
     }
 
@@ -469,13 +539,13 @@ class TaskWrites(
         editEditor { it.copy(templatesLoading = true) }
         scope.launch {
             val list = runCatching { clientFor(open.snapshot.connection).workTaskTemplateList() }
-            editEditor(open.snapshot) { s ->
+            editEditor(open.id) { s ->
                 s.copy(templatesLoading = false, templates = list.getOrNull() ?: s.templates, error = list.exceptionOrNull() ?: s.error)
             }
         }
     }
 
-    fun applyTemplate(template: WorkTaskTemplate) = editEditor { s ->
+    fun applyTemplate(template: WorkTaskTemplate) = editEditor(boundEditor.value?.id) { s ->
         if (s.saving) s else s.copy(draft = s.draft.withTemplate(template), problem = null, revision = s.revision + 1)
     }
 
@@ -491,13 +561,26 @@ class TaskWrites(
         state.draft.problem()?.let { p -> return editEditor { it.copy(problem = p) } }
         editEditor { it.copy(saving = true, error = null, problem = null) }
         val snap = open.snapshot
+        val id = open.id
         val draft = state.draft
         scope.launch {
             try {
-                ensureLive(snap)
+                // The version first (a lapse is "not confirmed yet", and the editor is rebound
+                // when it comes back), then the session this editor is bound to.
                 gate(snap)
+                ensureLive(snap)
                 val client = clientFor(snap.connection)
                 val original = draft.original
+                // A destination picked from a list read earlier: it must still be a live project.
+                if (original == null || DraftField.FOLDER in draft.touched) {
+                    val live = projectFolders(client.listFolders()).map { it.id }
+                    ensureLive(snap)
+                    if (draft.folderId !in live) {
+                        editEditor(id) { it.copy(saving = false, problem = DraftProblem.FOLDER_GONE) }
+                        onWritten()
+                        return@launch
+                    }
+                }
                 if (original == null) {
                     val created = capabilities.gatedWrite(ServerFeature.WORK_TASKS, snap) { client.workTaskCreate(draft.createBody()) }
                     closeEditor()
@@ -517,12 +600,12 @@ class TaskWrites(
                 beforeSend(TaskAction.EDIT)
                 capabilities.gatedWrite(ServerFeature.WORK_TASKS, snap) { client.workTaskUpdate(body) }
                 closeEditor()
-                markAcked(original.id)
+                markAcked(original.id, snap)
                 onWritten()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                editEditor(snap) { it.copy(saving = false, error = e) }
+                editEditor(id) { it.copy(saving = false, error = e) }
                 if (e is TaskChangedElsewhereException) onWritten()
             }
         }
@@ -536,12 +619,22 @@ class TaskWrites(
         val open = boundEditor.value ?: return
         val original = open.value.draft.original ?: return
         if (open.value.saving) return
-        editEditor { it.copy(saving = true) }
+        editEditor(open.id) { it.copy(saving = true) }
         scope.launch {
             val fresh = runCatching { clientFor(open.snapshot.connection).workTaskGet(original.id) }
-            editEditor(open.snapshot) { s ->
+            editEditor(open.id) { s ->
                 fresh.fold(
-                    onSuccess = { row -> s.copy(saving = false, error = null, draft = s.draft.copy(original = row), replacesConversation = row.conversationSelection?.replacesConversation == true) },
+                    onSuccess = { row ->
+                        val replaces = row.conversationSelection?.replacesConversation == true
+                        s.copy(
+                            saving = false,
+                            error = null,
+                            // Rebuilt from the row as it is now; only edits to fields still editable on it carry over.
+                            draft = s.draft.rebasedOn(row, replaces),
+                            replacesConversation = replaces,
+                            revision = s.revision + 1,
+                        )
+                    },
                     onFailure = { e -> s.copy(saving = false, error = e) },
                 )
             }
