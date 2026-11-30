@@ -68,16 +68,33 @@ sealed interface McpInputProblem {
 
     /** The definition being edited changed elsewhere since the editor opened. */
     /** [observed]: the entries the warning was raised on — what "Keep my version" accepts. */
-    data class Drift(val drift: McpDrift, val observed: Map<McpRowKey, List<McpEntry>> = emptyMap()) : McpInputProblem
+    data class Drift(
+        val drift: McpDrift,
+        val observed: Map<McpRowKey, List<McpEntry>> = emptyMap(),
+        val observedPins: Map<String, McpPin> = emptyMap(),
+    ) : McpInputProblem
 
     /** The entries these agents hold under the key changed since the dialog opened — one
      *  added, removed or redefined elsewhere: writing over them needs the user's say-so. */
-    data class Conflict(val agents: List<String>, val observed: Map<McpRowKey, List<McpEntry>> = emptyMap()) : McpInputProblem
+    data class Conflict(
+        val agents: List<String>,
+        val observed: Map<McpRowKey, List<McpEntry>> = emptyMap(),
+        /** These agents' files as the warning saw them (basis and every entry). */
+        val observedPins: Map<String, McpPin> = emptyMap(),
+        /** The file changed in a way the inventory does not show — its hash moved, every entry
+         *  the page can see stayed (a shadowed `[mcp.servers.<key>]` beside `[mcp_servers.<key>]`,
+         *  say, which a remove would delete too). */
+        val hidden: Boolean = false,
+    ) : McpInputProblem
 
     /** The engine read the JSON, but not as written ([issues], e.g. `invalid_headers`):
      *  [definition] is what would be written. Needs fixing, or an explicit "use it as read". */
     data class Lossy(val issues: List<McpIssue>, val definition: JsonObject, val json: String) : McpInputProblem
 }
+
+/** One agent's config file as a dialog decided on it: its basis (hash) and every entry the
+ *  inventory listed in it. A destructive op is pinned to it ([McpInputProblem.Conflict.hidden]). */
+data class McpPin(val basis: String?, val entries: List<McpEntry>)
 
 /** What the user put into a dialog — kept by the screen as a draft, handed over to review. */
 sealed interface McpDialogInput {
@@ -125,6 +142,9 @@ sealed interface McpDialog {
      *  place of the [baseline]'s. Everything else is still compared with the baseline. */
     val accepted: Map<McpRowKey, List<McpEntry>>
 
+    /** Per agent, the file the user accepted at a warning — in place of the [baseline]'s. */
+    val pinned: Map<String, McpPin>
+
     /** Add ([create]) or edit one definition of [key]. An edit applies by default to the agents
      *  holding that definition ([snapshot]: agent → fingerprint, what it opened on). */
     data class Editor(
@@ -137,6 +157,7 @@ sealed interface McpDialog {
         val snapshot: Map<String, String>,
         override val baseline: McpModel? = null,
         override val accepted: Map<McpRowKey, List<McpEntry>> = emptyMap(),
+        override val pinned: Map<String, McpPin> = emptyMap(),
         override val flow: McpFlow = McpFlow(),
     ) : McpDialog
 
@@ -147,6 +168,7 @@ sealed interface McpDialog {
         val parseFailure: Throwable? = null,
         override val baseline: McpModel? = null,
         override val accepted: Map<McpRowKey, List<McpEntry>> = emptyMap(),
+        override val pinned: Map<String, McpPin> = emptyMap(),
         override val flow: McpFlow = McpFlow(),
     ) : McpDialog
 
@@ -154,6 +176,7 @@ sealed interface McpDialog {
         // A rename keeps every definition as it is; nothing to compare.
         override val baseline: McpModel? get() = null
         override val accepted: Map<McpRowKey, List<McpEntry>> get() = emptyMap()
+        override val pinned: Map<String, McpPin> get() = emptyMap()
     }
 
     /** [holders]: the agents it can be removed from now (all ticked at first). */
@@ -163,6 +186,7 @@ sealed interface McpDialog {
         val holders: List<String>,
         override val baseline: McpModel? = null,
         override val accepted: Map<McpRowKey, List<McpEntry>> = emptyMap(),
+        override val pinned: Map<String, McpPin> = emptyMap(),
         override val flow: McpFlow = McpFlow(),
     ) : McpDialog
 }
@@ -441,6 +465,7 @@ class McpPage(
             baseline = st.model,
             // A fresh start: no overwrite approval given for the discarded draft carries over.
             accepted = emptyMap(),
+            pinned = emptyMap(),
             flow = McpFlow(),
         )
         _state.update { if (it.dialog?.id == id) it.copy(dialog = next) else it }
@@ -456,9 +481,9 @@ class McpPage(
     fun keepMine(id: Long) = updateDialog(id) { d ->
         // Only what the warning showed: a further change since, or one to another agent, is
         // still compared at the next review.
-        val observed = when (val p = d.flow.problem) {
-            is McpInputProblem.Conflict -> p.observed
-            is McpInputProblem.Drift -> p.observed
+        val (observed, pins) = when (val p = d.flow.problem) {
+            is McpInputProblem.Conflict -> p.observed to p.observedPins
+            is McpInputProblem.Drift -> p.observed to p.observedPins
             else -> return@updateDialog d
         }
         val cleared = d.flow.copy(problem = null)
@@ -468,10 +493,10 @@ class McpPage(
                 val rebased = d.snapshot.mapValues { (agent, fingerprint) ->
                     observed[McpRowKey(agent, d.key)]?.let { it.firstOrNull()?.fingerprint ?: "" } ?: fingerprint
                 }.filterValues { it.isNotEmpty() }
-                d.copy(snapshot = rebased, accepted = d.accepted + observed, flow = cleared)
+                d.copy(snapshot = rebased, accepted = d.accepted + observed, pinned = d.pinned + pins, flow = cleared)
             }
-            is McpDialog.Paste -> d.copy(accepted = d.accepted + observed, flow = cleared)
-            is McpDialog.Remove -> d.copy(accepted = d.accepted + observed, flow = cleared)
+            is McpDialog.Paste -> d.copy(accepted = d.accepted + observed, pinned = d.pinned + pins, flow = cleared)
+            is McpDialog.Remove -> d.copy(accepted = d.accepted + observed, pinned = d.pinned + pins, flow = cleared)
             is McpDialog.Rename -> d
         }
     }
@@ -567,7 +592,7 @@ class McpPage(
                 }
                 if (!dialog.create) editorDrift(dialog.snapshot, model.server(key))?.let { drift ->
                     val observed = dialog.snapshot.keys.associate { agent -> McpRowKey(agent, key) to entriesAt(model, agent, key) }
-                    return problem(McpInputProblem.Drift(drift, observed))
+                    return problem(McpInputProblem.Drift(drift, observed, dialog.snapshot.keys.associateWith { pinOf(model, it) }))
                 }
                 val targets = input.targets.distinct().filter { editorTargetBlock(model, it, definition.mcpTransport, key, editing = !dialog.create) == null }
                 if (targets.isEmpty()) return problem(McpInputProblem.NoTargets)
@@ -606,7 +631,23 @@ class McpPage(
             }
             if (changed.isNotEmpty()) {
                 val observed = changed.associate { McpRowKey(it.agent, it.key) to entriesAt(model, it.agent, it.key) }
-                return problem(McpInputProblem.Conflict(changed.map { it.agent }.distinct(), observed))
+                val agents = changed.map { it.agent }.distinct()
+                return problem(McpInputProblem.Conflict(agents, observed, agents.associateWith { pinOf(model, it) }))
+            }
+            // A destructive op (a remove, a set replacing an entry) is pinned to the file the
+            // dialog decided on: when an agent's file hash moved while every entry the page can
+            // see stayed as it was, the change is one the inventory does not show — a shadowed
+            // definition of the key, which the engine would delete or rewrite too — and the newer
+            // hash is not adopted without the user's say-so.
+            val destructive = ops.filter { it is McpOp.Remove || (it is McpOp.Set && entriesAt(model, it.agent, it.key).isNotEmpty()) }
+            val hidden = destructive.map { it.agent }.distinct().filter { agent ->
+                val was = dialog.pinned[agent] ?: pinOf(base, agent)
+                val now = pinOf(model, agent)
+                now.basis != was.basis && now.entries == was.entries
+            }
+            if (hidden.isNotEmpty()) {
+                val observed = destructive.filter { it.agent in hidden }.associate { McpRowKey(it.agent, it.key) to entriesAt(model, it.agent, it.key) }
+                return problem(McpInputProblem.Conflict(hidden, observed, hidden.associateWith { pinOf(model, it) }, hidden = true))
             }
         }
         return Planned.Ops(planOf(ops, model.inventory))
@@ -643,7 +684,8 @@ class McpPage(
                 val drift = if (editor != null && !editor.create) editorDrift(editor.snapshot, fresh?.server(editor.key)) else null
                 if (drift != null) {
                     val observed = fresh?.let { m -> editor!!.snapshot.keys.associate { agent -> McpRowKey(agent, editor.key) to entriesAt(m, agent, editor.key) } }.orEmpty()
-                    setFlow(s, id) { it.copy(step = McpFlowStep.INPUT, problem = McpInputProblem.Drift(drift, observed)) }
+                    val pins = fresh?.let { m -> editor!!.snapshot.keys.associateWith { pinOf(m, it) } }.orEmpty()
+                    setFlow(s, id) { it.copy(step = McpFlowStep.INPUT, problem = McpInputProblem.Drift(drift, observed, pins)) }
                     return@launch
                 }
                 val input = flow.input ?: return@launch
@@ -682,6 +724,12 @@ class McpPage(
          *  it holds none. */
         private fun entriesAt(model: McpModel, agent: String, key: String): List<McpEntry> =
             model.agent(agent)?.inventory?.entries.orEmpty().filter { it.key == key }
+
+        /** [agent]'s file in [model]: its basis and every entry listed in it. */
+        private fun pinOf(model: McpModel, agent: String): McpPin {
+            val inv = model.agent(agent)?.inventory
+            return McpPin(inv?.config?.basis, inv?.entries.orEmpty())
+        }
 
         const val NEW_SERVER_TEMPLATE = "{\n  \"type\": \"stdio\",\n  \"command\": \"\",\n  \"args\": []\n}"
 

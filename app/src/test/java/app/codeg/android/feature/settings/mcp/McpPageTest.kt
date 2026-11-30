@@ -456,4 +456,54 @@ class McpPageTest {
         until("the second warning") { (h.page.state.value.dialog?.flow?.problem as? McpInputProblem.Conflict)?.agents == listOf("kiro") }
         assertTrue(applies().isEmpty())
     }
+
+    @Test
+    fun `a remove is pinned to the file it was decided on - a hash moved with nothing shown changed needs a fresh yes`() = runTest {
+        // A shadowed `[mcp.servers.github]` added beside Codex's `[mcp_servers.github]`: the
+        // file's hash moves, the inventory still lists one unchanged entry.
+        var shadowed = false
+        val moved = McpFixtures.inventory.replace("\"basis\":\"bbb\"", "\"basis\":\"bbb2\"")
+        check(moved != McpFixtures.inventory)
+        answers["$a mcp_inventory"] = mutableListOf({ HttpStatusCode.OK to if (shadowed) moved else McpFixtures.inventory })
+        answer(a, "mcp_apply", preflight())
+        versions[conn(a).identity] = "0.50.1"
+        val h = Harness(this, conn(a))
+        val st = loaded(h)
+        val dialog = h.page.openRemove(st.generation, "github")!!
+        shadowed = true
+        h.page.reload()
+        until("the new hash") { h.page.state.value.model?.inventory?.agents?.first { it.agent == "codex" }?.config?.basis == "bbb2" }
+        h.page.review(dialog.id, McpDialogInput.Remove(listOf("codex")))
+        until("the stop") { h.page.state.value.dialog?.flow?.problem != null }
+        val problem = h.page.state.value.dialog!!.flow.problem as McpInputProblem.Conflict
+        assertTrue(problem.hidden)
+        assertEquals(listOf("codex"), problem.agents)
+        assertEquals(setOf(McpRowKey("codex", "github")), problem.observed.keys)
+        // Counterfactual: comparing entries alone, the remove would go out on the new hash and
+        // delete the shadowed definition too.
+        assertTrue(applies().isEmpty())
+        h.page.keepMine(dialog.id)
+        h.page.review(dialog.id, McpDialogInput.Remove(listOf("codex")))
+        until("the review") { h.page.state.value.dialog?.flow?.step == McpFlowStep.REVIEW }
+        assertTrue(applies().single().body.startsWith("""{"basis":{"codex":"bbb2"}"""))
+    }
+
+    @Test
+    fun `a set adding the key where it is absent is not held up by an unrelated hash change`() = runTest {
+        var moved = false
+        val other = McpFixtures.inventory.replace("\"basis\":\"missing\"", "\"basis\":\"kkk\"")
+        answers["$a mcp_inventory"] = mutableListOf({ HttpStatusCode.OK to if (moved) other else McpFixtures.inventory })
+        answer(a, "mcp_parse_snippet", npxSnippet)
+        answer(a, "mcp_apply", preflight())
+        versions[conn(a).identity] = "0.50.1"
+        val h = Harness(this, conn(a))
+        val st = loaded(h)
+        val dialog = h.page.openCreate(st.generation)!!
+        moved = true
+        h.page.reload()
+        until("Kiro's new hash") { h.page.state.value.model?.inventory?.agents?.first { it.agent == "kiro" }?.config?.basis == "kkk" }
+        h.page.review(dialog.id, McpDialogInput.Editor("brand-new", "{}", listOf("kiro")))
+        until("the review") { h.page.state.value.dialog?.flow?.step == McpFlowStep.REVIEW }
+        assertEquals(1, applies().size)
+    }
 }

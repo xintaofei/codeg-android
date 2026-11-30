@@ -469,6 +469,7 @@
     <string name="mcp_editor_drift_reload">Reload</string>
     <string name="mcp_editor_drift_keep">Keep my version</string>
     <string name="mcp_conflict">Since this was opened, the server\'s entry changed elsewhere in %1$s. Saving now would write over that change. Keep your version to save over it.</string>
+    <string name="mcp_conflict_hidden">%1$s\'s configuration file changed since this was opened in a way this page cannot show — another definition of %2$s may have been added. Saving now would reach it too. Keep your version to go ahead.</string>
     <string name="mcp_editor_lossy">Codeg read this definition, but not exactly as written. This is what would be saved; fix the JSON, or use it as read.</string>
     <string name="mcp_editor_lossy_accept">Use it as read</string>
     <string name="mcp_row_details">Details</string>

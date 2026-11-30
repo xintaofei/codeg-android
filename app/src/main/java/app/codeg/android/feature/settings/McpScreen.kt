@@ -754,7 +754,12 @@ private fun ProblemText(problem: McpInputProblem, dialog: McpDialog, viewModel: 
             }
         }
         is McpInputProblem.Conflict -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(stringResource(R.string.mcp_conflict, problem.agents.joinToString(", ") { McpTexts.agentName(it) }), fontSize = 13.sp, color = colors.danger)
+            val agents = problem.agents.joinToString(", ") { McpTexts.agentName(it) }
+            val keys = problem.observed.keys.map { it.key }.distinct().joinToString(", ")
+            Text(
+                if (problem.hidden) stringResource(R.string.mcp_conflict_hidden, agents, keys) else stringResource(R.string.mcp_conflict, agents),
+                fontSize = 13.sp, color = colors.danger,
+            )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (dialog is McpDialog.Editor && !dialog.create) {
                     TextButton(onClick = { viewModel.reloadEditor(dialog.id) }) { Text(stringResource(R.string.mcp_editor_drift_reload)) }
