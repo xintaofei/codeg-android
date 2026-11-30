@@ -1760,4 +1760,8 @@
     <string name="message_menu_label">Message actions</string>
     <string name="ask_about_this">Ask about this</string>
     <string name="ask_action">Ask</string>
+    <string name="awaiting_permission">Needs your permission</string>
+    <string name="awaiting_question">Needs your answer</string>
+    <string name="awaiting_plan">Needs your approval</string>
+    <string name="ask_conversation_subtitle">Ask conversation</string>
 </resources>

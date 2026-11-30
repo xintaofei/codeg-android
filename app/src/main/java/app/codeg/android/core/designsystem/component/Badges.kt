@@ -46,6 +46,9 @@ fun statusColor(status: ConversationStatus): Color = when (status) {
     ConversationStatus.CANCELLED, ConversationStatus.OTHER -> CodegTheme.colors.textTertiary
 }
 
+/** "Waiting for you" (desktop's violet attention ring): a running session parked on the user. */
+val AwaitingColor: Color = Color(0xFFA78BFA)
+
 /** Short status label (iOS `ConversationStatus.label`). */
 fun statusLabel(status: ConversationStatus): String = when (status) {
     ConversationStatus.IN_PROGRESS -> "Running"

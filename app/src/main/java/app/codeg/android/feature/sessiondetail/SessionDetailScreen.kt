@@ -104,6 +104,9 @@ import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.codeg.android.R
 import app.codeg.android.core.designsystem.markdown.LocalRichBlockGrew
+import app.codeg.android.core.data.BlockingPrompts
+import app.codeg.android.core.designsystem.component.AwaitingColor
+import app.codeg.android.feature.sessions.awaitingLabel
 import app.codeg.android.core.designsystem.component.EmptyState
 import app.codeg.android.core.designsystem.component.InlineError
 import app.codeg.android.core.designsystem.component.LoadingView
@@ -518,7 +521,24 @@ fun SessionDetailScreen(
         topBar = {
             Column {
                 TopAppBar(
-                    title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    title = {
+                        Column {
+                            Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            // Waiting on the user (desktop `statusAwaiting`), kept in view while the
+                            // card that asks is scrolled under the composer or folded away.
+                            val awaiting = BlockingPrompts.kindOf(
+                                ui.pendingPermission != null, ui.pendingQuestion?.questions?.size, ui.pendingPlanApproval != null,
+                            )
+                            if (awaiting != null) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    Box(Modifier.size(7.dp).clip(CircleShape).background(AwaitingColor))
+                                    Text(stringResource(awaitingLabel(awaiting)), fontSize = 12.sp, color = AwaitingColor, maxLines = 1)
+                                }
+                            } else if (ui.summary?.isAsk == true) {
+                                Text(stringResource(R.string.ask_conversation_subtitle), fontSize = 12.sp, color = colors.textTertiary, maxLines = 1)
+                            }
+                        }
+                    },
                     navigationIcon = {
                         IconButton(onClick = onBack) {
                             Icon(

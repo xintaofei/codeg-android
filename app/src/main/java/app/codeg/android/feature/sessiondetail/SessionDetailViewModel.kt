@@ -8,6 +8,9 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.codeg.android.R
+import app.codeg.android.core.data.AttentionRegistry
+import app.codeg.android.core.data.BlockingPrompts
+import app.codeg.android.core.data.ConnectionIdentity
 import app.codeg.android.core.data.ServerCapabilities
 import app.codeg.android.core.data.ServerRepository
 import app.codeg.android.core.datastore.SelectorPrefs
@@ -69,7 +72,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -130,6 +135,7 @@ class SessionDetailViewModel @Inject constructor(
     private val repository: ServerRepository,
     private val selectorPrefs: SelectorPrefsStore,
     private val capabilities: ServerCapabilities,
+    private val attention: AttentionRegistry,
     savedStateHandle: SavedStateHandle,
     @ApplicationContext private val appContext: Context,
 ) : ViewModel() {
@@ -140,6 +146,11 @@ class SessionDetailViewModel @Inject constructor(
 
     private var profile: ServerProfile? = null
     private var client: CodegClient? = null
+    /** The server this screen was loaded for: its client, and everything bound to one server
+     *  (an Ask, a link, the "waiting for you" mark), belong to it. */
+    private var serverIdentity: ConnectionIdentity? = null
+    /** This screen's handle in the [AttentionRegistry]. */
+    private val attentionOwner = attention.newOwner()
     private var conversationId: Int? = conversationIdArg
     private var connectionId: String? = null
     private var folder: FolderDetail? = null
@@ -369,6 +380,7 @@ class SessionDetailViewModel @Inject constructor(
             override fun onConnectionGone() {
                 connectionId = null
                 rewind.clear()
+                publishAttention()
                 _ui.update { it.withoutConnectionState() }
                 if (_ui.value.isInFlight) reconcileAfterTurn()
             }
@@ -383,6 +395,25 @@ class SessionDetailViewModel @Inject constructor(
     init {
         queue.start()
         load()
+        // "Waiting for you" for the lists (U11): what this screen's connection is parked on,
+        // while it holds one.
+        viewModelScope.launch {
+            _ui.map(::attentionOf).distinctUntilChanged().collect { (key, kind) -> attention.publish(attentionOwner, key, kind) }
+        }
+    }
+
+    /** What this screen tells the lists: the conversation, while a connection is held, and what
+     *  that connection is parked on. */
+    private fun attentionOf(s: SessionDetailUiState): Pair<AttentionRegistry.Key?, app.codeg.android.core.data.BlockingKind?> {
+        val kind = BlockingPrompts.kindOf(s.pendingPermission != null, s.pendingQuestion?.questions?.size, s.pendingPlanApproval != null)
+        val key = serverIdentity?.let { identity -> conversationId?.let { AttentionRegistry.Key(identity, it) } }
+        return key?.takeIf { connectionId != null } to kind
+    }
+
+    /** Say it again now — for a change the state flow doesn't carry (the connection let go). */
+    private fun publishAttention() {
+        val (key, kind) = attentionOf(_ui.value)
+        attention.publish(attentionOwner, key, kind)
     }
 
     /**
@@ -430,7 +461,9 @@ class SessionDetailViewModel @Inject constructor(
             try {
                 val p = repository.selectedProfile.first() ?: throw IllegalStateException("No server selected")
                 profile = p
-                val c = repository.client(p) ?: throw IllegalStateException("Missing token for this server")
+                val token = repository.token(p.id) ?: throw IllegalStateException("Missing token for this server")
+                val c = repository.client(app.codeg.android.core.data.ServerConnection(p, token))
+                serverIdentity = ConnectionIdentity.of(p.id, p.baseUrl, token)
                 client = c
 
                 allFolders = runCatching { c.listFolders() }.getOrDefault(emptyList())
@@ -2773,6 +2806,7 @@ class SessionDetailViewModel @Inject constructor(
     private fun forgetConnection() {
         connectionId = null
         rewind.clear()
+        publishAttention()
         closeStream()
         _ui.update { it.withoutConnectionState() }
     }
@@ -2784,6 +2818,7 @@ class SessionDetailViewModel @Inject constructor(
         else copy(goalActions = emptyList(), remoteControl = null, forkSupported = false, rewindSupported = false)
 
     override fun onCleared() {
+        attention.withdraw(attentionOwner)
         sendJob?.cancel()
         closeStream()
         // Stops a file search the server may still be running for the `@` panel.

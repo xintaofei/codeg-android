@@ -214,6 +214,8 @@ fun MainShell(appViewModel: AppViewModel, servers: List<ServerProfile>) {
     // every screen. It takes the status-bar inset itself and consumes it for the screens below.
     val capabilities by appViewModel.capabilities.collectAsStateWithLifecycle()
     val versionNotice = ServerVersionNotice.of(capabilities)
+    val attention by appViewModel.attention.collectAsStateWithLifecycle()
+    CompositionLocalProvider(app.codeg.android.feature.sessions.LocalAttention provides attention) {
     androidx.compose.foundation.layout.Column(Modifier.fillMaxSize()) {
         if (versionNotice != null) {
             ServerVersionBanner(
@@ -345,6 +347,7 @@ fun MainShell(appViewModel: AppViewModel, servers: List<ServerProfile>) {
                 ServerEditorScreen(onDone = { nav.popBackStack() })
             }
         }
+    }
     }
 }
 

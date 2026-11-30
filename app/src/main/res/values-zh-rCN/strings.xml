@@ -1715,4 +1715,8 @@
     <string name="message_menu_label">消息操作</string>
     <string name="ask_about_this">就此提问</string>
     <string name="ask_action">提问</string>
+    <string name="awaiting_permission">待你授权</string>
+    <string name="awaiting_question">待你回答</string>
+    <string name="awaiting_plan">待你确认</string>
+    <string name="ask_conversation_subtitle">提问会话</string>
 </resources>

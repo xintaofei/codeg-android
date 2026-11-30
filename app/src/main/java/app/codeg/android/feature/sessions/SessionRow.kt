@@ -26,6 +26,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -36,7 +37,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.codeg.android.R
 import app.codeg.android.core.common.RelativeTime
+import app.codeg.android.core.data.BlockingKind
 import app.codeg.android.core.designsystem.component.AgentAvatar
+import app.codeg.android.core.designsystem.component.AwaitingColor
 import app.codeg.android.core.designsystem.component.LivePulse
 import app.codeg.android.core.designsystem.component.statusColor
 import app.codeg.android.core.designsystem.theme.CodegTheme
@@ -45,6 +48,20 @@ import app.codeg.android.core.model.ConversationSummary
 import app.codeg.android.core.model.ConversationTag
 import app.codeg.android.feature.tags.RowTagChips
 import androidx.compose.ui.res.stringResource
+
+/**
+ * "Waiting for you" by conversation, on the selected server: what the open session screens'
+ * connections are parked on ([app.codeg.android.core.data.AttentionRegistry]). Only sessions
+ * this app is connected to are known — nothing is polled (U11).
+ */
+val LocalAttention = compositionLocalOf<Map<Int, BlockingKind>> { emptyMap() }
+
+/** The line a session waiting on the user shows (desktop `statusAwaiting`). */
+fun awaitingLabel(kind: BlockingKind): Int = when (kind) {
+    BlockingKind.PERMISSION -> R.string.awaiting_permission
+    BlockingKind.QUESTION -> R.string.awaiting_question
+    BlockingKind.PLAN -> R.string.awaiting_plan
+}
 
 /**
  * One conversation row in the Chats / Activity / Search lists: a single
@@ -73,6 +90,8 @@ fun SessionRow(
 ) {
     val hasMenu = onTogglePin != null || onMove != null || onEditTags != null
     val colors = CodegTheme.colors
+    // Only a running session can be parked on the user.
+    val awaiting = LocalAttention.current[conversation.id]?.takeIf { conversation.status.isLive }
     var menuOpen by remember { mutableStateOf(false) }
 
     Box {
@@ -103,7 +122,7 @@ fun SessionRow(
                         .offset(x = 2.dp, y = 2.dp)
                         .size(8.dp)
                         .clip(CircleShape)
-                        .background(statusColor(conversation.status))
+                        .background(if (awaiting != null) AwaitingColor else statusColor(conversation.status))
                         .border(1.5.dp, colors.bg, CircleShape),
                 )
             }
@@ -147,7 +166,16 @@ fun SessionRow(
                 }
             }
 
-            if (conversation.status.isLive) {
+            if (awaiting != null) {
+                Text(
+                    text = stringResource(awaitingLabel(awaiting)),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = AwaitingColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 120.dp),
+                )
+            } else if (conversation.status.isLive) {
                 LivePulse()
             } else {
                 Text(
