@@ -28,6 +28,10 @@ class AskHandoff @Inject constructor() {
         /** The `clientMessageId` the last send of it went out as: only that send's admission
          *  settles it — an earlier attempt arriving says nothing about this revision. */
         var attemptId: String? = null
+
+        /** Where the transcript stood when that attempt went out (see [Claim.baseline]). */
+        var baseline: Int? = null
+        var priorPrompts: Int = 0
     }
 
     /** What a claim found: the question as last sent, its images, and whether a send of it was
@@ -38,6 +42,14 @@ class AskHandoff @Inject constructor() {
         val images: List<Image> = emptyList(),
         /** The last send's `clientMessageId`, once one went out. */
         val attemptId: String? = null,
+        /**
+         * The transcript index the last attempt's round would start at, when it went out, and
+         * the prompts already past it this client held (the session screen's turn baseline).
+         * Only a user turn after those can be that attempt — an earlier attempt that did arrive
+         * sits before it. Null until an attempt went out.
+         */
+        val baseline: Int? = null,
+        val priorPrompts: Int = 0,
     )
 
     private val pending = HashMap<Pair<ConnectionIdentity, Int>, Entry>()
@@ -58,7 +70,7 @@ class AskHandoff @Inject constructor() {
         val entry = pending[identity to conversationId] ?: return null
         if (entry.owner != null && entry.owner != owner) return null
         entry.owner = owner
-        return Claim(entry.text, entry.attempted, entry.images, entry.attemptId)
+        return Claim(entry.text, entry.attempted, entry.images, entry.attemptId, entry.baseline, entry.priorPrompts)
     }
 
     /**
@@ -74,13 +86,19 @@ class AskHandoff @Inject constructor() {
         entry.images = images
         entry.attempted = true
         entry.attemptId = null
+        entry.baseline = null
+        entry.priorPrompts = 0
         return true
     }
 
-    /** The send [sending] announced goes out as [clientMessageId]. */
+    /** The send [sending] announced goes out as [clientMessageId], with the transcript at
+     *  [baseline] past [priorPrompts] prompts of this client's. */
     @Synchronized
-    fun attempt(identity: ConnectionIdentity, conversationId: Int, owner: Long, clientMessageId: String) {
-        pending[identity to conversationId]?.takeIf { it.owner == owner }?.attemptId = clientMessageId
+    fun attempt(identity: ConnectionIdentity, conversationId: Int, owner: Long, clientMessageId: String, baseline: Int, priorPrompts: Int) {
+        val entry = pending[identity to conversationId]?.takeIf { it.owner == owner } ?: return
+        entry.attemptId = clientMessageId
+        entry.baseline = baseline
+        entry.priorPrompts = priorPrompts
     }
 
     /** The send [clientMessageId] was taken (its answer, or its `user_message` echo): done — but

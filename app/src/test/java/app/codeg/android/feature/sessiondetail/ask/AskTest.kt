@@ -145,6 +145,9 @@ class AskTest {
 
     // region The question waiting for a new ask
 
+    private val image = app.codeg.android.core.data.AskHandoff.Image("img", "QUFB", "image/png")
+    private val otherImage = app.codeg.android.core.data.AskHandoff.Image("img2", "QkJC", "image/png")
+
     private fun detail(status: ConversationStatus, messages: Int = 0, vararg turns: app.codeg.android.core.model.MessageTurn) =
         app.codeg.android.core.model.ConversationDetail(
             summary = ConversationSummary(
@@ -154,60 +157,62 @@ class AskTest {
             turns = turns.toList(),
         )
 
+    private fun user(id: String, text: String, vararg images: app.codeg.android.core.data.AskHandoff.Image) =
+        app.codeg.android.core.model.MessageTurn(
+            id, app.codeg.android.core.model.TurnRole.USER,
+            listOf<app.codeg.android.core.model.ContentBlock>(app.codeg.android.core.model.ContentBlock.Text(text)) +
+                images.map { app.codeg.android.core.model.ContentBlock.Image(app.codeg.android.core.model.ImageData(it.base64, it.mimeType)) },
+            Instant.EPOCH,
+        )
+
+    private fun reply(id: String) = app.codeg.android.core.model.MessageTurn(
+        id, app.codeg.android.core.model.TurnRole.ASSISTANT, listOf(app.codeg.android.core.model.ContentBlock.Text("a")), Instant.EPOCH,
+    )
+
+    private fun claim(text: String = "why?", attempted: Boolean = true, baseline: Int? = 0, vararg images: app.codeg.android.core.data.AskHandoff.Image) =
+        app.codeg.android.core.data.AskHandoff.Claim(text, attempted, images.toList(), attemptId = if (baseline != null) "m-1" else null, baseline = baseline)
+
     @Test
     fun `a fresh ask row is in_progress with nothing sent, and its question goes out`() {
         // The server creates every row `in_progress` (`conversation_service::create_inner`):
         // that status is no sign the question arrived.
         val fresh = detail(ConversationStatus.IN_PROGRESS)
-        assertEquals(AskResume.Step.SEND, AskResume.decide(app.codeg.android.core.data.AskHandoff.Claim("why?", attempted = false), fresh))
+        assertEquals(AskResume.Step.SEND, AskResume.decide(claim(attempted = false, baseline = null), fresh))
         // Tried once and cut short, with still nothing to show for it: back into the composer.
-        assertEquals(AskResume.Step.RESTORE, AskResume.decide(app.codeg.android.core.data.AskHandoff.Claim("why?", attempted = true), fresh))
+        assertEquals(AskResume.Step.RESTORE, AskResume.decide(claim(), fresh))
     }
 
     @Test
-    fun `a persisted user message settles it`() {
-        val prompt = app.codeg.android.core.model.MessageTurn(
-            "turn-0", app.codeg.android.core.model.TurnRole.USER,
-            listOf(app.codeg.android.core.model.ContentBlock.Text("why?")), Instant.EPOCH,
-        )
-        val claim = app.codeg.android.core.data.AskHandoff.Claim("why?", attempted = true)
-        assertEquals(AskResume.Step.SETTLE, AskResume.decide(claim, detail(ConversationStatus.IN_PROGRESS, 1, prompt)))
-        // A count alone names no prompt: kept, for the user to send or not.
-        assertEquals(AskResume.Step.RESTORE, AskResume.decide(claim, detail(ConversationStatus.COMPLETED, messages = 2)))
+    fun `the attempt's own message past its baseline settles it`() {
+        val c = claim(images = arrayOf(image))
+        assertEquals(AskResume.Step.SETTLE, AskResume.decide(c, detail(ConversationStatus.IN_PROGRESS, 1, user("turn-0", "why?", image))))
+        // A count alone names no prompt.
+        assertEquals(AskResume.Step.RESTORE, AskResume.decide(c, detail(ConversationStatus.COMPLETED, messages = 2)))
         // The server's in-flight prompt being this very attempt settles it too.
         val inFlight = detail(ConversationStatus.IN_PROGRESS).copy(inFlightUserTurnId = "m-1")
-        assertEquals(AskResume.Step.SETTLE, AskResume.decide(claim.copy(attemptId = "m-1"), inFlight))
-        assertEquals(AskResume.Step.RESTORE, AskResume.decide(claim.copy(attemptId = "m-2"), inFlight))
+        assertEquals(AskResume.Step.SETTLE, AskResume.decide(c, inFlight))
+        assertEquals(AskResume.Step.RESTORE, AskResume.decide(c.copy(attemptId = "m-2"), inFlight))
+        // An attempt that never went out has no baseline: nothing in the transcript can be it.
+        assertEquals(AskResume.Step.RESTORE, AskResume.decide(claim(baseline = null), detail(ConversationStatus.IN_PROGRESS, 1, user("turn-0", "why?"))))
     }
 
     @Test
-    fun `an earlier attempt in the transcript doesn't erase the revised resend`() {
-        // The original "why?" was taken though its answer was lost; restored as failed, revised,
-        // given an image and resent, the screen left mid-attach. The original in the transcript
-        // is not the revision.
-        val original = app.codeg.android.core.model.MessageTurn(
-            "turn-0", app.codeg.android.core.model.TurnRole.USER,
-            listOf(app.codeg.android.core.model.ContentBlock.Text("why?")), Instant.EPOCH,
-        )
-        val revision = app.codeg.android.core.data.AskHandoff.Claim(
-            "why, exactly?", attempted = true,
-            images = listOf(app.codeg.android.core.data.AskHandoff.Image("img-1", "aGk=", "image/png")),
-            attemptId = "m-revised",
-        )
-        assertEquals(AskResume.Step.RESTORE, AskResume.decide(revision, detail(ConversationStatus.IN_PROGRESS, 1, original)))
-        // Same text without its image is not it either.
-        assertEquals(
-            AskResume.Step.RESTORE,
-            AskResume.decide(revision.copy(text = "why?"), detail(ConversationStatus.IN_PROGRESS, 1, original)),
-        )
+    fun `an earlier attempt that arrived doesn't settle the retry with another screenshot`() {
+        // Screenshot A reached the server though its answer was lost; restored, A swapped for B,
+        // the same text retried — its baseline past the original — and the screen left mid-attach.
+        val transcript = detail(ConversationStatus.COMPLETED, 2, user("turn-0", "why?", image), reply("turn-1"))
+        val retry = claim(baseline = 2, images = arrayOf(otherImage))
+        assertEquals(AskResume.Step.RESTORE, AskResume.decide(retry, transcript))
+        // Before its baseline even an identical message is the original, not the retry.
+        assertEquals(AskResume.Step.RESTORE, AskResume.decide(claim(baseline = 2, images = arrayOf(image)), transcript))
+        // Images are compared by their data, not their count.
+        assertEquals(AskResume.Step.RESTORE, AskResume.decide(claim(baseline = 0, images = arrayOf(otherImage)), transcript))
+        // The retry itself, once it lands after its baseline, settles it.
+        val landed = detail(ConversationStatus.COMPLETED, 3, user("turn-0", "why?", image), reply("turn-1"), user("turn-2", "why?", otherImage))
+        assertEquals(AskResume.Step.SETTLE, AskResume.decide(retry, landed))
         // Never auto-sent into a conversation that holds other prompts.
-        assertEquals(
-            AskResume.Step.RESTORE,
-            AskResume.decide(app.codeg.android.core.data.AskHandoff.Claim("other", attempted = false), detail(ConversationStatus.COMPLETED, 1, original)),
-        )
+        assertEquals(AskResume.Step.RESTORE, AskResume.decide(claim("other", attempted = false, baseline = null), transcript))
     }
-
-    // endregion
 
     // region A question a long reply pushed above the loaded window
 
@@ -220,21 +225,22 @@ class AskTest {
         *Array(120) { turn("turn-${240 + it}", app.codeg.android.core.model.TurnRole.ASSISTANT, "step $it") },
     ).copy(turnsOffset = 240, turnsTotal = 360, prefixHash = "cbf29ce484222325")
 
-    private val question = app.codeg.android.core.data.AskHandoff.Claim("why?", attempted = true, attemptId = "m-1")
+    private val question = claim()
 
     @Test
-    fun `the question is looked for above the window before it is restored`() = kotlinx.coroutines.test.runTest {
+    fun `the question is looked for back to its baseline before it is restored`() = kotlinx.coroutines.test.runTest {
         val asked = mutableListOf<Int>()
         val search = AskResume.searchOlder(question, tail) { before ->
             asked += before
             if (before == 240) {
                 AskResume.Page(List(120) { turn("turn-${120 + it}", app.codeg.android.core.model.TurnRole.ASSISTANT, "s") }, 120)
             } else {
-                AskResume.Page(listOf(turn("turn-0", app.codeg.android.core.model.TurnRole.USER, "why?")) + List(119) { turn("turn-${1 + it}", app.codeg.android.core.model.TurnRole.ASSISTANT, "s") }, 0)
+                AskResume.Page(listOf(user("turn-0", "why?")) + List(119) { reply("turn-${1 + it}") }, 0)
             }
         }
         assertEquals(listOf(240, 120), asked)
         assertTrue(search.complete)
+        assertEquals(0, search.turns.first().index)
         // Found: it arrived, and Send won't run it again.
         assertEquals(AskResume.Step.SETTLE, AskResume.decide(question, tail, search.turns))
         // The window alone would have restored it.
@@ -242,9 +248,23 @@ class AskTest {
     }
 
     @Test
-    fun `truly absent after reading to the top, it is restored without a doubt`() = kotlinx.coroutines.test.runTest {
-        val search = AskResume.searchOlder(question, tail) { before ->
-            AskResume.Page(listOf(turn("turn-0", app.codeg.android.core.model.TurnRole.USER, "something else")), 0)
+    fun `the search stops at the baseline, where an attempt's message can start`() = kotlinx.coroutines.test.runTest {
+        val asked = mutableListOf<Int>()
+        val search = AskResume.searchOlder(claim(baseline = 200), tail) { before ->
+            asked += before
+            AskResume.Page(List(120) { reply("turn-${120 + it}") }, 120)
+        }
+        assertEquals(listOf(240), asked)
+        assertTrue(search.complete)
+        // At or past the window's start, the window is all it needs.
+        val none = AskResume.searchOlder(claim(baseline = 300), tail) { error("no read") }
+        assertTrue(none.complete)
+    }
+
+    @Test
+    fun `truly absent after reading back, it is restored without a doubt`() = kotlinx.coroutines.test.runTest {
+        val search = AskResume.searchOlder(question, tail) { _ ->
+            AskResume.Page(listOf(user("turn-0", "something else")), 0)
         }
         assertTrue(search.complete)
         assertEquals(AskResume.Step.RESTORE, AskResume.decide(question, tail, search.turns))
@@ -260,7 +280,7 @@ class AskTest {
     @Test
     fun `nothing is read when the window decides`() = kotlinx.coroutines.test.runTest {
         val fresh = detail(ConversationStatus.IN_PROGRESS)
-        val search = AskResume.searchOlder(question.copy(attempted = false), fresh) { error("no read") }
+        val search = AskResume.searchOlder(claim(attempted = false, baseline = null), fresh) { error("no read") }
         assertTrue(search.complete)
         assertTrue(search.turns.isEmpty())
     }

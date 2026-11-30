@@ -83,14 +83,14 @@ class AskHandoffTest {
         val first = handoff.newOwner()
         handoff.claim(a, 41, first)
         handoff.sending(a, 41, first, "why?", emptyList())
-        handoff.attempt(a, 41, first, "m-original")
+        handoff.attempt(a, 41, first, "m-original", baseline = 0, priorPrompts = 0)
         handoff.release(first)
         // Its admission was hidden by a dropped answer; reopened, revised, resent, left mid-attach.
         val second = handoff.newOwner()
         handoff.claim(a, 41, second)
         val image = AskHandoff.Image("img-1", "aGk=", "image/png")
         handoff.sending(a, 41, second, "why, exactly?", listOf(image))
-        handoff.attempt(a, 41, second, "m-revised")
+        handoff.attempt(a, 41, second, "m-revised", baseline = 2, priorPrompts = 0)
         // The original's echo (or a late answer) arriving now leaves the revision waiting.
         handoff.settle(a, 41, "m-original")
         handoff.release(second)
@@ -98,6 +98,7 @@ class AskHandoffTest {
         assertEquals("why, exactly?", kept.text)
         assertEquals(listOf(image), kept.images)
         assertEquals("m-revised", kept.attemptId)
+        assertEquals(2, kept.baseline)
         handoff.settle(a, 41, "m-revised")
         assertNull(handoff.claim(a, 41, handoff.newOwner()))
     }

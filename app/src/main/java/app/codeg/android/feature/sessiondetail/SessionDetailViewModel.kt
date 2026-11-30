@@ -3234,7 +3234,8 @@ class SessionDetailViewModel @Inject constructor(
     private fun recordAskAttempt(clientMessageId: String) {
         val identity = serverIdentity ?: return
         val id = conversationId ?: return
-        askHandoff.attempt(identity, id, askOwner, clientMessageId)
+        // The send's own baseline (captured as it started): only a prompt past it can be this one.
+        askHandoff.attempt(identity, id, askOwner, clientMessageId, turnBaseline, turnPriorPrompts)
     }
 
     private fun settleAskQuestion(clientMessageId: String) {
