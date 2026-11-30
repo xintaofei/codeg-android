@@ -22,6 +22,29 @@ object AgentToml {
 
     private fun join(lines: List<String>): String = lines.joinToString("\n").trim()
 
+    /** A UTF-8 byte order mark as it decodes: not whitespace, so `trim()` keeps it — and on the
+     *  first line it would hide that line's key or header from every scan. */
+    private const val BOM = "\uFEFF"
+
+    /** [text] without a leading byte order mark, for reading. */
+    private fun withoutBom(text: String): String = text.removePrefix(BOM)
+
+    /** [edit] applied to [text] past a leading byte order mark, which the result keeps. */
+    private inline fun keepingBom(text: String, edit: (String) -> String): String {
+        if (!text.startsWith(BOM)) return edit(text)
+        val out = edit(text.removePrefix(BOM))
+        return if (out.isEmpty()) out else BOM + out
+    }
+
+    /**
+     * [edit] applied to [text], unless the text has a value left open at its end
+     * ([hasUnterminatedValue]): then [text] comes back unchanged. Such a value's span runs to
+     * the end of the file, so a structured edit there would replace (or delete) everything below
+     * it — a TOML file in that state is refused until the raw editor fixes it.
+     */
+    private inline fun structuredEdit(text: String, edit: (String) -> String): String =
+        if (hasUnterminatedValue(text)) text else keepingBom(text, edit)
+
     // endregion
 
     // region Tiny regex helpers
@@ -282,7 +305,7 @@ object AgentToml {
         // (the desktop's fix, ported). Keys under an `[[array]]` header match nothing here.
         var header: List<String>? = emptyList()
 
-        val all = lines(configTomlText)
+        val all = lines(withoutBom(configTomlText))
         val inString = linesInsideMultilineString(all)
         for ((index, rawLine) in all.withIndex()) {
             val trimmed = rawLine.trim()
@@ -474,7 +497,20 @@ object AgentToml {
      * skips such lines, and a value's span runs on through them (an insertion after a key goes
      * past its whole value). The desktop's `tomlLinesInsideMultilineString`, extended to arrays.
      */
-    internal fun linesInsideMultilineString(lines: List<String>): BooleanArray {
+    internal fun linesInsideMultilineString(lines: List<String>): BooleanArray = scanValues(lines).inside
+
+    /**
+     * Whether [tomlText] ends inside a value — a multi-line string never closed, or an array or
+     * inline table never closed (`model = [` typed into the raw editor). Every value's span then
+     * runs to the end of the file, so the structured writers refuse to touch such a text (they
+     * return it unchanged) and the panel locks its structured fields until it is fixed.
+     */
+    fun hasUnterminatedValue(tomlText: String): Boolean = scanValues(lines(withoutBom(tomlText))).openAtEnd
+
+    /** [linesInsideMultilineString]'s lines, and whether a value is still open after the last. */
+    private class ValueScan(val inside: BooleanArray, val openAtEnd: Boolean)
+
+    private fun scanValues(lines: List<String>): ValueScan {
         val inside = BooleanArray(lines.size)
         var open: String? = null
         // Open `[` / `{` of a value (never of a header line).
@@ -522,7 +558,7 @@ object AgentToml {
                 i += 1
             }
         }
-        return inside
+        return ValueScan(inside, open != null || depth > 0)
     }
 
     private fun rootEndIndex(lines: List<String>): Int {
@@ -576,7 +612,10 @@ object AgentToml {
         return insertAt
     }
 
-    fun setRootString(tomlText: String, key: String, value: String): String {
+    fun setRootString(tomlText: String, key: String, value: String): String =
+        structuredEdit(tomlText) { setRootStringIn(it, key, value) }
+
+    private fun setRootStringIn(tomlText: String, key: String, value: String): String {
         val ls = lines(tomlText).toMutableList()
         val idx = rootAssignmentIndex(ls, key)
         val next = value.trim()
@@ -598,7 +637,10 @@ object AgentToml {
      * with LF line endings and no surrounding blank lines (a documented difference from the
      * desktop, which keeps CRLF).
      */
-    fun setRootBool(tomlText: String, key: String, value: Boolean?): String {
+    fun setRootBool(tomlText: String, key: String, value: Boolean?): String =
+        structuredEdit(tomlText) { setRootBoolIn(it, key, value) }
+
+    private fun setRootBoolIn(tomlText: String, key: String, value: Boolean?): String {
         val ls = lines(tomlText).toMutableList()
         val idx = rootAssignmentIndex(ls, key)
         if (value == null) {
@@ -616,7 +658,10 @@ object AgentToml {
      * line endings (CRLF stays CRLF) are kept as they were. A new key goes at the end of the root
      * table (before the first `[section]`, past its trailing blank lines).
      */
-    fun patchRootBoolLine(tomlText: String, key: String, value: Boolean?): String {
+    fun patchRootBoolLine(tomlText: String, key: String, value: Boolean?): String =
+        structuredEdit(tomlText) { patchRootBoolLineIn(it, key, value) }
+
+    private fun patchRootBoolLineIn(tomlText: String, key: String, value: Boolean?): String {
         val eol = if ("\r\n" in tomlText) "\r\n" else "\n"
         val ls = tomlText.split(Regex("\r?\n")).toMutableList()
         val idx = rootAssignmentIndex(ls, key)
@@ -643,7 +688,7 @@ object AgentToml {
 
     /** Whether the root table sets it to `true` (one under a `[section]` is not it). */
     fun codexSuppressUnstableWarning(tomlText: String): Boolean {
-        val ls = lines(tomlText)
+        val ls = lines(withoutBom(tomlText))
         val idx = rootAssignmentIndex(ls, CODEX_SUPPRESS_UNSTABLE_WARNING_KEY)
         return idx >= 0 && parseBooleanAssignment(ls[idx])?.second == true
     }
@@ -719,7 +764,10 @@ object AgentToml {
      * `upsertTomlSectionBooleanKey` ([value]==null deletes the key, pruning the
      * section if it becomes empty).
      */
-    fun upsertSectionBool(tomlText: String, name: String, key: String, value: Boolean?): String {
+    fun upsertSectionBool(tomlText: String, name: String, key: String, value: Boolean?): String =
+        structuredEdit(tomlText) { upsertSectionBoolIn(it, name, key, value) }
+
+    private fun upsertSectionBoolIn(tomlText: String, name: String, key: String, value: Boolean?): String {
         val ls = lines(tomlText).toMutableList()
         if (upsertOutsideHeader(ls, name.split('.'), key, value?.let { if (it) "true" else "false" })) return join(ls)
         val sec = sectionRange(ls, name)
@@ -772,7 +820,10 @@ object AgentToml {
      * [upsertSectionBool]; every other line in the file is preserved byte-for-byte,
      * so unrelated blocks (e.g. Grok's `[model.<id>]` / `[session]`) survive untouched.
      */
-    fun upsertSectionString(tomlText: String, name: String, key: String, value: String?): String {
+    fun upsertSectionString(tomlText: String, name: String, key: String, value: String?): String =
+        structuredEdit(tomlText) { upsertSectionStringIn(it, name, key, value) }
+
+    private fun upsertSectionStringIn(tomlText: String, name: String, key: String, value: String?): String {
         val ls = lines(tomlText).toMutableList()
         if (upsertOutsideHeader(ls, name.split('.'), key, value?.let { jsonQuote(it) })) return join(ls)
         val sec = sectionRange(ls, name)
@@ -903,7 +954,11 @@ object AgentToml {
 
     // region patchCodexConfigTomlText (api_key mode; no model_provider link)
 
-    fun patchCodex(tomlText: String, d: AgentDraft): String {
+    /** Unchanged for a text with a value left open at its end ([hasUnterminatedValue]); a
+     *  leading byte order mark is kept. */
+    fun patchCodex(tomlText: String, d: AgentDraft): String = structuredEdit(tomlText) { patchCodexIn(it, d) }
+
+    private fun patchCodexIn(tomlText: String, d: AgentDraft): String {
         var next = tomlText
 
         next = setRootString(next, "model", d.model)
@@ -952,3 +1007,9 @@ object AgentToml {
 
     // endregion
 }
+
+/** A structured config.toml save refused: the file has a value left open at its end
+ *  ([AgentToml.hasUnterminatedValue]), and any structured edit would run through to the end of
+ *  the file. Nothing was written; the raw editor has to close the value first. */
+class TomlUnterminatedException :
+    IllegalStateException("config.toml has a value that is never closed. Fix it in the raw editor first.")

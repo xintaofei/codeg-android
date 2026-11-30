@@ -470,6 +470,15 @@ private fun CodexSection(state: AgentDetailState, vm: AgentsViewModel) {
     val colors = CodegTheme.colors
     val context = LocalContext.current
     val d = state.draft
+    // A config.toml with a value left open at its end (`model = [` in the raw editor): every
+    // structured field writes into it and would run through to its end, so they are locked
+    // until the raw editor below closes the value.
+    if (AgentToml.hasUnterminatedValue(d.codexConfigTomlText)) {
+        FormSection(stringResource(R.string.agents_section_configuration)) {
+            Text(stringResource(R.string.agents_codex_toml_unterminated), fontSize = 13.sp, color = colors.danger)
+        }
+        return
+    }
     FormSection(stringResource(R.string.agents_section_configuration)) {
         if (d.codexAuthMode == CodexAuthMode.CHATGPT_SUBSCRIPTION) {
             Text(stringResource(R.string.agents_codex_chatgpt_signed_in), fontSize = 13.sp, color = colors.textSecondary)

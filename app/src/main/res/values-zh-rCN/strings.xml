@@ -681,6 +681,7 @@
     <string name="agents_codex_enable_fast">启用 Fast</string>
     <string name="agents_codex_suppress_warning">屏蔽开发中功能警告</string>
     <string name="agents_codex_suppress_warning_hint">隐藏 codex 连接时的「Under-development features enabled」提示。</string>
+    <string name="agents_codex_toml_unterminated">config.toml 中有未闭合的值（数组、内联表或多行字符串）。请先在下方的原始编辑器中修正；在此之前这些设置不可编辑，否则修改会覆盖其后的全部内容。</string>
     <string name="agents_claude_cache_title">缓存模式</string>
     <string name="agents_claude_cache_main">主智能体使用 1 小时缓存</string>
     <string name="agents_claude_cache_subagent">子智能体使用 1 小时缓存</string>

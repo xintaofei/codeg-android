@@ -689,6 +689,7 @@
     <string name="agents_codex_enable_fast">Enable Fast</string>
     <string name="agents_codex_suppress_warning">Suppress under-development warning</string>
     <string name="agents_codex_suppress_warning_hint">Hides codex\'s "Under-development features enabled" notice.</string>
+    <string name="agents_codex_toml_unterminated">config.toml has a value that is never closed (an array, inline table or multi-line string). Fix it in the raw editor below; these settings are locked until then, since any change here would overwrite everything after it.</string>
     <string name="agents_claude_cache_title">Cache mode</string>
     <string name="agents_claude_cache_main">1-hour cache for the main agent</string>
     <string name="agents_claude_cache_subagent">1-hour cache for subagents</string>

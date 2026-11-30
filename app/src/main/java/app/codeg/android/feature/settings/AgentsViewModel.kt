@@ -30,6 +30,7 @@ import app.codeg.android.core.model.ProviderSchema
 import app.codeg.android.core.model.ProviderView
 import app.codeg.android.core.model.PiCommandValidation
 import app.codeg.android.core.model.PiConfigProjection
+import app.codeg.android.core.model.TomlUnterminatedException
 import app.codeg.android.core.model.UpdateKimiCodeConfigBody
 import app.codeg.android.core.model.UpdatePiConfigBody
 import app.codeg.android.core.model.hermesProvider
@@ -621,6 +622,11 @@ internal fun makeConfigBody(agentType: AgentType, draft: AgentDraft, original: A
 internal fun codexTomlForSave(state: AgentDetailState, latest: AcpAgentInfo, built: String?): String? {
     val warning = state.draft.codexSuppressWarning
     val warningOnly = warning != null && state.draft.copy(codexSuppressWarning = null) == state.original
+    // The switch is a structured edit: on a file with a value left open at its end it would run
+    // through to the end of the file, so it is refused until the raw editor closes the value.
+    if (warning != null && AgentToml.hasUnterminatedValue(if (warningOnly) latest.codexConfigToml ?: "" else built ?: "")) {
+        throw TomlUnterminatedException()
+    }
     if (warningOnly) {
         // Only the switch's line: nothing else is added or changed — not even
         // `disable_response_storage`, which codex no longer has and whose absence or value the
@@ -784,6 +790,9 @@ internal fun grokConfigTomlForSave(draft: AgentDraft, snapshot: AcpAgentInfo, fr
     val pmChanged = draft.grokPermissionMode != (snapshot.grokSettings?.permissionMode ?: "")
     val reChanged = draft.grokReasoningEffort != (snapshot.grokSettings?.defaultReasoningEffort ?: "")
     return if (pmChanged || reChanged) {
+        // A structured edit over a file with a value left open at its end would run through to
+        // its end (the writers refuse it): say so rather than report a save that wrote nothing.
+        if (AgentToml.hasUnterminatedValue(freshToml)) throw TomlUnterminatedException()
         AgentToml.patchGrok(freshToml, draft.grokPermissionMode, draft.grokReasoningEffort)
     } else {
         null
