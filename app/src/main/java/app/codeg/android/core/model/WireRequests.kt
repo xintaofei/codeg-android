@@ -630,6 +630,10 @@ data class ValidatePiCommandBody(val command: String)
 @Serializable
 data class TaskIdBody(val taskId: String)
 
+/** `acp_update_deepseek_provider_routes`: null (omitted) clears the stored routes. */
+@Serializable
+data class DeepSeekRoutesBody(val routes: List<DeepSeekProviderRoute>?)
+
 // MARK: - Cursor request bodies
 
 /**

@@ -91,10 +91,10 @@ enum class BuiltinAgent(val wire: String) {
         }
 
     /**
-     * Configured only in the codeg desktop app: this app has no panel for it. The server
-     * keeps no local config file for most of these (`agent_local_config_path` is None), so
-     * the generic config editor would report a save and drop it — the detail screen shows
-     * a note instead.
+     * No generic config editor: the server keeps no local config file for most of these
+     * (`agent_local_config_path` is None), so that editor would report a save and drop it.
+     * The detail screen shows a note instead — or, for Antigravity (server ≥ 0.50.0) and
+     * DeepSeek, their own self-contained panel, which writes the agent's env only.
      */
     val managedOnDesktop: Boolean
         get() = when (this) {

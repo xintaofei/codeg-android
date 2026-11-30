@@ -1,6 +1,11 @@
 package app.codeg.android.core.network
 
 import app.codeg.android.core.model.AgentType
+import app.codeg.android.core.model.AntigravityLoginOutcome
+import app.codeg.android.core.model.AntigravityLoginStart
+import app.codeg.android.core.model.DeepSeekProviderRoute
+import app.codeg.android.core.model.DeepSeekProviderRoutes
+import app.codeg.android.core.model.DeepSeekRoutesBody
 import app.codeg.android.core.model.ConversationConnectionInfo
 import app.codeg.android.core.model.ConversationDetail
 import app.codeg.android.core.model.ConversationDetailBody
@@ -954,6 +959,70 @@ class CodegClient(
         send("acp_uninstall_pi_binary", encode(TaskIdBody(taskId)))
     }
 
+    // region Antigravity (server ≥ 0.50.0; camelCase responses)
+
+    /**
+     * Start Antigravity's browser-free sign-in (`agy acp --login`) for [methodId] — only
+     * `oauth-personal` has one — and get its consent link. The server spawns the CLI and waits
+     * up to 20 s for the link, hence the long ceiling. A newer start ends this one server-side.
+     */
+    suspend fun acpAntigravityLoginStart(methodId: String): AntigravityLoginStart = decodeCamel(
+        send("acp_antigravity_login_start", buildJsonObject { put("methodId", methodId) }.toString(), timeoutMillis = ANTIGRAVITY_LOGIN_START_TIMEOUT_MS),
+        AntigravityLoginStart.serializer(),
+    )
+
+    /** Finish it with the pasted authorization code (or the address the browser landed on).
+     *  The CLI gets up to 180 s to exchange it: timing out first would lose a spent attempt's
+     *  verdict. */
+    suspend fun acpAntigravityLoginFinish(handle: String, redirect: String): AntigravityLoginOutcome = decodeCamel(
+        send(
+            "acp_antigravity_login_finish",
+            buildJsonObject { put("handle", handle); put("redirect", redirect) }.toString(),
+            timeoutMillis = ANTIGRAVITY_LOGIN_FINISH_TIMEOUT_MS,
+        ),
+        AntigravityLoginOutcome.serializer(),
+    )
+
+    /** Abandon a pending sign-in, ending its CLI process. A no-op for a handle no longer
+     *  waiting. */
+    suspend fun acpAntigravityLoginCancel(handle: String) {
+        send("acp_antigravity_login_cancel", buildJsonObject { put("handle", handle) }.toString())
+    }
+
+    /** Discard the account Antigravity is signed in as (the CLI's ACP `logout`). Ends running
+     *  Antigravity sessions first. */
+    suspend fun acpAntigravitySignOut() {
+        send("acp_antigravity_sign_out", encode(EmptyBody), timeoutMillis = ANTIGRAVITY_SIGN_OUT_TIMEOUT_MS)
+    }
+
+    // endregion
+
+    /**
+     * Upgrade a `system` agent's own install through its vendor updater, streaming its output
+     * as `app://agent-install` events tagged with [taskId]. Returns the version probed after,
+     * null when none could be read. The server gives the updater up to 15 minutes.
+     */
+    suspend fun acpUpdateSystemAgent(agentType: AgentType, taskId: String): String? {
+        val text = send(
+            "acp_update_system_agent",
+            buildJsonObject { put("agentType", agentType.wire); put("taskId", taskId) }.toString(),
+            timeoutMillis = SYSTEM_UPDATE_TIMEOUT_MS,
+        )
+        return if (isJsonNull(text)) null else decodeBareString(text).ifBlank { null }
+    }
+
+    // region DeepSeek provider routes (server ≥ 0.47.0; camelCase, `baseURL`)
+
+    suspend fun acpLoadDeepseekProviderRoutes(): DeepSeekProviderRoutes =
+        decodeCamel(send("acp_load_deepseek_provider_routes", encode(EmptyBody)), DeepSeekProviderRoutes.serializer())
+
+    /** Replace the stored routes; null (or empty) clears them, leaving the official route. */
+    suspend fun acpUpdateDeepseekProviderRoutes(routes: List<DeepSeekProviderRoute>?) {
+        send("acp_update_deepseek_provider_routes", encode(DeepSeekRoutesBody(routes)))
+    }
+
+    // endregion
+
     /** Git installation detection / custom path. */
     suspend fun detectGit(): GitDetectResult =
         decode(send("detect_git", encode(EmptyBody)), GitDetectResult.serializer())
@@ -1319,6 +1388,18 @@ class CodegClient(
     // endregion
 
     companion object {
+        /** The server waits up to 20 s for the CLI to print its link; the desktop allows 180 s. */
+        private const val ANTIGRAVITY_LOGIN_START_TIMEOUT_MS = 180_000L
+
+        /** The CLI gets 180 s for the token exchange; the desktop allows 240 s. */
+        private const val ANTIGRAVITY_LOGIN_FINISH_TIMEOUT_MS = 240_000L
+
+        /** Two 30 s ACP requests after ending any exchange; the desktop allows 180 s. */
+        private const val ANTIGRAVITY_SIGN_OUT_TIMEOUT_MS = 180_000L
+
+        /** The server gives a vendor updater 15 minutes; outlast it (the desktop's 16). */
+        private const val SYSTEM_UPDATE_TIMEOUT_MS = 16 * 60_000L
+
         /** The backend bounds a file search's queue wait + traversal to five minutes. */
         private const val FILE_SEARCH_TIMEOUT_MS = 330_000L
 

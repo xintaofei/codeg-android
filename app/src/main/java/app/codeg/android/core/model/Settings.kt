@@ -299,6 +299,11 @@ data class AcpAgentInfo(
     val registryVersion: String? = null,
     /** `"binary" | "npx" | "uvx" | "system"` — how the agent is distributed. */
     val distributionType: String? = null,
+    /** A `system` agent's vendor install page (codeg does not install it). Absent otherwise. */
+    val installUrl: String? = null,
+    /** Whether a `system` agent's install upgrades through its own updater
+     *  (`acp_update_system_agent`). Always false for agents codeg installs. */
+    val supportsSelfUpdate: Boolean = false,
     /** Display-only path of the on-disk config file (e.g. `~/.claude/settings.json`). */
     val configFilePath: String? = null,
     /** Raw `config.json` (or, for Hermes, a read-only projection). */
@@ -401,8 +406,28 @@ data class AdapterInfo(
 data class AgentPreflight(
     val agentType: AgentType,
     val passed: Boolean = false,
+    val checks: List<PreflightCheck> = emptyList(),
     val adapter: AdapterInfo? = null,
-)
+) {
+    /** A `system` agent's install check: whether the binary a launch would run resolves. */
+    val systemCli: PreflightCheck? get() = checks.firstOrNull { it.checkId == "system_cli" }
+}
+
+/** One preflight check (`CheckItem`). [status] is `pass` / `fail` / `warn`, kept raw. */
+@Serializable
+data class PreflightCheck(
+    val checkId: String = "",
+    val label: String = "",
+    val status: String = "",
+    val message: String = "",
+    val fixes: List<PreflightFix> = emptyList(),
+) {
+    val passed: Boolean get() = status == "pass"
+}
+
+/** A check's fix: `open_url` (with the URL as [payload]), `install_uv`, … kept raw. */
+@Serializable
+data class PreflightFix(val label: String = "", val kind: String = "", val payload: String = "")
 
 /**
  * One entry of an agent picker: the wire identity plus the label to show for it.
