@@ -178,16 +178,11 @@ private fun AntigravityPanelView(vm: AgentsViewModel) {
         onSave = { vm.antigravity.save() },
     )
 
-    if (st.bindingConflict) {
-        BindingConflictDialog(
-            onOverwrite = { vm.antigravity.save(overwrite = true) },
-            onDiscard = vm.antigravity::dismissConflict,
-        )
-    }
-    if (st.googleConflict) {
+    if (st.conflicts.isNotEmpty()) {
+        // One prompt naming every overwrite this save would make.
         ChangedElsewhereDialog(
-            body = stringResource(R.string.agents_agy_google_changed_body),
-            onOverwrite = { vm.antigravity.save(overwrite = true) },
+            body = conflictsBody(st.conflicts),
+            onOverwrite = vm.antigravity::overwriteConflicts,
             onReload = vm.antigravity::discardEdits,
             onDismiss = vm.antigravity::dismissConflict,
         )
@@ -593,17 +588,18 @@ internal fun PanelSaveFooter(canSave: Boolean, saving: Boolean, paused: Boolean,
     }
 }
 
+/** Every overwrite a save would make, one line each. */
 @Composable
-internal fun BindingConflictDialog(onOverwrite: () -> Unit, onDiscard: () -> Unit) {
-    val colors = CodegTheme.colors
-    AlertDialog(
-        onDismissRequest = onDiscard,
-        containerColor = colors.bgElevated,
-        title = { Text(stringResource(R.string.agents_binding_changed_title), color = colors.textPrimary) },
-        text = { Text(stringResource(R.string.agents_binding_changed_body), color = colors.textSecondary) },
-        confirmButton = { TextButton(onClick = onOverwrite) { Text(stringResource(R.string.agents_binding_overwrite), color = colors.danger) } },
-        dismissButton = { TextButton(onClick = onDiscard) { Text(stringResource(R.string.agents_binding_discard), color = colors.textSecondary) } },
-    )
+internal fun conflictsBody(conflicts: Set<SaveConflict>): String {
+    val lines = SaveConflict.entries.filter { it in conflicts }.map {
+        when (it) {
+            SaveConflict.BINDING -> stringResource(R.string.agents_conflict_binding)
+            SaveConflict.GOOGLE -> stringResource(R.string.agents_conflict_google)
+            SaveConflict.ENDPOINT -> stringResource(R.string.agents_conflict_endpoint)
+        }
+    }
+    return stringResource(R.string.agents_conflict_intro) + "\n\n" + lines.joinToString("\n") { "• $it" } +
+        "\n\n" + stringResource(R.string.agents_conflict_outro)
 }
 
 /** Something edited here also changed elsewhere: overwrite with what is shown, or reload. */

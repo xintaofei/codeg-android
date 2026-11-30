@@ -72,6 +72,9 @@ data class DeepSeekRoutesState(
      * ([DeepSeekPanel.keepDraftOverNewer]); [loaded] stays the baseline the draft was made on.
      */
     val conflict: DeepSeekProviderRoutes? = null,
+    /** The conflicting save was "Remove all": resolved by [DeepSeekPanel.clearOverNewer], never by
+     *  saving the draft. */
+    val pendingClear: Boolean = false,
 ) {
     val changedElsewhere: Boolean get() = conflict != null
 
@@ -103,17 +106,19 @@ data class DeepSeekPanelState(
     val saving: Boolean = false,
     val saveError: Throwable? = null,
     val saved: Boolean = false,
-    val bindingConflict: Boolean = false,
-    /** The key or endpoint changed elsewhere since the panel opened, and was changed here too:
-     *  they are one pair (a key is for its endpoint), so nothing is written until the user
-     *  reloads or overwrites both with what is on screen. */
-    val endpointConflict: Boolean = false,
+    /** What the last save would have overwritten that changed elsewhere, asked about together:
+     *  the binding, and the key and endpoint — one pair (a key is for its endpoint), written
+     *  together as shown here, a blank key as blank. */
+    val conflicts: Set<SaveConflict> = emptySet(),
     val routes: DeepSeekRoutesState = DeepSeekRoutesState(),
 ) {
     /** The agent speaks Anthropic Messages (deepseek-acp ≥ 0.10.0; through 0.9.x it sends
      *  OpenAI Chat Completions — `commands/acp.rs` `agent_env_keys`), so a provider's Anthropic
      *  Messages endpoint can be bound. An existing binding can always be cleared. */
     val agentSpeaksAnthropic: Boolean get() = DeepSeekConfig.readsProviderRoutes(row?.let(DeepSeekConfig::agentVersion))
+
+    val bindingConflict: Boolean get() = SaveConflict.BINDING in conflicts
+    val endpointConflict: Boolean get() = SaveConflict.ENDPOINT in conflicts
 
     val providers: List<ProviderView> get() = ProviderBinding.compatibleProviders(AgentType.DEEPSEEK, allProviders)
 
@@ -244,27 +249,31 @@ class DeepSeekPanel(
         it.copy(form = transform(it.form), saved = false, saveError = null)
     }
 
-    fun dismissConflict() = _state.update { it.copy(bindingConflict = false, endpointConflict = false) }
+    fun dismissConflict() = _state.update { it.copy(conflicts = emptySet()) }
+
+    /** Save over every conflict the last save named — the user saw them all in one prompt. */
+    fun overwriteConflicts() = save(approved = _state.value.conflicts)
 
     /** Drop the edits and show the row as it is now (the answer to [DeepSeekPanelState.endpointConflict]). */
     fun discardEdits() {
         val s = sessions.live() ?: return
-        _state.update { it.copy(form = it.baseline, endpointConflict = false, bindingConflict = false, saveError = null) }
+        _state.update { it.copy(form = it.baseline, conflicts = emptySet(), saveError = null) }
         load(s)
     }
 
     /**
      * Save the key / endpoint / binding. See [DeepSeekConfig.envForSave] and
-     * [DeepSeekConfig.boundEnv] for what reaches the env. [overwrite] answers a conflict: the
-     * binding shown here, or the key and endpoint shown here, written over what changed elsewhere.
+     * [DeepSeekConfig.boundEnv] for what reaches the env. Every conflict is asked about in one
+     * prompt ([DeepSeekPanelState.conflicts]); [approved] are the ones the user agreed to
+     * overwrite with what is shown, and the save goes ahead only when it covers all it finds.
      */
-    fun save(overwrite: Boolean = false) {
+    fun save(approved: Set<SaveConflict> = emptySet()) {
         val s = sessions.live() ?: return
         val st = _state.value
         val opened = st.row ?: return
         if (st.session != s.number || !st.canSave) return
         val submitted = st.form
-        apply(s) { it.copy(saving = true, saveError = null, saved = false, bindingConflict = false, endpointConflict = false) }
+        apply(s) { it.copy(saving = true, saveError = null, saved = false, conflicts = emptySet()) }
         scope.launch {
             try {
                 writeLock.withLock {
@@ -274,13 +283,28 @@ class DeepSeekPanel(
                     // provider meanwhile, it would silently not apply.
                     val typedChanged = !submitted.bound && (submitted.apiKey != st.baseline.apiKey || submitted.baseUrl != st.baseline.baseUrl)
                     val touched = st.bindingTouched || typedChanged
+                    val unbindsHere = touched && !submitted.bound
+                    // The pair this save writes, as shown here — typed, or the blank pair an
+                    // unbind shows (a bound row's stored pair is the provider's, never shown) —
+                    // whenever it writes one: a typed field, an unbind, or a row still bound.
+                    val writesPair = (if (touched) !submitted.bound else latest.modelProviderId == null) &&
+                        (typedChanged || st.baseline.bound || latest.modelProviderId != null)
+                    // The custom pair stored now, against the one the phone's pair was based on
+                    // (including a blank one): different, and this save would replace a pair the
+                    // user never saw — the desktop's new key on this endpoint, or a hidden key kept.
+                    val freshPair = latest.env[DeepSeekConfig.API_KEY].orEmpty() to latest.env[DeepSeekConfig.BASE_URL].orEmpty()
+                    val shownPair = st.baseline.apiKey to st.baseline.baseUrl
+                    val conflicts = buildSet {
+                        if (touched && latestBinding != ProviderBindingArgs.of(opened)) add(SaveConflict.BINDING)
+                        if (writesPair && latest.modelProviderId == null && freshPair != shownPair) add(SaveConflict.ENDPOINT)
+                    }
+                    if (!approved.containsAll(conflicts)) {
+                        apply(s) { it.copy(saving = false, conflicts = conflicts) }
+                        return@launch
+                    }
                     val binding = when {
                         !touched -> latestBinding
-                        latestBinding != ProviderBindingArgs.of(opened) && !overwrite -> {
-                            apply(s) { it.copy(saving = false, bindingConflict = true) }
-                            return@launch
-                        }
-                        !submitted.bound -> ProviderBindingArgs.NONE
+                        unbindsHere -> ProviderBindingArgs.NONE
                         else -> {
                             val providers = ProviderBinding.compatibleProviders(AgentType.DEEPSEEK, s.client.listModelProviders())
                             val provider = providers.firstOrNull { it.id == (submitted.providerId ?: st.provider?.id) }
@@ -298,22 +322,14 @@ class DeepSeekPanel(
                     ) {
                         throw DeepSeekAdapterTooOldException(DeepSeekConfig.agentVersion(latest))
                     }
-                    // The key and endpoint are one pair: one changed elsewhere since the panel
-                    // opened and either changed here would put the desktop's key on this
-                    // endpoint (or this key on the desktop's) — stop and ask.
-                    val pairMovedElsewhere = latest.env[DeepSeekConfig.API_KEY] != opened.env[DeepSeekConfig.API_KEY] ||
-                        latest.env[DeepSeekConfig.BASE_URL] != opened.env[DeepSeekConfig.BASE_URL]
-                    if (binding.providerId == null && latest.modelProviderId == null && typedChanged && pairMovedElsewhere && !overwrite) {
-                        apply(s) { it.copy(saving = false, endpointConflict = true) }
-                        return@launch
-                    }
                     val env = if (binding.providerId != null) {
                         DeepSeekConfig.boundEnv(latest.env, keepStored = binding.providerId == latest.modelProviderId)
                     } else {
                         DeepSeekConfig.envForSave(
                             latest.env, st.baseline.apiKey, st.baseline.baseUrl, submitted.apiKey, submitted.baseUrl,
-                            // An unbind's stored pair is the provider's; an overwritten pair is the one shown.
-                            replaceBoth = latest.modelProviderId != null || (typedChanged && pairMovedElsewhere),
+                            // Both fields together, as shown (a blank key deletes the key): never a
+                            // hidden stored key paired with a changed endpoint.
+                            replaceBoth = writesPair,
                         )
                     }
                     if (binding != latestBinding) {
@@ -377,11 +393,23 @@ class DeepSeekPanel(
         st.copy(routes = DeepSeekRoutesState(loaded = newer, draft = newer.routes))
     }
 
+    /** Having seen the newer routes, remove them all anyway (re-read once more first). */
+    fun clearOverNewer() {
+        _state.update { st ->
+            val newer = st.routes.conflict ?: return@update st
+            if (!st.routes.pendingClear) return@update st
+            st.copy(routes = st.routes.copy(loaded = newer, conflict = null, pendingClear = false))
+        }
+        saveRoutes(clear = true)
+    }
+
     /** Having seen the newer routes, keep the draft over them: they become its baseline and it
      *  is saved (re-read once more first, like any save). */
     fun keepDraftOverNewer() {
         _state.update { st ->
             val newer = st.routes.conflict ?: return@update st
+            // A conflicting "Remove all" is not a draft to save.
+            if (st.routes.pendingClear) return@update st
             st.copy(routes = st.routes.copy(loaded = newer, conflict = null))
         }
         saveRoutes()
@@ -407,7 +435,7 @@ class DeepSeekPanel(
                 ) {
                     // The draft's baseline stays the one it was made on, so a second Save cannot
                     // go through over routes the user has not seen.
-                    apply(s) { it.copy(routes = it.routes.copy(saving = false, conflict = fresh)) }
+                    apply(s) { it.copy(routes = it.routes.copy(saving = false, conflict = fresh, pendingClear = clear)) }
                     return@launch
                 }
                 capabilities.gatedWrite(ServerFeature.DEEPSEEK_ROUTES, s.snapshot) {

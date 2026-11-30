@@ -74,16 +74,18 @@ data class AgyPanelState(
     val saveError: Throwable? = null,
     /** The last save went through (cleared by the next edit). */
     val saved: Boolean = false,
-    /** The binding changed both here and elsewhere: ask before overwriting. */
-    val bindingConflict: Boolean = false,
-    /** The Google method or credentials changed both here and elsewhere (a key rotated here
-     *  while the desktop switched the method): ask before overwriting with what is shown. */
-    val googleConflict: Boolean = false,
+    /** What the last save would have overwritten that changed elsewhere: asked about together
+     *  — the binding, and the Google method or credentials (a key rotated here while the
+     *  desktop switched the method). */
+    val conflicts: Set<SaveConflict> = emptySet(),
     val fetchingModels: Boolean = false,
     /** A model list fetched from the bound provider, for the levels editor's picker. */
     val fetchedModels: List<String>? = null,
     val fetchError: Throwable? = null,
 ) {
+    val bindingConflict: Boolean get() = SaveConflict.BINDING in conflicts
+    val googleConflict: Boolean get() = SaveConflict.GOOGLE in conflicts
+
     val providers: List<ProviderView> get() = ProviderBinding.compatibleProviders(AgentType.ANTIGRAVITY, allProviders)
 
     /** The provider shown: the one picked, else (bound) the first. */
@@ -276,12 +278,15 @@ class AntigravityPanel(
 
     fun dismissFetched() = _state.update { it.copy(fetchedModels = null, fetchError = null) }
 
-    fun dismissConflict() = _state.update { it.copy(bindingConflict = false, googleConflict = false) }
+    fun dismissConflict() = _state.update { it.copy(conflicts = emptySet()) }
+
+    /** Save over every conflict the last save named — the user saw them all in one prompt. */
+    fun overwriteConflicts() = save(approved = _state.value.conflicts)
 
     /** Drop the edits and show the row as it is now (the other answer to a conflict). */
     fun discardEdits() {
         val s = sessions.live() ?: return
-        _state.update { it.copy(form = it.baseline, bindingConflict = false, googleConflict = false, saveError = null) }
+        _state.update { it.copy(form = it.baseline, conflicts = emptySet(), saveError = null) }
         load(s)
     }
 
@@ -319,16 +324,17 @@ class AntigravityPanel(
      * Save. The row is read again first; the env written is the latest row's with only what was
      * changed here applied over it; the binding is the latest row's unless it was changed here
      * (then this panel's — after asking, when it also changed elsewhere since the panel opened).
-     * Google settings changed here AND elsewhere are asked about the same way. [overwrite]
-     * answers either question: what is shown here is written over what changed elsewhere.
+     * Google settings changed here AND elsewhere are asked about the same way — every conflict in
+     * one prompt ([AgyPanelState.conflicts]); [approved] are the ones the user agreed to
+     * overwrite with what is shown, and the save goes ahead only when it covers all it finds.
      */
-    fun save(overwrite: Boolean = false) {
+    fun save(approved: Set<SaveConflict> = emptySet()) {
         val s = sessions.live() ?: return
         val st = _state.value
         val opened = st.row ?: return
         if (st.session != s.number || !st.canSave) return
         val submitted = st.form
-        apply(s) { it.copy(saving = true, saveError = null, saved = false, bindingConflict = false, googleConflict = false) }
+        apply(s) { it.copy(saving = true, saveError = null, saved = false, conflicts = emptySet()) }
         scope.launch {
             try {
                 writeLock.withLock {
@@ -338,12 +344,19 @@ class AntigravityPanel(
                     val googleTouched = !submitted.bound && submitted.values.googleDiffers(st.baseline.values)
                     val touched = st.bindingTouched || googleTouched
                     val latestBinding = ProviderBindingArgs.of(latest)
+                    // The method and its credentials are one decision: a key rotated here while the
+                    // desktop switched the method would save "successfully" and use neither.
+                    val googleMovedElsewhere = AntigravityFormValues.of(latest.env).googleDiffers(AntigravityFormValues.of(opened.env))
+                    val conflicts = buildSet {
+                        if (touched && latestBinding != ProviderBindingArgs.of(opened)) add(SaveConflict.BINDING)
+                        if (googleTouched && googleMovedElsewhere) add(SaveConflict.GOOGLE)
+                    }
+                    if (!approved.containsAll(conflicts)) {
+                        apply(s) { it.copy(saving = false, conflicts = conflicts) }
+                        return@launch
+                    }
                     val binding: ProviderBindingArgs = when {
                         !touched -> latestBinding
-                        latestBinding != ProviderBindingArgs.of(opened) && !overwrite -> {
-                            apply(s) { it.copy(saving = false, bindingConflict = true) }
-                            return@launch
-                        }
                         !submitted.bound -> ProviderBindingArgs.NONE
                         else -> {
                             // The provider as the server lists it now.
@@ -354,13 +367,6 @@ class AntigravityPanel(
                             val moved = provider.id != latest.modelProviderId
                             ProviderBindingArgs(provider.id, protocol.wire, AntigravityLevels.bindingModelFor(latest.env, st.levelRows, moved))
                         }
-                    }
-                    // The method and its credentials are one decision: a key rotated here while the
-                    // desktop switched the method would save "successfully" and use neither.
-                    val googleMovedElsewhere = AntigravityFormValues.of(latest.env).googleDiffers(AntigravityFormValues.of(opened.env))
-                    if (googleTouched && googleMovedElsewhere && !overwrite) {
-                        apply(s) { it.copy(saving = false, googleConflict = true) }
-                        return@launch
                     }
                     val gateway = when {
                         binding.providerId != null -> AntigravityGateway.BoundAtLaunch(

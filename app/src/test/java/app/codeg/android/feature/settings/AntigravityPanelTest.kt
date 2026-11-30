@@ -228,7 +228,7 @@ class AntigravityPanelTest {
         h.panel.save()
         h.panel.state.first { it.bindingConflict }
         assertTrue(server.sentTo("acp_update_agent_env").isEmpty())
-        h.panel.save(overwrite = true)
+        h.panel.overwriteConflicts()
         h.panel.state.first { it.saved }
         assertEquals(JsonPrimitive(7), lastEnvWrite()["modelProviderId"])
     }
@@ -307,7 +307,7 @@ class AntigravityPanelTest {
         h.panel.state.first { it.googleConflict }
         // Counterfactual: without the check the desktop's method wins and the key is dropped.
         assertTrue(server.sentTo("acp_update_agent_env").isEmpty())
-        h.panel.save(overwrite = true)
+        h.panel.overwriteConflicts()
         h.panel.state.first { it.saved }
         assertEquals(mapOf("AGY_AUTH_METHOD" to "gemini-api-key", "GEMINI_API_KEY" to "rotated"), lastEnvWrite().env())
     }
@@ -362,4 +362,26 @@ class AntigravityPanelTest {
     }
 
     // endregion
+
+    @Test
+    fun `an unbind with a rotated key over a desktop unbind to another method names both overwrites`() = runTest {
+        val opened = row(mapOf("AGY_AUTH_METHOD" to "gemini-api-key", "GEMINI_API_KEY" to "old"), providerId = 7, protocol = "openai_chat")
+        val latest = row(mapOf("AGY_AUTH_METHOD" to "agent-platform", "GOOGLE_API_KEY" to "desk"))
+        server.answer("acp_list_agents", opened, latest)
+        server.answer("list_model_providers", "[$both]")
+        server.answer("acp_update_agent_env", "0")
+        val h = Harness(this)
+        h.openAt("0.50.1")
+        h.panel.edit { it.copy(bound = false, values = it.values.copy(geminiApiKey = "rotated")) }
+        h.panel.save()
+        val st = h.panel.state.first { it.conflicts.isNotEmpty() }
+        assertEquals(setOf(SaveConflict.BINDING, SaveConflict.GOOGLE), st.conflicts)
+        // Counterfactual: a binding-only approval would restore Gemini and delete the desktop key.
+        h.panel.save(approved = setOf(SaveConflict.BINDING))
+        h.panel.state.first { it.conflicts.isNotEmpty() && !it.saving }
+        assertTrue(server.sentTo("acp_update_agent_env").isEmpty())
+        h.panel.overwriteConflicts()
+        h.panel.state.first { it.saved }
+        assertEquals(mapOf("AGY_AUTH_METHOD" to "gemini-api-key", "GEMINI_API_KEY" to "rotated"), lastEnvWrite().env())
+    }
 }

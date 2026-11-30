@@ -72,3 +72,19 @@ fun Capabilities.shownAtLeast(feature: ServerFeature): Boolean {
     if (isBelowMinimum) return false
     return feature.since?.let { v >= it } ?: true
 }
+
+/**
+ * What a self-contained panel's save would overwrite that changed elsewhere since the panel
+ * opened. A save asks once, naming every one of them, and goes ahead only with each approved
+ * (a later save that finds a new one asks again).
+ */
+enum class SaveConflict {
+    /** The model-provider binding. */
+    BINDING,
+
+    /** Antigravity's Google auth method and credentials. */
+    GOOGLE,
+
+    /** DeepSeek's key and endpoint (one pair). */
+    ENDPOINT,
+}

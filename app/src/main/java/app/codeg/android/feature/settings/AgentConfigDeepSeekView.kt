@@ -118,13 +118,10 @@ internal fun AgentConfigDeepSeekView(vm: AgentsViewModel) {
 
     if (st.routesAvailable) DeepSeekRoutesSection(st, vm, routesPaused = caps.state(ServerFeature.DEEPSEEK_ROUTES) != CapabilityState.SUPPORTED)
 
-    if (st.bindingConflict) {
-        BindingConflictDialog(onOverwrite = { vm.deepseek.save(overwrite = true) }, onDiscard = vm.deepseek::dismissConflict)
-    }
-    if (st.endpointConflict) {
+    if (st.conflicts.isNotEmpty()) {
         ChangedElsewhereDialog(
-            body = stringResource(R.string.agents_deepseek_pair_changed_body),
-            onOverwrite = { vm.deepseek.save(overwrite = true) },
+            body = conflictsBody(st.conflicts),
+            onOverwrite = vm.deepseek::overwriteConflicts,
             onReload = vm.deepseek::discardEdits,
             onDismiss = vm.deepseek::dismissConflict,
         )
@@ -187,8 +184,14 @@ private fun DeepSeekRoutesSection(st: DeepSeekPanelState, vm: AgentsViewModel, r
                         TextButton(onClick = vm.deepseek::takeNewerRoutes, enabled = !routes.saving) {
                             Text(stringResource(R.string.agents_deepseek_routes_take_newer), color = colors.accent)
                         }
-                        TextButton(onClick = vm.deepseek::keepDraftOverNewer, enabled = !routes.saving && !routesPaused) {
-                            Text(stringResource(R.string.agents_deepseek_routes_keep_mine), color = colors.danger)
+                        if (routes.pendingClear) {
+                            TextButton(onClick = vm.deepseek::clearOverNewer, enabled = !routes.saving && !routesPaused) {
+                                Text(stringResource(R.string.agents_deepseek_routes_clear_anyway), color = colors.danger)
+                            }
+                        } else {
+                            TextButton(onClick = vm.deepseek::keepDraftOverNewer, enabled = !routes.saving && !routesPaused) {
+                                Text(stringResource(R.string.agents_deepseek_routes_keep_mine), color = colors.danger)
+                            }
                         }
                     }
                 }
@@ -214,7 +217,7 @@ private fun DeepSeekRoutesSection(st: DeepSeekPanelState, vm: AgentsViewModel, r
                 if (routes.saved) NoteText(stringResource(R.string.agents_deepseek_routes_saved))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (loaded.configured) {
-                        TextButton(onClick = { confirmClear = true }, enabled = !routes.saving && !routesPaused) {
+                        TextButton(onClick = { confirmClear = true }, enabled = !routes.saving && !routesPaused && routes.conflict == null) {
                             Text(stringResource(R.string.agents_deepseek_routes_clear), color = colors.danger)
                         }
                     }

@@ -906,10 +906,14 @@
     <!-- Detail · advanced raw editor -->
     <string name="agents_custom_note">此 agent 在 codeg 桌面端注册。这里可以启用或停用它；启动命令、版本和图标都在桌面端管理。</string>
     <string name="agents_desktop_managed_note">此 agent 的设置在 codeg 桌面端管理。这里可以启用或停用它。</string>
+    <string name="agents_conflict_intro">打开此页后，以下内容已在别处修改，而你在这里也改了：</string>
+    <string name="agents_conflict_binding">模型供应商绑定：保存会用你的绑定替换当前绑定。</string>
+    <string name="agents_conflict_google">认证方式或其凭据：保存会用这里显示的内容覆盖当前设置。</string>
+    <string name="agents_conflict_endpoint">API 密钥与端点：保存会按这里显示的内容一起写入（密钥留空即删除密钥），覆盖当前设置。</string>
+    <string name="agents_conflict_outro">可以用这里显示的内容覆盖以上全部，或重新加载查看当前设置（你的修改会被丢弃）。</string>
+    <string name="agents_deepseek_routes_clear_anyway">仍然全部移除</string>
     <string name="agents_changed_elsewhere_title">已在别处修改</string>
     <string name="agents_changed_elsewhere_reload">重新加载</string>
-    <string name="agents_agy_google_changed_body">打开此页后，认证方式或其凭据已在别处修改。可以用这里显示的内容覆盖，或重新加载查看当前设置（你的修改会被丢弃）。</string>
-    <string name="agents_deepseek_pair_changed_body">打开此页后，API 密钥或端点已在别处修改。密钥与端点是配套的，会一起保存：可以用这里显示的内容覆盖，或重新加载查看当前设置（你的修改会被丢弃）。</string>
     <string name="agents_deepseek_binding_needs_010">绑定模型供应商需要 deepseek-acp 0.10.0 或更高版本（使用 Anthropic Messages）；当前为 %1$s。已有的绑定仍可移除。</string>
     <string name="agents_deepseek_base_url_hint_legacy">留空使用官方端点。deepseek-acp 0.10.0 之前使用 OpenAI Chat Completions，自定义端点须提供该接口。</string>
     <string name="agents_deepseek_base_url_invalid_legacy">请填写完整的 http(s) 地址且不带查询参数，例如 https://api.deepseek.com</string>

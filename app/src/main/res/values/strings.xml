@@ -914,10 +914,14 @@
     <!-- Detail · advanced raw editor -->
     <string name="agents_custom_note">This agent was registered in the codeg desktop app. You can enable or disable it here; its command, version and icon are managed there.</string>
     <string name="agents_desktop_managed_note">This agent\'s settings are managed in the codeg desktop app. You can enable or disable it here.</string>
+    <string name="agents_conflict_intro">Changed elsewhere since you opened this page, and changed here too:</string>
+    <string name="agents_conflict_binding">The model provider binding: saving puts yours in place of the current one.</string>
+    <string name="agents_conflict_google">The authentication method or its credentials: saving writes the ones shown here over the current ones.</string>
+    <string name="agents_conflict_endpoint">The API key and endpoint: saving writes both as shown here (a blank key removes the key) over the current ones.</string>
+    <string name="agents_conflict_outro">Overwrite all of these with what is shown here, or reload to see the current settings (your edits are dropped).</string>
+    <string name="agents_deepseek_routes_clear_anyway">Remove all anyway</string>
     <string name="agents_changed_elsewhere_title">Changed elsewhere</string>
     <string name="agents_changed_elsewhere_reload">Reload</string>
-    <string name="agents_agy_google_changed_body">The authentication method or its credentials were changed elsewhere since you opened this page. Overwrite them with what is shown here, or reload to see the current ones (your edits are dropped).</string>
-    <string name="agents_deepseek_pair_changed_body">The API key or endpoint was changed elsewhere since you opened this page. A key belongs to its endpoint, so both are saved together: overwrite them with what is shown here, or reload to see the current ones (your edits are dropped).</string>
     <string name="agents_deepseek_binding_needs_010">Binding a model provider needs deepseek-acp 0.10.0 or later, which speaks Anthropic Messages; this one is %1$s. An existing binding can still be removed.</string>
     <string name="agents_deepseek_base_url_hint_legacy">Leave empty for the official endpoint. deepseek-acp before 0.10.0 speaks OpenAI Chat Completions, so a custom endpoint must serve that.</string>
     <string name="agents_deepseek_base_url_invalid_legacy">Enter a full http(s) URL with no query string, for example https://api.deepseek.com</string>

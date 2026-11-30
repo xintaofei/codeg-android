@@ -136,7 +136,7 @@ class DeepSeekPanelTest {
         h.panel.state.first { it.endpointConflict }
         // Counterfactual: merged field by field, the desktop's new key would go to this endpoint.
         assertTrue(server.sentTo("acp_update_agent_env").isEmpty())
-        h.panel.save(overwrite = true)
+        h.panel.overwriteConflicts()
         h.panel.state.first { it.saved }
         val body = lastEnvWrite()
         assertEquals(mapOf("DEEPSEEK_API_KEY" to "k-old", "DEEPSEEK_ACP_MODEL" to "m", "DEEPSEEK_BASE_URL" to "https://gw/anthropic"), body.env())
@@ -402,6 +402,60 @@ class DeepSeekPanelTest {
         b.panel.saveRoutes(clear = true)
         b.panel.state.first { it.routes.saved }
         assertEquals("{}", server.sentTo("acp_update_deepseek_provider_routes").single().body)
+    }
+
+    // endregion
+
+    // region Review round 2
+
+    @Test
+    fun `an unbind shows a blank pair, and a desktop unbind keeping the provider's pair is asked about with it`() = runTest {
+        val copies = mapOf("DEEPSEEK_API_KEY" to "provider-key", "DEEPSEEK_BASE_URL" to "https://gw/anthropic")
+        // Opened bound; the desktop then unbound, leaving the provider's key and endpoint stored.
+        server.answer("acp_list_agents", row(copies, providerId = 3), row(copies))
+        server.answer("list_model_providers", "[$provider]")
+        server.answer("acp_load_deepseek_provider_routes", routes)
+        server.answer("acp_update_agent_env", "0")
+        val h = Harness(this)
+        h.openAt("0.50.1")
+        h.panel.edit { it.copy(bound = false, baseUrl = "https://mine/anthropic") }
+        h.panel.save()
+        val st = h.panel.state.first { it.conflicts.isNotEmpty() }
+        // One prompt names both overwrites.
+        assertEquals(setOf(SaveConflict.BINDING, SaveConflict.ENDPOINT), st.conflicts)
+        // Approving the binding alone is not approving the pair.
+        h.panel.save(approved = setOf(SaveConflict.BINDING))
+        h.panel.state.first { it.conflicts.isNotEmpty() && !it.saving }
+        assertTrue(server.sentTo("acp_update_agent_env").isEmpty())
+        h.panel.overwriteConflicts()
+        h.panel.state.first { it.saved }
+        // Counterfactual: the hidden provider key would have gone to this endpoint.
+        assertEquals(mapOf("DEEPSEEK_BASE_URL" to "https://mine/anthropic"), lastEnvWrite().env())
+    }
+
+    @Test
+    fun `a conflicted Remove all is resolved by removing all, never by saving the old draft`() = runTest {
+        val added = routes.replace("""{"id":"opencode-go","apiKeyEnv":"OPENCODE_API_KEY"}""", """{"id":"opencode-go","apiKeyEnv":"OPENCODE_API_KEY"},{"id":"openrouter"}""")
+        server.answer("acp_list_agents", row())
+        server.answer("list_model_providers", "[]")
+        server.answer("acp_load_deepseek_provider_routes", routes, added)
+        server.answer("acp_update_deepseek_provider_routes", "null")
+        val h = Harness(this)
+        h.openAt("0.50.1")
+        h.panel.state.first { it.routes.loaded != null }
+        h.panel.saveRoutes(clear = true)
+        val st = h.panel.state.first { it.routes.changedElsewhere }
+        assertTrue(st.routes.pendingClear)
+        // Neither "save mine" nor a repeated Remove all writes the stale draft.
+        h.panel.keepDraftOverNewer()
+        h.panel.saveRoutes(clear = true)
+        repeat(20) { runCurrent(); Thread.sleep(5) }
+        assertTrue(server.sentTo("acp_update_deepseek_provider_routes").isEmpty())
+        h.panel.clearOverNewer()
+        h.panel.state.first { it.routes.saved }
+        assertEquals("{}", server.sentTo("acp_update_deepseek_provider_routes").single().body)
+        // Loaded, re-read by the first Remove all, re-read again before the write, read after.
+        assertEquals(4, server.sentTo("acp_load_deepseek_provider_routes").size)
     }
 
     // endregion
