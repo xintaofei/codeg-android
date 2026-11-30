@@ -892,7 +892,12 @@ class SessionDetailViewModel @Inject constructor(
                 sendStatus = if (liveBuilder == null) null else it.sendStatus,
             )
         }
-        if (reload) reloadAfterEdit()
+        if (reload) {
+            reloadAfterEdit()
+        } else if (rollback.localTurns.isNotEmpty()) {
+            // The edit stopped the batch's metadata read; the batch is back, and so is the read.
+            syncTurnMetadata()
+        }
         queue.schedule()
     }
 
