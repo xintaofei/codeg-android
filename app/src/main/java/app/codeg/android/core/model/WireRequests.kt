@@ -148,7 +148,33 @@ data class PromptBody(
     val folderId: Int? = null,
     val conversationId: Int? = null,
     val clientMessageId: String? = null,
+    /**
+     * An edited message: the server cuts the agent's session back to just before it and admits
+     * this prompt in its place, in one step (server ≥ 0.49). Omitted when null — and it must be
+     * on every prompt that is not an edit: an older server ignores the key and would send the
+     * edit as a new message, so only a connection that reported `rewind_supported` gets one.
+     */
+    val rewind: RewindTargetBody? = null,
 )
+
+/** `acp_prompt`'s `rewind` (Rust `RewindTarget`, camelCase). [text] is the ORIGINAL message's
+ *  text blocks joined with `\n` — the server checks it against its parse. */
+@Serializable
+data class RewindTargetBody(val agentMessageId: String, val text: String)
+
+/** `create_ask_conversation` (server ≥ 0.49). */
+@Serializable
+data class CreateAskConversationBody(
+    val parentConversationId: Int,
+    /** The folder the ask's agent runs in: the main conversation's. */
+    val folderId: Int,
+    val agentType: AgentType,
+    val title: String? = null,
+)
+
+/** `list_ask_conversations` (server ≥ 0.49). */
+@Serializable
+data class ParentConversationBody(val parentConversationId: Int)
 
 @Serializable
 data class ConnectionIdBody(val connectionId: String)

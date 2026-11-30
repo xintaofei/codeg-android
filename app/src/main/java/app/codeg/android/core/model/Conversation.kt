@@ -59,7 +59,28 @@ data class ConversationSummary(
     /** Whether it may move to another folder (`move_conversations`): a root conversation, regular
      *  or chat. A sub-session moves with its parent. */
     val isMovable: Boolean get() = parentId == null && (kind == null || kind == "regular" || kind == "chat")
+
+    /** An ask conversation — a side question opened from a selection in [parentId] (server
+     *  ≥ 0.49). Listed under that conversation, not in the lists, until it is converted. */
+    val isAsk: Boolean get() = kind == KIND_ASK
+
+    companion object {
+        const val KIND_ASK = "ask"
+    }
 }
+
+/**
+ * What `create_ask_conversation` made — **camelCase** on the wire, unlike most responses, so it
+ * is decoded with the camel codec. [parentConversationId] is where the ask was filed, which is
+ * not always the conversation it was asked from: an ask asked from an ask goes under that ask's
+ * own main conversation.
+ */
+@Serializable
+data class AskConversationCreated(
+    val conversationId: Int,
+    val folderId: Int,
+    val parentConversationId: Int,
+)
 
 /** What `move_conversations` did (camelCase on the wire). */
 @Serializable

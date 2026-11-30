@@ -8,7 +8,9 @@ import kotlinx.coroutines.flow.asStateFlow
 /**
  * A parsed `codeg://` deep link. Mirrors the iOS `Route.from(url:)` cases:
  * `codeg://tab/<name>`, `codeg://conversation/<id>`, `codeg://project/<id>`,
- * `codeg://settings/<slug>`. Unknown hosts / unparseable ids yield null.
+ * `codeg://settings/<slug>` — and `codeg://session/<id>`, the mention a transcript holds for a
+ * conversation (an ask's link back to the one it was asked from), which opens it too. Unknown
+ * hosts / unparseable ids yield null.
  */
 sealed interface DeepLinkRoute {
     data class OpenTab(val tab: String) : DeepLinkRoute
@@ -18,12 +20,24 @@ sealed interface DeepLinkRoute {
 
     companion object {
         fun parse(uri: Uri?): DeepLinkRoute? {
-            if (uri == null || !uri.scheme.equals("codeg", ignoreCase = true)) return null
-            val host = uri.host?.lowercase() ?: return null
-            val seg = uri.pathSegments.firstOrNull()
+            if (uri == null) return null
+            return fromParts(uri.scheme, uri.host, uri.pathSegments.firstOrNull())
+        }
+
+        /** [parse] for a link as written (a transcript's `codeg://session/7`), without
+         *  android.net.Uri. Null for anything that is not a well-formed `codeg://` link. */
+        fun parse(url: String): DeepLinkRoute? {
+            val uri = runCatching { java.net.URI(url.trim()) }.getOrNull() ?: return null
+            val first = uri.path?.split('/')?.firstOrNull { it.isNotEmpty() }
+            return fromParts(uri.scheme, uri.host, first)
+        }
+
+        private fun fromParts(scheme: String?, rawHost: String?, seg: String?): DeepLinkRoute? {
+            if (!scheme.equals("codeg", ignoreCase = true)) return null
+            val host = rawHost?.lowercase() ?: return null
             return when (host) {
                 "tab" -> seg?.let { OpenTab(it.lowercase()) }
-                "conversation" -> seg?.toIntOrNull()?.let { OpenConversation(it) }
+                "conversation", "session" -> seg?.toIntOrNull()?.let { OpenConversation(it) }
                 "project", "folder" -> seg?.toIntOrNull()?.let { OpenProject(it) }
                 "settings" -> seg?.let { OpenSettings(it.lowercase()) }
                 else -> null

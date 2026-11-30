@@ -1,6 +1,10 @@
 package app.codeg.android.core.network
 
 import app.codeg.android.core.model.AgentType
+import app.codeg.android.core.model.AskConversationCreated
+import app.codeg.android.core.model.CreateAskConversationBody
+import app.codeg.android.core.model.ParentConversationBody
+import app.codeg.android.core.model.RewindTargetBody
 import app.codeg.android.core.model.AntigravityLoginOutcome
 import app.codeg.android.core.model.AntigravityLoginStart
 import app.codeg.android.core.model.DeepSeekProviderRoute
@@ -337,15 +341,20 @@ class CodegClient(
         return decode(text, ConversationConnectionInfo.serializer())
     }
 
-    /** Send a prompt to a live connection. The reply streams over the WebSocket. */
+    /**
+     * Send a prompt to a live connection. The reply streams over the WebSocket. [rewind] makes
+     * it an edited message (see [PromptBody.rewind]): only for a connection that reported
+     * `rewind_supported`.
+     */
     suspend fun prompt(
         connectionId: String,
         blocks: List<PromptInputBlock>,
         folderId: Int?,
         conversationId: Int?,
         clientMessageId: String?,
+        rewind: RewindTargetBody? = null,
     ) {
-        send("acp_prompt", encode(PromptBody(connectionId, blocks, folderId, conversationId, clientMessageId)))
+        send("acp_prompt", encode(PromptBody(connectionId, blocks, folderId, conversationId, clientMessageId, rewind)))
     }
 
     /** Cancel the in-flight turn on a connection. */
@@ -482,6 +491,36 @@ class CodegClient(
             send("update_conversation_branch_tag", encode(UpdateBranchTagBody(enabled, color))),
             BranchTagSetting.serializer(),
         )
+
+    // Ask conversations (server ≥ 0.49).
+
+    /** Open an ask conversation under [parentConversationId], running in [folderId]. The answer
+     *  is camelCase ([AskConversationCreated]). */
+    suspend fun createAskConversation(
+        parentConversationId: Int,
+        folderId: Int,
+        agentType: AgentType,
+        title: String?,
+    ): AskConversationCreated =
+        decodeCamel(
+            send(
+                "create_ask_conversation",
+                encode(CreateAskConversationBody(parentConversationId, folderId, agentType, title)),
+            ),
+            AskConversationCreated.serializer(),
+        )
+
+    /** The ask conversations filed under [parentConversationId], newest first (snake_case rows). */
+    suspend fun listAskConversations(parentConversationId: Int): List<ConversationSummary> =
+        decode(
+            send("list_ask_conversations", encode(ParentConversationBody(parentConversationId))),
+            ListSerializer(ConversationSummary.serializer()),
+        ).let(::listedConversations)
+
+    /** Turn an ask conversation into an ordinary one (a quiet no-op for one that is not). */
+    suspend fun detachAskConversation(conversationId: Int) {
+        send("detach_ask_conversation", encode(ConversationIdBody(conversationId)))
+    }
 
     /** Permanently delete a conversation (server `delete_conversation`). */
     suspend fun deleteConversation(conversationId: Int) {

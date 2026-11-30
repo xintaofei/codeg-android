@@ -204,3 +204,18 @@ val ApiError.isAuthFailure: Boolean
             lower.contains("could not read password") ||
             lower.contains("logon failed")
     }
+
+/**
+ * The agent declined an edited message's rewind (`AcpError::RewindRefused`): nothing changed and
+ * nothing was sent. Its word for why — `busy`, `backgroundWork`, `beforeCompaction`,
+ * `clearedContext`, codeg's `unavailable`, or another the client reads as "other". Over HTTP it
+ * is a 400 `invalid_input` like the other recoverable refusals, so it is matched on the message,
+ * as the web does (`rewind-refused.ts`); null for any other failure.
+ */
+val ApiError.rewindRefusedReason: String?
+    get() {
+        if (this !is ApiError.Server) return null
+        return REWIND_REFUSED.find(serverMessage)?.groupValues?.get(1)
+    }
+
+private val REWIND_REFUSED = Regex("""edited message refused: ([A-Za-z_]+)""")

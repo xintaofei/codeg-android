@@ -175,6 +175,14 @@ data class MessageTurn(
     @Serializable(with = InstantSerializer::class)
     val completedAt: Instant? = null,
     /**
+     * The id the AGENT knows this turn's message by (`agent_message_id`, server ≥ 0.49). On a
+     * USER turn it names the turn as a rewind point — what "edit and resend" cuts the agent's
+     * session at (Claude's prompt record uuid, Codex's turn id); absent on a user message that
+     * opens no turn of its own, and on one this client just sent until a read places it
+     * ([app.codeg.android.feature.sessiondetail.turnMetadataPatches]).
+     */
+    val agentMessageId: String? = null,
+    /**
      * Client-only: the transcript's name (`turn-N`) for a turn this client folded in itself
      * (`live-…`), once a metadata read could place it — what "Fork from here" names. Read a
      * fork point as `sourceTurnId ?: id`.
