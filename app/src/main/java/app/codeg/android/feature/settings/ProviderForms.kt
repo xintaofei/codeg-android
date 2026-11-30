@@ -95,14 +95,16 @@ object ProviderForms {
         }
     }
 
-    /** A base URL as compared for [savedKeyFits]: trimmed, no trailing slash, the scheme and
-     *  host in any case — but the path and query as written (they are case-sensitive). */
-    private fun comparableUrl(url: String): String {
-        val u = url.trim().trimEnd('/')
-        val schemeEnd = u.indexOf("://")
-        if (schemeEnd < 0) return u
-        val authorityEnd = u.indexOfAny(charArrayOf('/', '?', '#'), schemeEnd + 3).let { if (it < 0) u.length else it }
-        return u.substring(0, authorityEnd).lowercase() + u.substring(authorityEnd)
+    /** A base URL's parts as compared for [savedKeyFits]: scheme and host in any case, the
+     *  port, the path with trailing slashes dropped from the PATH only, and the query and the
+     *  fragment exactly as written (`?tenant=team/` is not `?tenant=team`). Null when it is no
+     *  absolute URL. */
+    private fun comparableUrl(url: String): List<String?>? {
+        val uri = runCatching { java.net.URI(url.trim()) }.getOrNull() ?: return null
+        val scheme = uri.scheme?.lowercase() ?: return null
+        val host = uri.host?.lowercase() ?: return null
+        val path = (uri.rawPath ?: "").trimEnd('/')
+        return listOf(scheme, host, uri.port.toString(), path, uri.rawQuery, uri.rawFragment, uri.rawUserInfo)
     }
 
     /**
@@ -112,8 +114,7 @@ object ProviderForms {
      * whatever the URL — so a key has to be typed for it.
      */
     fun savedKeyFits(existing: ProviderView, baseUrl: String): Boolean {
-        val wanted = comparableUrl(baseUrl)
-        if (wanted.isEmpty()) return false
+        val wanted = comparableUrl(baseUrl) ?: return false
         val saved = existing.endpoints.map { it.baseUrl } + listOfNotNull(existing.legacyApiUrl)
         return saved.any { comparableUrl(it) == wanted }
     }

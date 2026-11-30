@@ -154,6 +154,18 @@ class ProviderTemplatesTest {
     }
 
     @Test
+    fun `the URL is compared by parts - trailing slashes off the path only, query and port exact`() {
+        fun view(url: String) = existing.copy(endpoints = listOf(ProviderEndpoint(ProviderProtocol.AnthropicMessages, url)))
+        assertTrue(ProviderForms.savedKeyFits(view("https://gw/v1?tenant=team"), "https://GW/v1/?tenant=team"))
+        // The server keeps the query when it fetches: a slash there is another URL.
+        assertTrue(!ProviderForms.savedKeyFits(view("https://gw/v1?tenant=team"), "https://gw/v1?tenant=team/"))
+        assertTrue(!ProviderForms.savedKeyFits(view("https://gw/v1?tenant=team"), "https://gw/v1?tenant=Team"))
+        assertTrue(!ProviderForms.savedKeyFits(view("https://gw/v1"), "https://gw:8443/v1"))
+        assertTrue(!ProviderForms.savedKeyFits(view("https://gw/v1"), "https://gw/v1#x"))
+        assertTrue(!ProviderForms.savedKeyFits(view("https://gw/v1"), "not a url"))
+    }
+
+    @Test
     fun `a V1 model picked from a fetched list is Claude's main slot, or the plain id`() {
         assertEquals("""{"main":"glm-6","haiku":"h"}""".let { CodegJson.camel.parseToJsonElement(it) },
             CodegJson.camel.parseToJsonElement(ProviderForms.legacyModelPicking(AgentType.CLAUDE_CODE, """{"main":"old","haiku":"h"}""", "glm-6")))
