@@ -78,6 +78,7 @@ import app.codeg.android.feature.server.ServerListScreen
 import app.codeg.android.feature.sessiondetail.SessionDetailScreen
 import app.codeg.android.feature.sessions.SessionListScreen
 import app.codeg.android.feature.tags.TagsManagerScreen
+import app.codeg.android.feature.tasks.TaskDetailScreen
 
 /**
  * Bottom-navigation destinations. Each carries an outlined icon (unselected) and
@@ -198,6 +199,7 @@ fun MainShell(appViewModel: AppViewModel, servers: List<ServerProfile>) {
             is app.codeg.android.core.common.DeepLinkRoute.OpenConversation -> nav.navigate("conversation/${route.id}")
             is app.codeg.android.core.common.DeepLinkRoute.OpenProject -> nav.navigate("project/${route.id}")
             is app.codeg.android.core.common.DeepLinkRoute.OpenSettings -> toTab(HomeTab.SETTINGS)
+            is app.codeg.android.core.common.DeepLinkRoute.OpenTask -> nav.navigate("task/${route.id}")
         }
         app.codeg.android.core.common.DeepLinkBus.consume(route)
     }
@@ -275,7 +277,13 @@ fun MainShell(appViewModel: AppViewModel, servers: List<ServerProfile>) {
                 frame(HomeTab.FOLDERS) { ProjectListScreen(onOpenFolder = { id -> nav.navigate("project/$id") }) }
             }
             composable(HomeTab.ACTIVITY.route) {
-                frame(HomeTab.ACTIVITY) { ActivityScreen(onOpenConversation = { id -> nav.navigate("conversation/$id") }) }
+                frame(HomeTab.ACTIVITY) {
+                    ActivityScreen(
+                        onOpenConversation = { id -> nav.navigate("conversation/$id") },
+                        onOpenTask = { id -> nav.navigate("task/$id") },
+                        onOpenTaskConversation = { id, taskId -> nav.navigate("conversation/$id?taskId=$taskId") },
+                    )
+                }
             }
             composable(HomeTab.SEARCH.route) {
                 frame(HomeTab.SEARCH) { SearchScreen(onOpenConversation = { id -> nav.navigate("conversation/$id") }) }
@@ -285,8 +293,14 @@ fun MainShell(appViewModel: AppViewModel, servers: List<ServerProfile>) {
             }
 
             composable(
-                route = "conversation/{id}",
-                arguments = listOf(navArgument("id") { type = NavType.IntType }),
+                route = "conversation/{id}?taskId={taskId}",
+                arguments = listOf(
+                    navArgument("id") { type = NavType.IntType },
+                    navArgument("taskId") {
+                        type = NavType.IntType
+                        defaultValue = -1
+                    },
+                ),
             ) {
                 SessionDetailScreen(
                     onBack = { nav.popBackStack() },
@@ -316,7 +330,21 @@ fun MainShell(appViewModel: AppViewModel, servers: List<ServerProfile>) {
                 route = "project/{folderId}",
                 arguments = listOf(navArgument("folderId") { type = NavType.IntType }),
             ) {
-                ProjectDetailScreen(onBack = { nav.popBackStack() })
+                ProjectDetailScreen(
+                    onBack = { nav.popBackStack() },
+                    onOpenTask = { id -> nav.navigate("task/$id") },
+                    onOpenTaskConversation = { id, taskId -> nav.navigate("conversation/$id?taskId=$taskId") },
+                )
+            }
+
+            composable(
+                route = "task/{id}",
+                arguments = listOf(navArgument("id") { type = NavType.IntType }),
+            ) {
+                TaskDetailScreen(
+                    onBack = { nav.popBackStack() },
+                    onOpenConversation = { id, taskId -> nav.navigate("conversation/$id?taskId=$taskId") },
+                )
             }
 
             composable(ROUTE_TAGS) {

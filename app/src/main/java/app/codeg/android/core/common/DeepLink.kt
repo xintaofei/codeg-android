@@ -9,7 +9,8 @@ import kotlinx.coroutines.flow.asStateFlow
  * A parsed `codeg://` deep link. Mirrors the iOS `Route.from(url:)` cases:
  * `codeg://tab/<name>`, `codeg://conversation/<id>`, `codeg://project/<id>`,
  * `codeg://settings/<slug>` — and `codeg://session/<id>`, the mention a transcript holds for a
- * conversation (an ask's link back to the one it was asked from), which opens it too. Unknown
+ * conversation (an ask's link back to the one it was asked from), which opens it too — and
+ * `codeg://task/<id>`, a to-do on the board. Unknown
  * hosts / unparseable ids yield null.
  */
 sealed interface DeepLinkRoute {
@@ -17,6 +18,7 @@ sealed interface DeepLinkRoute {
     data class OpenConversation(val id: Int) : DeepLinkRoute
     data class OpenProject(val id: Int) : DeepLinkRoute
     data class OpenSettings(val slug: String) : DeepLinkRoute
+    data class OpenTask(val id: Int) : DeepLinkRoute
 
     companion object {
         fun parse(uri: Uri?): DeepLinkRoute? {
@@ -40,6 +42,7 @@ sealed interface DeepLinkRoute {
                 "conversation", "session" -> seg?.toIntOrNull()?.let { OpenConversation(it) }
                 "project", "folder" -> seg?.toIntOrNull()?.let { OpenProject(it) }
                 "settings" -> seg?.let { OpenSettings(it.lowercase()) }
+                "task" -> seg?.toIntOrNull()?.takeIf { it > 0 }?.let { OpenTask(it) }
                 else -> null
             }
         }

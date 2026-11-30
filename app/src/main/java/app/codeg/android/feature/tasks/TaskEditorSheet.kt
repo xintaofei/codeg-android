@@ -1,0 +1,240 @@
+package app.codeg.android.feature.tasks
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import app.codeg.android.R
+import app.codeg.android.core.designsystem.theme.CodegTheme
+import app.codeg.android.core.model.AgentType
+import app.codeg.android.core.model.FolderDetail
+
+/**
+ * The new / edit to-do sheet (appendix E §E.2.2): title, plain-text description (read-only when it
+ * holds attachments or references), project, base branch, agent (inherit or one agent with its
+ * defaults), templates. Its draft and its save live in [TaskWrites], so a rotation or a failed save
+ * keeps everything typed, and a second tap while saving does nothing.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun TaskEditorSheet(state: TaskEditorState, writes: TaskWrites, folders: List<FolderDetail>) {
+    val colors = CodegTheme.colors
+    val context = LocalContext.current
+    val draft = state.draft
+    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(onDismissRequest = writes::dismissEditor, sheetState = sheet, containerColor = colors.bgElevated) {
+        Column(
+            Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                stringResource(if (draft.isEdit) R.string.board_editor_edit_title else R.string.board_editor_new_title),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.textPrimary,
+            )
+            if (state.conflict) {
+                Column(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(colors.danger.copy(alpha = 0.10f)).padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(stringResource(R.string.board_editor_conflict), color = colors.textPrimary, fontSize = 13.sp)
+                    OutlinedButton(onClick = writes::rebaseEditor, enabled = !state.saving) { Text(stringResource(R.string.board_editor_reload)) }
+                }
+            }
+            // Typed text is held here too (seeded from the draft, re-seeded when a template replaces it),
+            // so the field never waits on a round trip through the view model while typing.
+            var title by rememberSaveable(state.revision) { mutableStateOf(draft.title) }
+            var description by rememberSaveable(state.revision) { mutableStateOf(draft.description) }
+            var baseBranch by rememberSaveable(state.revision) { mutableStateOf(draft.baseBranch) }
+            OutlinedTextField(
+                value = title,
+                onValueChange = { v -> title = v; writes.updateDraft { it.withTitle(v) } },
+                label = { Text(stringResource(R.string.board_editor_title)) },
+                placeholder = { Text(stringResource(R.string.board_editor_title_placeholder)) },
+                isError = state.problem == DraftProblem.TITLE,
+                supportingText = if (state.problem == DraftProblem.TITLE) { { Text(stringResource(R.string.board_editor_title_required)) } } else null,
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            if (draft.descriptionEditable) {
+                OutlinedTextField(
+                    value = description,
+                    onValueChange = { v -> description = v; writes.updateDraft { it.withDescription(v) } },
+                    label = { Text(stringResource(R.string.board_editor_description)) },
+                    placeholder = { Text(stringResource(R.string.board_editor_description_placeholder)) },
+                    isError = state.problem == DraftProblem.DESCRIPTION,
+                    supportingText = if (state.problem == DraftProblem.DESCRIPTION) { { Text(stringResource(R.string.board_editor_description_required)) } } else null,
+                    minLines = 4,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp),
+                )
+            } else {
+                Labeled(stringResource(R.string.board_editor_description)) {
+                    Text(draft.description, color = colors.textPrimary, maxLines = 8)
+                    Note(stringResource(R.string.board_editor_description_locked))
+                }
+            }
+            FolderField(draft, folders, state.problem == DraftProblem.FOLDER) { id -> writes.updateDraft { it.withFolder(id) } }
+            if (draft.baseBranchEditable) {
+                OutlinedTextField(
+                    value = baseBranch,
+                    onValueChange = { v -> baseBranch = v; writes.updateDraft { it.withBaseBranch(v) } },
+                    label = { Text(stringResource(R.string.board_editor_base_branch)) },
+                    placeholder = { Text(stringResource(R.string.board_editor_base_branch_hint)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            } else if (draft.original?.sourceKind != "forge_pr") {
+                Labeled(stringResource(R.string.board_editor_base_branch)) {
+                    Text(draft.original?.baseBranch ?: draft.baseBranch.ifEmpty { "—" }, color = colors.textPrimary)
+                    Note(stringResource(R.string.board_editor_base_branch_locked))
+                }
+            }
+            AgentField(state, onPick = { choice -> writes.updateDraft { it.withAgent(choice) } })
+            Templates(state, onLoad = writes::loadTemplates, onApply = writes::applyTemplate)
+            state.error?.takeUnless { state.conflict }?.let { Text(taskErrorText(context, it), color = colors.danger, fontSize = 13.sp) }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, androidx.compose.ui.Alignment.End)) {
+                TextButton(onClick = writes::dismissEditor, enabled = !state.saving) { Text(stringResource(R.string.common_cancel)) }
+                Button(
+                    onClick = writes::saveEditor,
+                    enabled = !state.saving && !state.conflict && writes.writable() == app.codeg.android.core.data.CapabilityState.SUPPORTED,
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
+                ) {
+                    if (state.saving) CircularProgressIndicator(Modifier.padding(2.dp).heightIn(max = 16.dp), strokeWidth = 2.dp, color = colors.onAccent)
+                    else Text(stringResource(R.string.board_editor_save))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Labeled(label: String, content: @Composable () -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(label, fontSize = 12.sp, color = CodegTheme.colors.textTertiary)
+        content()
+    }
+}
+
+@Composable
+private fun Note(text: String) {
+    Text(text, fontSize = 12.sp, color = CodegTheme.colors.textSecondary)
+}
+
+/** A tap target that opens a dropdown of choices. */
+@Composable
+private fun Picker(label: String, value: String, enabled: Boolean, isError: Boolean = false, items: @Composable (close: () -> Unit) -> Unit) {
+    val colors = CodegTheme.colors
+    var open by remember { mutableStateOf(false) }
+    Labeled(label) {
+        Box {
+            Text(
+                value,
+                color = if (isError) colors.danger else if (enabled) colors.textPrimary else colors.textSecondary,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(colors.textTertiary.copy(alpha = 0.10f))
+                    .clickable(enabled = enabled) { open = true }
+                    .padding(horizontal = 12.dp, vertical = 12.dp),
+            )
+            DropdownMenu(expanded = open, onDismissRequest = { open = false }) { items { open = false } }
+        }
+    }
+}
+
+@Composable
+private fun FolderField(draft: TaskDraft, folders: List<FolderDetail>, missing: Boolean, onPick: (Int) -> Unit) {
+    val name = folders.firstOrNull { it.id == draft.folderId }?.name
+        ?: draft.folderId?.let { "#$it" }
+        ?: stringResource(R.string.board_editor_folder_required)
+    Picker(stringResource(R.string.board_editor_project), name, enabled = draft.folderEditable, isError = missing) { close ->
+        folders.forEach { f ->
+            DropdownMenuItem(text = { Text(f.name) }, onClick = { close(); onPick(f.id) })
+        }
+    }
+    if (!draft.folderEditable) Note(stringResource(R.string.board_editor_folder_locked))
+}
+
+@Composable
+private fun AgentField(state: TaskEditorState, onPick: (AgentChoice) -> Unit) {
+    val draft = state.draft
+    val locked = draft.agentLocked(state.replacesConversation)
+    val agents = state.agents.orEmpty()
+    val label = when (val a = draft.agent) {
+        AgentChoice.Untouched -> draft.original?.configAgentType?.let { agentName(it, state) }
+            ?: stringResource(R.string.board_editor_agent_unchanged)
+        AgentChoice.Inherit -> stringResource(R.string.board_editor_agent_inherit)
+        is AgentChoice.Agent -> agentName(a.wire, state)
+    }
+    Picker(stringResource(R.string.board_editor_agent), label, enabled = !locked) { close ->
+        DropdownMenuItem(text = { Text(stringResource(R.string.board_editor_agent_inherit)) }, onClick = { close(); onPick(AgentChoice.Inherit) })
+        agents.forEach { a ->
+            DropdownMenuItem(
+                text = { Text(a.name.ifBlank { a.agentType.displayName }) },
+                onClick = { close(); onPick(AgentChoice.Agent(a.agentType.wire)) },
+            )
+        }
+    }
+    Note(stringResource(if (locked) R.string.board_editor_agent_locked else R.string.board_editor_agent_defaults_hint))
+}
+
+private fun agentName(wire: String, state: TaskEditorState): String =
+    state.agents?.firstOrNull { it.agentType.wire == wire }?.name?.takeIf { it.isNotBlank() } ?: AgentType.fromWire(wire).displayName
+
+@Composable
+private fun Templates(state: TaskEditorState, onLoad: () -> Unit, onApply: (app.codeg.android.core.model.WorkTaskTemplate) -> Unit) {
+    val colors = CodegTheme.colors
+    var shown by rememberSaveable { mutableStateOf(false) }
+    TextButton(onClick = { shown = !shown; if (shown && state.templates == null) onLoad() }) { Text(stringResource(R.string.board_editor_templates)) }
+    if (!shown) return
+    when {
+        state.templatesLoading && state.templates == null -> CircularProgressIndicator(Modifier.heightIn(max = 20.dp), strokeWidth = 2.dp)
+        state.templates.isNullOrEmpty() -> Note(stringResource(R.string.board_editor_templates_empty))
+        else -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            state.templates.forEach { t ->
+                Column(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { onApply(t); shown = false }.padding(8.dp),
+                ) {
+                    Text(t.name.ifBlank { t.title }, color = colors.textPrimary, fontWeight = FontWeight.Medium)
+                    if (t.displayText.isNotBlank()) Text(t.displayText, color = colors.textSecondary, fontSize = 12.sp, maxLines = 2)
+                }
+            }
+        }
+    }
+}

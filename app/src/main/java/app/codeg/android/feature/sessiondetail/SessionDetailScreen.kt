@@ -18,6 +18,7 @@ import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -654,6 +655,11 @@ fun SessionDetailScreen(
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                     )
                 }
+                // Opened from a to-do: say who drives it, and what chatting here does to it.
+                viewModel.drivenByTaskId?.let { taskId ->
+                    var drivenShown by rememberSaveable { mutableStateOf(true) }
+                    if (drivenShown) TaskDrivenBanner(taskId, onDismiss = { drivenShown = false })
+                }
                 // Keep the last shown message so the exit animation has content to fade.
                 var lastNotice by remember { mutableStateOf("") }
                 LaunchedEffect(ui.notice) { ui.notice?.let { lastNotice = it } }
@@ -1131,6 +1137,26 @@ private fun QueueStrip(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun TaskDrivenBanner(taskId: Int, onDismiss: () -> Unit) {
+    val colors = CodegTheme.colors
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(colors.accent.copy(alpha = 0.10f))
+            .padding(start = 14.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(stringResource(R.string.board_driven_by_task, taskId), style = androidx.compose.material3.MaterialTheme.typography.bodySmall, color = colors.textPrimary)
+            Text(stringResource(R.string.board_driven_by_task_hint), style = androidx.compose.material3.MaterialTheme.typography.labelSmall, color = colors.textSecondary)
+        }
+        IconButton(onClick = onDismiss) {
+            Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.common_dismiss), tint = colors.textSecondary)
         }
     }
 }

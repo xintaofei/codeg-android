@@ -50,17 +50,22 @@ import app.codeg.android.core.designsystem.component.LivePulse
 import app.codeg.android.core.designsystem.component.LoadingView
 import app.codeg.android.core.designsystem.theme.CodegTheme
 import app.codeg.android.core.designsystem.theme.colorFromHex
+import app.codeg.android.feature.tasks.TaskBoardContent
+import app.codeg.android.feature.tasks.TaskBoardViewModel
 
 private enum class ProjectTab(val labelRes: Int) {
     FILES(R.string.projects_tab_files),
     CHANGES(R.string.projects_tab_changes),
     COMMITS(R.string.projects_tab_commits),
+    TASKS(R.string.board_segment_todos),
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ProjectDetailScreen(
     onBack: () -> Unit,
+    onOpenTask: (Int) -> Unit = {},
+    onOpenTaskConversation: (conversationId: Int, taskId: Int) -> Unit = { _, _ -> },
     viewModel: ProjectDetailViewModel = hiltViewModel(),
 ) {
     val ui by viewModel.ui.collectAsStateWithLifecycle()
@@ -135,6 +140,12 @@ fun ProjectDetailScreen(
                                 ProjectTab.FILES -> FolderFilesView(client, folder.path)
                                 ProjectTab.CHANGES -> FolderChangesView(viewModel, client, folder.path, onCommit = { showCommit = true })
                                 ProjectTab.COMMITS -> FolderCommitsView(viewModel, client, folder.path)
+                                ProjectTab.TASKS -> {
+                                    // This project's to-dos: the board fixed to its folder.
+                                    val board: TaskBoardViewModel = hiltViewModel(key = "project-board-${folder.id}")
+                                    remember(board, folder.id) { board.bind(folder.id) }
+                                    TaskBoardContent(board, onOpenTask = onOpenTask, onOpenConversation = onOpenTaskConversation)
+                                }
                             }
                         }
                     }

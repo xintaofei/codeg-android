@@ -44,6 +44,19 @@ import app.codeg.android.core.designsystem.component.LoadingView
 import app.codeg.android.core.designsystem.theme.CodegTheme
 import app.codeg.android.feature.sessions.CollapsibleSectionHeader
 import app.codeg.android.feature.sessions.SessionRow
+import app.codeg.android.feature.tasks.TaskBoardContent
+import app.codeg.android.feature.tasks.TaskBoardViewModel
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
 import java.time.Instant
 
 /**
@@ -56,11 +69,22 @@ import java.time.Instant
 @Composable
 fun ActivityScreen(
     onOpenConversation: (Int) -> Unit,
+    onOpenTask: (Int) -> Unit = {},
+    onOpenTaskConversation: (conversationId: Int, taskId: Int) -> Unit = { id, _ -> onOpenConversation(id) },
     viewModel: ActivityViewModel = hiltViewModel(),
 ) {
     val ui by viewModel.ui.collectAsStateWithLifecycle()
     val sections by viewModel.sections.collectAsStateWithLifecycle()
     var collapsed by rememberSaveable { mutableStateOf(emptySet<String>()) }
+    // 会话 | 待办 (sync plan U13): the board lives here rather than in a sixth tab.
+    var showBoard by rememberSaveable { mutableStateOf(false) }
+    val board: TaskBoardViewModel = hiltViewModel(key = "activity-board")
+    val boardUi by board.ui.collectAsStateWithLifecycle()
+    // The segment's count needs the rows even while the sessions are shown.
+    androidx.lifecycle.compose.LifecycleStartEffect(board) {
+        board.setBadgeVisible(true)
+        onStopOrDispose { board.setBadgeVisible(false) }
+    }
     val colors = CodegTheme.colors
 
     Scaffold(
@@ -73,7 +97,13 @@ fun ActivityScreen(
             )
         },
     ) { padding ->
-        Box(Modifier.padding(padding).fillMaxSize()) {
+        Column(Modifier.padding(padding).fillMaxSize()) {
+        ActivitySegments(showBoard, boardUi.attentionTotal) { showBoard = it }
+        if (showBoard) {
+            TaskBoardContent(board, onOpenTask = onOpenTask, onOpenConversation = onOpenTaskConversation, modifier = Modifier.weight(1f))
+            return@Column
+        }
+        Box(Modifier.weight(1f).fillMaxSize()) {
             when {
                 ui.loading && !ui.hasLoaded ->
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { LoadingView(stringResource(R.string.common_loading)) }
@@ -130,6 +160,45 @@ fun ActivityScreen(
                         ui.lastRefreshed?.let { ts ->
                             item("updated", contentType = "footer") { UpdatedFooter(ts) }
                         }
+                    }
+                }
+            }
+        }
+        }
+    }
+}
+
+/** 会话 | 待办, with the count of to-dos needing the user on the second (U15: nowhere else). */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ActivitySegments(showBoard: Boolean, attention: Int, onSelect: (Boolean) -> Unit) {
+    val colors = CodegTheme.colors
+    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
+        listOf(false, true).forEachIndexed { i, board ->
+            SegmentedButton(
+                selected = showBoard == board,
+                onClick = { onSelect(board) },
+                shape = SegmentedButtonDefaults.itemShape(index = i, count = 2),
+                colors = SegmentedButtonDefaults.colors(
+                    activeContainerColor = colors.accent.copy(alpha = 0.18f),
+                    activeContentColor = colors.accent,
+                    activeBorderColor = colors.accent.copy(alpha = 0.5f),
+                    inactiveContainerColor = Color.Transparent,
+                    inactiveContentColor = colors.textSecondary,
+                    inactiveBorderColor = colors.surfaceStroke,
+                ),
+                icon = {},
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(stringResource(if (board) R.string.board_segment_todos else R.string.board_segment_sessions), maxLines = 1)
+                    if (board && attention > 0) {
+                        Text(
+                            attention.toString(),
+                            color = colors.onAccent,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.clip(RoundedCornerShape(50)).background(colors.accent).padding(horizontal = 6.dp, vertical = 1.dp),
+                        )
                     }
                 }
             }

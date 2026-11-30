@@ -157,6 +157,9 @@ class SessionDetailViewModel @Inject constructor(
     /** A new task may be pre-seeded with a folder (e.g. a worktree a branch switch opened). */
     private val folderIdArg: Int? = savedStateHandle.get<Int>("folderId")?.takeIf { it >= 0 }
 
+    /** The to-do this conversation was opened from (the board's "open conversation"), or null. */
+    val drivenByTaskId: Int? = savedStateHandle.get<Int>("taskId")?.takeIf { it > 0 }
+
     private var profile: ServerProfile? = null
     private var client: CodegClient? = null
     /** The server this screen was loaded for: its client, and everything bound to one server
