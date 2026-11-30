@@ -166,14 +166,18 @@ class ProviderTemplatesTest {
     }
 
     @Test
-    fun `an internationalized host fits as saved, and by its parts`() {
+    fun `an internationalized host fits as saved, and never by folding`() {
         fun view(url: String) = existing.copy(endpoints = listOf(ProviderEndpoint(ProviderProtocol.AnthropicMessages, url)))
-        // `URI` reads no host here: the unchanged saved URL must still pass.
+        // No parser reads this host: the unchanged saved URL must still pass.
         assertTrue(ProviderForms.savedKeyFits(view("https://模型.example/v1"), "https://模型.example/v1"))
-        assertTrue(ProviderForms.savedKeyFits(view("https://模型.example/v1"), " https://模型.EXAMPLE/v1/ "))
-        assertTrue(ProviderForms.savedKeyFits(view("https://模型.example/v1"), "https://" + java.net.IDN.toASCII("模型") + ".example/v1"))
+        assertTrue(ProviderForms.savedKeyFits(view("https://模型.example/v1"), " https://模型.example/v1/ "))
+        // No IDN folding: Codeg treats these as other hosts, so the saved key does not go there.
+        assertTrue(!ProviderForms.savedKeyFits(view("https://faß.example/v1"), "https://fass.example/v1"))
+        assertTrue(!ProviderForms.savedKeyFits(view("https://模型.example/v1"), "https://" + java.net.IDN.toASCII("模型") + ".example/v1"))
         assertTrue(!ProviderForms.savedKeyFits(view("https://模型.example/v1"), "https://其他.example/v1"))
         assertTrue(!ProviderForms.savedKeyFits(view("https://模型.example/v1?t=a"), "https://模型.example/v1?t=a/"))
+        // An ASCII host still compares in any case.
+        assertTrue(ProviderForms.savedKeyFits(view("https://gw.example/v1"), "https://GW.Example/v1"))
     }
 
     @Test

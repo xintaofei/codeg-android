@@ -95,33 +95,44 @@ object ProviderForms {
         }
     }
 
-    /** A base URL's parts as compared for [savedKeyFits]: scheme and host in any case, the
-     *  port, the path with trailing slashes dropped from the PATH only, and the query and the
-     *  fragment exactly as written (`?tenant=team/` is not `?tenant=team`). Null when it is no
-     *  absolute URL. */
+    /**
+     * A base URL's parts as compared for [savedKeyFits], read by hand (no `URI`, no IDN): the
+     * scheme in any case; the host in any case when ASCII, else exactly as written — no IDN
+     * folding, which would make `faß.example` equal `fass.example`, two hosts to the server;
+     * the user info and port as written; the path with trailing slashes dropped from the PATH
+     * only; the query and fragment exactly. Null when it is no `scheme://host` URL.
+     */
     private fun comparableUrl(url: String): List<String?>? {
-        val uri = runCatching { java.net.URI(asciiHost(url.trim())) }.getOrNull() ?: return null
-        val scheme = uri.scheme?.lowercase() ?: return null
-        val host = uri.host?.lowercase() ?: return null
-        val path = (uri.rawPath ?: "").trimEnd('/')
-        return listOf(scheme, host, uri.port.toString(), path, uri.rawQuery, uri.rawFragment, uri.rawUserInfo)
-    }
-
-    /** [url] with an internationalized host (`https://模型.example/v1`, which the server takes)
-     *  in its ASCII form, so `URI` can read the host; anything else as it was. */
-    private fun asciiHost(url: String): String {
-        val schemeEnd = url.indexOf("://").takeIf { it > 0 } ?: return url
+        val u = url.trim()
+        val schemeEnd = u.indexOf("://").takeIf { it > 0 } ?: return null
+        val scheme = u.substring(0, schemeEnd).lowercase()
         val start = schemeEnd + 3
-        val end = url.indexOfAny(charArrayOf('/', '?', '#'), start).let { if (it < 0) url.length else it }
-        val authority = url.substring(start, end)
-        val userEnd = authority.lastIndexOf('@')
-        val hostPort = authority.substring(userEnd + 1)
-        if (hostPort.startsWith("[")) return url // an IPv6 literal
-        val colon = hostPort.lastIndexOf(':')
-        val host = if (colon >= 0) hostPort.substring(0, colon) else hostPort
-        if (host.all { it.code < 128 }) return url
-        val ascii = runCatching { java.net.IDN.toASCII(host, java.net.IDN.ALLOW_UNASSIGNED) }.getOrNull() ?: return url
-        return url.substring(0, start) + authority.substring(0, userEnd + 1) + ascii + hostPort.substring(host.length) + url.substring(end)
+        val authorityEnd = u.indexOfAny(charArrayOf('/', '?', '#'), start).let { if (it < 0) u.length else it }
+        val authority = u.substring(start, authorityEnd)
+        val at = authority.lastIndexOf('@')
+        val userInfo = if (at >= 0) authority.substring(0, at) else null
+        val hostPort = authority.substring(at + 1)
+        val (host, port) = when {
+            hostPort.startsWith("[") -> {
+                val close = hostPort.indexOf(']').takeIf { it > 0 } ?: return null
+                hostPort.substring(0, close + 1) to hostPort.substring(close + 1).removePrefix(":").ifEmpty { null }
+            }
+            else -> {
+                val colon = hostPort.lastIndexOf(':')
+                if (colon >= 0) hostPort.substring(0, colon) to hostPort.substring(colon + 1).ifEmpty { null }
+                else hostPort to null
+            }
+        }
+        if (host.isEmpty()) return null
+        val comparableHost = if (host.all { it.code < 128 }) host.lowercase() else host
+        val rest = u.substring(authorityEnd)
+        val hash = rest.indexOf('#')
+        val beforeHash = if (hash >= 0) rest.substring(0, hash) else rest
+        val fragment = if (hash >= 0) rest.substring(hash + 1) else null
+        val q = beforeHash.indexOf('?')
+        val path = (if (q >= 0) beforeHash.substring(0, q) else beforeHash).trimEnd('/')
+        val query = if (q >= 0) beforeHash.substring(q + 1) else null
+        return listOf(scheme, userInfo, comparableHost, port, path, query, fragment)
     }
 
     /**
