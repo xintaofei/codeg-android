@@ -688,7 +688,15 @@ object AgentToml {
             replaceAssignment(ls, a.index, valueText?.let { "${keyText(full.drop(a.header.size))} = $it" })
             return true
         }
-        val anchor = all.lastOrNull { it.path.size > table.size && it.path.take(table.size) == table } ?: return false
+        // Only a dotted key written in the table's own scope — under the root or an ancestor
+        // header (`model_providers.mine.base_url` at the root, `mine.base_url` under
+        // `[model_providers]`) — defines it and takes the new key beside it. A key under a child
+        // header (`[model_providers.mine.http_headers]`) does not: the table is then defined by
+        // headers only, and its own `[table]` header is still the valid way to add to it.
+        val anchor = all.lastOrNull { a ->
+            a.header.size < table.size && table.take(a.header.size) == a.header &&
+                a.path.size > table.size && a.path.take(table.size) == table
+        } ?: return false
         if (valueText != null) {
             val inString = linesInsideMultilineString(ls)
             var after = anchor.index + 1

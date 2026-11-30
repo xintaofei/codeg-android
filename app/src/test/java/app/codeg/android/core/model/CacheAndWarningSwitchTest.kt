@@ -253,4 +253,24 @@ class CacheAndWarningSwitchTest {
             assertEquals(out, true, read.providerSupportsWebsockets["mine"])
         }
     }
+
+    @Test
+    fun `a key is never added under a child table of the one it belongs to`() {
+        // Defined by a root dotted key, with a populated sub-table after it.
+        val dotted = "model = \"a\"\nmodel_provider = \"mine\"\nmodel_providers.mine.base_url = \"https://u\"\n\n[model_providers.mine.http_headers]\nX-Team = \"t\"\n"
+        val out = AgentDraft(model = "a", apiBaseUrl = "https://u", codexSupportsWebsockets = false, codexConfigTomlText = dotted)
+            .reapplied(AgentType.CODEX).codexConfigTomlText
+        // Counterfactual: anchored on `X-Team`, the key went in as ` = false` inside http_headers.
+        assertTrue(out, out.lines().none { it.trim().startsWith("=") })
+        assertTrue(out, "model_providers.mine.supports_websockets = false" in out)
+        assertTrue(out, "[model_providers.mine.http_headers]\nX-Team = \"t\"" in out)
+        assertEquals(false, AgentToml.extractCodexToml(out).providerSupportsWebsockets["mine"])
+        // Defined by its child header only: its own header is the valid way to add to it.
+        val childOnly = "model = \"a\"\nmodel_provider = \"mine\"\n\n[model_providers.mine.http_headers]\nX-Team = \"t\"\n"
+        val out2 = AgentDraft(model = "a", apiBaseUrl = "https://u", codexConfigTomlText = childOnly).reapplied(AgentType.CODEX).codexConfigTomlText
+        assertTrue(out2, out2.lines().none { it.trim().startsWith("=") })
+        assertTrue(out2, "[model_providers.mine]" in out2)
+        assertEquals(out2, "https://u", AgentToml.extractCodexToml(out2).providerBaseUrls["mine"])
+        assertTrue(out2, "[model_providers.mine.http_headers]\nX-Team = \"t\"" in out2)
+    }
 }
