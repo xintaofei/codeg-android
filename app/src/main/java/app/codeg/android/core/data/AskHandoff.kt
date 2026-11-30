@@ -24,11 +24,21 @@ class AskHandoff @Inject constructor() {
 
         /** A screen started sending it; whether the server took it is not known. */
         var attempted = false
+
+        /** The `clientMessageId` the last send of it went out as: only that send's admission
+         *  settles it — an earlier attempt arriving says nothing about this revision. */
+        var attemptId: String? = null
     }
 
     /** What a claim found: the question as last sent, its images, and whether a send of it was
      *  already started once. */
-    data class Claim(val text: String, val attempted: Boolean, val images: List<Image> = emptyList())
+    data class Claim(
+        val text: String,
+        val attempted: Boolean,
+        val images: List<Image> = emptyList(),
+        /** The last send's `clientMessageId`, once one went out. */
+        val attemptId: String? = null,
+    )
 
     private val pending = HashMap<Pair<ConnectionIdentity, Int>, Entry>()
     private var owners = 0L
@@ -48,7 +58,7 @@ class AskHandoff @Inject constructor() {
         val entry = pending[identity to conversationId] ?: return null
         if (entry.owner != null && entry.owner != owner) return null
         entry.owner = owner
-        return Claim(entry.text, entry.attempted, entry.images)
+        return Claim(entry.text, entry.attempted, entry.images, entry.attemptId)
     }
 
     /**
@@ -63,12 +73,27 @@ class AskHandoff @Inject constructor() {
         entry.text = text
         entry.images = images
         entry.attempted = true
+        entry.attemptId = null
         return true
     }
 
-    /** The server took a prompt in [conversationId] (or the conversation shows it did): done. */
+    /** The send [sending] announced goes out as [clientMessageId]. */
     @Synchronized
-    fun settle(identity: ConnectionIdentity, conversationId: Int) {
+    fun attempt(identity: ConnectionIdentity, conversationId: Int, owner: Long, clientMessageId: String) {
+        pending[identity to conversationId]?.takeIf { it.owner == owner }?.attemptId = clientMessageId
+    }
+
+    /** The send [clientMessageId] was taken (its answer, or its `user_message` echo): done — but
+     *  only when it is the last attempt; an older one arriving leaves the revision waiting. */
+    @Synchronized
+    fun settle(identity: ConnectionIdentity, conversationId: Int, clientMessageId: String) {
+        val key = identity to conversationId
+        if (pending[key]?.attemptId == clientMessageId) pending.remove(key)
+    }
+
+    /** The conversation shows this very question arrived ([app.codeg.android.feature.sessiondetail.ask.AskResume]): done. */
+    @Synchronized
+    fun drop(identity: ConnectionIdentity, conversationId: Int) {
         pending.remove(identity to conversationId)
     }
 

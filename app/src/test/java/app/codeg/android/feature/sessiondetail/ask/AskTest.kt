@@ -172,7 +172,39 @@ class AskTest {
         )
         val claim = app.codeg.android.core.data.AskHandoff.Claim("why?", attempted = true)
         assertEquals(AskResume.Step.SETTLE, AskResume.decide(claim, detail(ConversationStatus.IN_PROGRESS, 1, prompt)))
-        assertEquals(AskResume.Step.SETTLE, AskResume.decide(claim, detail(ConversationStatus.COMPLETED, messages = 2)))
+        // A count alone names no prompt: kept, for the user to send or not.
+        assertEquals(AskResume.Step.RESTORE, AskResume.decide(claim, detail(ConversationStatus.COMPLETED, messages = 2)))
+        // The server's in-flight prompt being this very attempt settles it too.
+        val inFlight = detail(ConversationStatus.IN_PROGRESS).copy(inFlightUserTurnId = "m-1")
+        assertEquals(AskResume.Step.SETTLE, AskResume.decide(claim.copy(attemptId = "m-1"), inFlight))
+        assertEquals(AskResume.Step.RESTORE, AskResume.decide(claim.copy(attemptId = "m-2"), inFlight))
+    }
+
+    @Test
+    fun `an earlier attempt in the transcript doesn't erase the revised resend`() {
+        // The original "why?" was taken though its answer was lost; restored as failed, revised,
+        // given an image and resent, the screen left mid-attach. The original in the transcript
+        // is not the revision.
+        val original = app.codeg.android.core.model.MessageTurn(
+            "turn-0", app.codeg.android.core.model.TurnRole.USER,
+            listOf(app.codeg.android.core.model.ContentBlock.Text("why?")), Instant.EPOCH,
+        )
+        val revision = app.codeg.android.core.data.AskHandoff.Claim(
+            "why, exactly?", attempted = true,
+            images = listOf(app.codeg.android.core.data.AskHandoff.Image("img-1", "aGk=", "image/png")),
+            attemptId = "m-revised",
+        )
+        assertEquals(AskResume.Step.RESTORE, AskResume.decide(revision, detail(ConversationStatus.IN_PROGRESS, 1, original)))
+        // Same text without its image is not it either.
+        assertEquals(
+            AskResume.Step.RESTORE,
+            AskResume.decide(revision.copy(text = "why?"), detail(ConversationStatus.IN_PROGRESS, 1, original)),
+        )
+        // Never auto-sent into a conversation that holds other prompts.
+        assertEquals(
+            AskResume.Step.RESTORE,
+            AskResume.decide(app.codeg.android.core.data.AskHandoff.Claim("other", attempted = false), detail(ConversationStatus.COMPLETED, 1, original)),
+        )
     }
 
     // endregion

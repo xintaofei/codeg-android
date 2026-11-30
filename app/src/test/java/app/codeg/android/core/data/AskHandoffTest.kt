@@ -48,7 +48,7 @@ class AskHandoffTest {
         val handoff = AskHandoff()
         handoff.put(a, 41, "why?")
         assertNull(handoff.claim(b, 41, handoff.newOwner()))
-        handoff.settle(a, 41)
+        handoff.drop(a, 41)
         assertNull(handoff.claim(a, 41, handoff.newOwner()))
     }
 
@@ -72,7 +72,33 @@ class AskHandoffTest {
         assertTrue(third.attempted)
         // A screen that doesn't hold it can't rewrite it.
         assertFalse(handoff.sending(a, 41, first, "other", emptyList()))
-        handoff.settle(a, 41)
+        handoff.drop(a, 41)
+        assertNull(handoff.claim(a, 41, handoff.newOwner()))
+    }
+
+    @Test
+    fun `only the last attempt's admission settles it`() {
+        val handoff = AskHandoff()
+        handoff.put(a, 41, "why?")
+        val first = handoff.newOwner()
+        handoff.claim(a, 41, first)
+        handoff.sending(a, 41, first, "why?", emptyList())
+        handoff.attempt(a, 41, first, "m-original")
+        handoff.release(first)
+        // Its admission was hidden by a dropped answer; reopened, revised, resent, left mid-attach.
+        val second = handoff.newOwner()
+        handoff.claim(a, 41, second)
+        val image = AskHandoff.Image("img-1", "aGk=", "image/png")
+        handoff.sending(a, 41, second, "why, exactly?", listOf(image))
+        handoff.attempt(a, 41, second, "m-revised")
+        // The original's echo (or a late answer) arriving now leaves the revision waiting.
+        handoff.settle(a, 41, "m-original")
+        handoff.release(second)
+        val kept = handoff.claim(a, 41, handoff.newOwner())!!
+        assertEquals("why, exactly?", kept.text)
+        assertEquals(listOf(image), kept.images)
+        assertEquals("m-revised", kept.attemptId)
+        handoff.settle(a, 41, "m-revised")
         assertNull(handoff.claim(a, 41, handoff.newOwner()))
     }
 }

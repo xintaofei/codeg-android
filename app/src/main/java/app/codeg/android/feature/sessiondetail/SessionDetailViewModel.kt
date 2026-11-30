@@ -657,9 +657,12 @@ class SessionDetailViewModel @Inject constructor(
         // The server echoes it as this turn's `user_message` id, which proves the turn is ours.
         ownClientMessageId = clientMessageId
         // The ask question's own send: its echo settles it too.
-        if (askQuestionSend) {
+        // The ask question's own send: its answer, or its echo, settles that attempt.
+        val askAttempt = if (askQuestionSend) clientMessageId else null
+        if (askAttempt != null) {
             askQuestionSend = false
-            askQuestionMessageId = clientMessageId
+            askQuestionMessageId = askAttempt
+            recordAskAttempt(askAttempt)
         }
         // The EXACT conversation this send created up front (a first send), so a rollback deletes
         // that row and not whatever conversationId happens to be by the time the failure lands.
@@ -690,7 +693,7 @@ class SessionDetailViewModel @Inject constructor(
                 } else throw e
             }
             // A prompt the server took: an ask's first question waiting here is answered for.
-            settleAskQuestion()
+            askAttempt?.let(::settleAskQuestion)
             _ui.update { if (it.isInFlight) it.copy(sendStatus = "Thinking…") else it }
         } catch (e: CancellationException) {
             throw e
@@ -3183,7 +3186,7 @@ class SessionDetailViewModel @Inject constructor(
         val identity = serverIdentity ?: return
         val claim = askHandoff.claim(identity, id, askOwner) ?: return
         when (AskResume.decide(claim, detail)) {
-            AskResume.Step.SETTLE -> askHandoff.settle(identity, id)
+            AskResume.Step.SETTLE -> askHandoff.drop(identity, id)
             AskResume.Step.RESTORE -> _ui.update {
                 it.copy(
                     restoreDraft = it.restoreDraft ?: claim.text,
@@ -3216,13 +3219,19 @@ class SessionDetailViewModel @Inject constructor(
     private fun onAskQuestionEcho(messageId: String) {
         if (askQuestionMessageId == null || messageId != askQuestionMessageId) return
         askQuestionMessageId = null
-        settleAskQuestion()
+        settleAskQuestion(messageId)
     }
 
-    private fun settleAskQuestion() {
+    private fun recordAskAttempt(clientMessageId: String) {
         val identity = serverIdentity ?: return
         val id = conversationId ?: return
-        askHandoff.settle(identity, id)
+        askHandoff.attempt(identity, id, askOwner, clientMessageId)
+    }
+
+    private fun settleAskQuestion(clientMessageId: String) {
+        val identity = serverIdentity ?: return
+        val id = conversationId ?: return
+        askHandoff.settle(identity, id, clientMessageId)
     }
 
     /** The ask list read in flight. */
