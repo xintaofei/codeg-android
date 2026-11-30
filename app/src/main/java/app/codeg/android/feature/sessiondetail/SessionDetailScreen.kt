@@ -65,6 +65,8 @@ import app.codeg.android.feature.sessiondetail.timeline.ForkControl
 import app.codeg.android.feature.sessiondetail.timeline.LocalForkControl
 import app.codeg.android.feature.sessiondetail.timeline.LocalMessageActions
 import app.codeg.android.feature.sessiondetail.timeline.MessageActions
+import app.codeg.android.feature.tasks.TaskNavigation
+import app.codeg.android.feature.tasks.TaskWritesHost
 import app.codeg.android.feature.sessiondetail.ask.AskComposerSheet
 import app.codeg.android.feature.sessiondetail.ask.AskQuote
 import app.codeg.android.feature.sessiondetail.rendering.ActivityLive
@@ -319,14 +321,24 @@ fun SessionDetailScreen(
     val onAsk: ((String) -> Unit)? = askSummary?.let { s ->
         { selection -> viewModel.openAsk(AskQuote.composerText(selection, s.id, AskQuote.label(s))) }
     }
-    val messageActions = remember(editable, canEditHere, editBlocked, askSummary) {
+    // A to-do from a message (desktop "Create task from message"), on a server whose board is up.
+    val caps by viewModel.capabilitiesFlow.collectAsStateWithLifecycle()
+    val canCreateTasks = remember(caps) { viewModel.canCreateTasks() }
+    val messageActions = remember(editable, canEditHere, editBlocked, askSummary, canCreateTasks) {
         MessageActions(
             editable = editable,
             onEdit = if (canEditHere) ({ turn -> viewModel.openEdit(turn.id) }) else null,
             editBlocked = editBlocked,
             onAsk = onAsk,
             onNotice = viewModel::showNotice,
+            onCreateTask = if (canCreateTasks) viewModel::createTaskFrom else null,
         )
+    }
+    val taskFolders by viewModel.taskFolders.collectAsStateWithLifecycle()
+    TaskWritesHost(viewModel.taskWrites, taskFolders) { nav ->
+        if (nav is TaskNavigation.Created) {
+            android.widget.Toast.makeText(context, context.getString(R.string.board_created_from_message, nav.title), android.widget.Toast.LENGTH_SHORT).show()
+        }
     }
     // The composer and the ask it waits on live in the ViewModel: a rotation brings the sheet
     // back on the same ask, and the conversation it made opens once.

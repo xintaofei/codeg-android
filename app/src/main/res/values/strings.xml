@@ -2123,4 +2123,7 @@
     <string name="board_editor_image_remove">Remove image</string>
     <string name="board_editor_attach_image">Attach image</string>
     <string name="board_editor_images_too_large">Some images were left out: a to-do takes at most 10 images and about 1.3 MB of new ones.</string>
+    <string name="board_create_from_message">Create to-do from message</string>
+    <string name="board_create_from_message_short">To-do</string>
+    <string name="board_created_from_message">To-do created: %1$s</string>
 </resources>

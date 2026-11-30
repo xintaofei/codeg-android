@@ -2074,4 +2074,7 @@
     <string name="board_editor_image_remove">移除图片</string>
     <string name="board_editor_attach_image">添加图片</string>
     <string name="board_editor_images_too_large">部分图片未添加：一个待办最多 10 张图片，新加的图片总计约 1.3 MB 以内。</string>
+    <string name="board_create_from_message">由此消息创建待办</string>
+    <string name="board_create_from_message_short">待办</string>
+    <string name="board_created_from_message">已创建待办：%1$s</string>
 </resources>

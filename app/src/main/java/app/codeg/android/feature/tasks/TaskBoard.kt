@@ -200,6 +200,17 @@ data class TaskBoardFilter(
     }
 }
 
+/**
+ * The project a to-do made from a conversation in [folderId] goes to (`useCreateTaskFromMessage`):
+ * the folder itself when it is a project, its parent when it is one of its worktrees, else none
+ * (a chat folder, an assistant's) — the editor then asks for one.
+ */
+fun projectFolderFor(folderId: Int?, folders: List<FolderDetail>): Int? {
+    var folder = folders.firstOrNull { it.id == folderId } ?: return null
+    folder.parentId?.let { parent -> folder = folders.firstOrNull { it.id == parent } ?: return null }
+    return folder.id.takeIf { id -> projectFolders(folders).any { it.id == id } }
+}
+
 /** The folders a task can belong to: project roots only (never worktrees, chat or assistant folders). */
 fun projectFolders(folders: List<FolderDetail>): List<FolderDetail> =
     folders.filter { it.parentId == null && !it.isChatFolder && !it.isPersonalFolder && (it.kind == null || it.kind == "regular") }

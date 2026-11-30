@@ -33,6 +33,9 @@ import app.codeg.android.core.model.ConversationStatus
 import app.codeg.android.core.model.FolderDetail
 import app.codeg.android.core.model.FolderVisibility
 import app.codeg.android.feature.sessions.moveOutcomeText
+import app.codeg.android.feature.tasks.TaskWrites
+import app.codeg.android.feature.tasks.WorkTaskRepository
+import app.codeg.android.feature.tasks.projectFolders
 import app.codeg.android.core.model.GitBranchList
 import app.codeg.android.core.model.LiveSessionSnapshot
 import app.codeg.android.core.model.MessageTurn
@@ -77,6 +80,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -151,7 +156,28 @@ class SessionDetailViewModel @Inject constructor(
     private val askHandoff: AskHandoff,
     savedStateHandle: SavedStateHandle,
     @ApplicationContext private val appContext: Context,
+    private val workTasks: WorkTaskRepository,
 ) : ViewModel() {
+
+    /** "Create a to-do from this message": the board's editor, over the conversation. */
+    val taskWrites = TaskWrites(viewModelScope, capabilities, repository::client, { workTasks.refreshNow() })
+
+    /** The project folders the to-do editor offers. */
+    val taskFolders: StateFlow<List<FolderDetail>> = workTasks.state
+        .map { projectFolders(it.folders) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    /** The server's capabilities as they change (what the screen re-reads [canCreateTasks] on). */
+    val capabilitiesFlow get() = capabilities.current
+
+    /** Whether to-dos can be made on this server now (its board is supported and confirmed). */
+    fun canCreateTasks(): Boolean = capabilities.state(ServerFeature.WORK_TASKS) == CapabilityState.SUPPORTED
+
+    /** Open the to-do editor on [text], filed under this conversation's project. */
+    fun createTaskFrom(text: String) {
+        taskWrites.openFromMessage(text, _ui.value.summary?.folderId ?: folderIdArg)
+        workTasks.refreshNow()
+    }
 
     private val conversationIdArg: Int? = savedStateHandle.get<Int>("id")?.takeIf { it >= 0 }
     /** A new task may be pre-seeded with a folder (e.g. a worktree a branch switch opened). */

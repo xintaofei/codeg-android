@@ -37,6 +37,7 @@ import app.codeg.android.feature.sessiondetail.ask.AskSelectionContainer
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.AddTask
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
@@ -124,6 +125,8 @@ data class MessageActions(
     val editBlocked: Int? = null,
     val onAsk: ((String) -> Unit)? = null,
     val onNotice: (Int) -> Unit = {},
+    /** Make a to-do from the text it is handed (null: no board on this server). */
+    val onCreateTask: ((String) -> Unit)? = null,
 )
 
 val LocalMessageActions = staticCompositionLocalOf { MessageActions() }
@@ -246,6 +249,12 @@ private fun UserNodeBody(turn: MessageTurn, modifier: Modifier) {
                 leadingIcon = { Icon(Icons.AutoMirrored.Rounded.HelpOutline, contentDescription = null) },
                 onClick = { menu = false; onAsk(text) },
             )
+            val onCreateTask = actions.onCreateTask
+            if (onCreateTask != null && text.isNotEmpty()) DropdownMenuItem(
+                text = { Text(stringResource(R.string.board_create_from_message)) },
+                leadingIcon = { Icon(Icons.Rounded.AddTask, contentDescription = null) },
+                onClick = { menu = false; onCreateTask(text) },
+            )
         }
     }
 }
@@ -290,6 +299,8 @@ private fun TurnFooter(footer: NodeContent.Footer, agent: AgentType, modifier: M
         if (copyText.isNotEmpty()) CopyButton(copyText)
         val onAsk = LocalMessageActions.current.onAsk
         if (onAsk != null && copyText.isNotEmpty()) AskButton { onAsk(copyText) }
+        val onCreateTask = LocalMessageActions.current.onCreateTask
+        if (onCreateTask != null && copyText.isNotEmpty()) CreateTaskButton { onCreateTask(copyText) }
         if (questionId != null) JumpToQuestionButton(questionId)
         footer.forkOffer(agent)?.let { ForkButton(it) }
         Spacer(Modifier.weight(1f))
@@ -386,6 +397,24 @@ private fun AskButton(onClick: () -> Unit) {
     ) {
         Icon(Icons.AutoMirrored.Rounded.HelpOutline, contentDescription = null, tint = colors.textTertiary, modifier = Modifier.size(13.dp))
         Text(stringResource(R.string.ask_action), fontSize = 11.sp, color = colors.textTertiary)
+    }
+}
+
+/** "Make a to-do of this reply" (desktop `turn-stats` "Create task from message"). */
+@Composable
+private fun CreateTaskButton(onClick: () -> Unit) {
+    val colors = CodegTheme.colors
+    val label = stringResource(R.string.board_create_from_message)
+    Row(
+        Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .clickable(role = Role.Button, onClickLabel = label, onClick = onClick)
+            .padding(horizontal = 4.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Icon(Icons.Rounded.AddTask, contentDescription = label, tint = colors.textTertiary, modifier = Modifier.size(13.dp))
+        Text(stringResource(R.string.board_create_from_message_short), fontSize = 11.sp, color = colors.textTertiary)
     }
 }
 

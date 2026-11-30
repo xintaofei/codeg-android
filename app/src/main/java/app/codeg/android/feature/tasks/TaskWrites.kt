@@ -268,7 +268,7 @@ sealed interface TaskNavigation {
     /** The task shown was deleted (by this client). */
     data class Deleted(val taskId: Int) : TaskNavigation
 
-    data class Created(val taskId: Int) : TaskNavigation
+    data class Created(val taskId: Int, val title: String = "") : TaskNavigation
 }
 
 /**
@@ -852,6 +852,25 @@ class TaskWrites(
         loadAgents()
     }
 
+    /**
+     * A new to-do from a chat message (desktop `TaskFromMessageHost`): the text as its description,
+     * its first line as the title, in the conversation's project — resolved on a fresh folder list
+     * (a worktree's conversation goes to its project), unless the user picked one meanwhile.
+     */
+    fun openFromMessage(text: String, conversationFolderId: Int?) {
+        val snap = capabilities.snapshot() ?: return
+        if (text.isBlank()) return
+        val id = bindEditor(TaskEditorState(TaskDraft.fromMessage(text, null)), snap)
+        loadAgents()
+        scope.launch {
+            val folders = runCatching { clientFor(snap.connection).listFolders() }.getOrNull() ?: return@launch
+            val project = projectFolderFor(conversationFolderId, folders) ?: return@launch
+            editEditor(id) { s ->
+                if (s.saving || DraftField.FOLDER in s.draft.touched) s else s.copy(draft = s.draft.copy(folderId = project))
+            }
+        }
+    }
+
     fun openEdit(task: WorkTask) {
         val snap = capabilities.snapshot() ?: return
         val id = bindEditor(TaskEditorState(TaskDraft.forEdit(task)), snap)
@@ -1056,7 +1075,7 @@ class TaskWrites(
                     val created = capabilities.gatedWrite(ServerFeature.WORK_TASKS, snap) { client.workTaskCreate(draft.createBody()) }
                     closeEditor()
                     onWritten()
-                    _navigation.tryEmit(TaskNavigation.Created(created.id))
+                    _navigation.tryEmit(TaskNavigation.Created(created.id, created.title))
                     return@launch
                 }
                 val fresh = client.workTaskGet(original.id)
