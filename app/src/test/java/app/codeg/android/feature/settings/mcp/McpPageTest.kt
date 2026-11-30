@@ -506,4 +506,32 @@ class McpPageTest {
         until("the review") { h.page.state.value.dialog?.flow?.step == McpFlowStep.REVIEW }
         assertEquals(1, applies().size)
     }
+
+    @Test
+    fun `a remove asks again for any move of its file's hash, whatever else visibly changed in the file`() = runTest {
+        // Codex's file: its `github` entry unchanged, another server added (visible), and a
+        // shadowed `github` definition perhaps with it — the hash moved.
+        var changed = false
+        val moved = McpFixtures.inventory.replace("\"basis\":\"bbb\"", "\"basis\":\"bbb3\"").replace(
+            "{\"key\":\"github\",\"definition\":{\"type\":\"stdio\",\"command\":\"npx\",\"args\":[\"-y\",\"@gh/mcp@2\"]}",
+            "{\"key\":\"other\",\"definition\":{\"type\":\"stdio\",\"command\":\"o\"},\"extra\":{},\"enabled\":true,\"fingerprint\":\"fpO\",\"read_only\":false,\"reserved\":false,\"legacy\":false,\"problems\":[]},{\"key\":\"github\",\"definition\":{\"type\":\"stdio\",\"command\":\"npx\",\"args\":[\"-y\",\"@gh/mcp@2\"]}",
+        )
+        check(moved.contains("fpO") && moved.contains("bbb3"))
+        answers["$a mcp_inventory"] = mutableListOf({ HttpStatusCode.OK to if (changed) moved else McpFixtures.inventory })
+        answer(a, "mcp_apply", preflight())
+        versions[conn(a).identity] = "0.50.1"
+        val h = Harness(this, conn(a))
+        val st = loaded(h)
+        val dialog = h.page.openRemove(st.generation, "github")!!
+        changed = true
+        h.page.reload()
+        until("Codex's new file") { h.page.state.value.model?.server("other") != null }
+        h.page.review(dialog.id, McpDialogInput.Remove(listOf("codex")))
+        until("the stop") { h.page.state.value.dialog?.flow?.problem != null }
+        // Counterfactual: the visible change to `other` used to count as explaining the hash.
+        val problem = h.page.state.value.dialog!!.flow.problem as McpInputProblem.Conflict
+        assertTrue(problem.hidden)
+        assertEquals(setOf(McpRowKey("codex", "github")), problem.observed.keys)
+        assertTrue(applies().isEmpty())
+    }
 }

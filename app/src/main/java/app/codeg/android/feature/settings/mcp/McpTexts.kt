@@ -37,7 +37,11 @@ object McpTexts {
     /** Codes whose detail is a transport — shown only when it is one this build knows. */
     private val TRANSPORT_CODES = setOf("unsupported_transport", "transport_unsupported")
 
-    private val LOCATION = Regex("line (\\d+)[,:]?\\s*column (\\d+)", RegexOption.IGNORE_CASE)
+    /** Where each parser puts the location — `toml_edit` first (`TOML parse error at line 3,
+     *  column 15`), `serde_json` / YAML last (`… at line 1 column 9`) — read only there, never out
+     *  of the rest of the message, which can quote the source. */
+    private val LOCATION_FIRST = Regex("^TOML parse error at line (\\d+), column (\\d+)")
+    private val LOCATION_LAST = Regex("at line (\\d+),? column (\\d+)\\s*$")
 
     /**
      * The part of an issue's detail a read-only view may show: an allowlist by code. A detail is
@@ -48,7 +52,9 @@ object McpTexts {
     internal fun safeDetail(code: String, detail: String?): String? {
         val raw = detail?.takeIf { it.isNotBlank() } ?: return null
         return when (code) {
-            in PARSE_CODES -> LOCATION.find(raw)?.let { "line ${it.groupValues[1]}, column ${it.groupValues[2]}" }
+            // A parser's message: its line and column only — no path, no value out of the text.
+            in PARSE_CODES -> (LOCATION_FIRST.find(raw.trim()) ?: LOCATION_LAST.find(raw.trim().lines().first()) ?: LOCATION_LAST.find(raw.trim()))
+                ?.let { "line ${it.groupValues[1]}, column ${it.groupValues[2]}" }
             in PATH_CODES, in NAME_DETAIL_CODES -> McpSecrets.redactDetail(raw).takeIf { it.isNotEmpty() }
             in TRANSPORT_CODES -> raw.trim().takeIf { it in MCP_TRANSPORTS }
             else -> null

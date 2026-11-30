@@ -185,4 +185,13 @@ class McpModelTest {
         assertEquals("sse", McpTexts.safeDetail("transport_unsupported", "sse"))
         assertNull(McpTexts.safeDetail("unsupported_transport", "https://x?token=y"))
     }
+
+    @Test
+    fun `a parser error shows its line and column only, never a path or value quoted in its text`() {
+        val toml = "TOML parse error at line 4, column 22\n  |\n4 | Authorization = \"Bearer /demo-token\n  |                      ^\ninvalid basic string, expected `\"`, found /demo-token\n"
+        assertEquals("line 4, column 22", McpTexts.safeDetail("invalid_toml", toml))
+        // The location read only where the parser puts it — not from quoted text.
+        assertEquals("line 3, column 9", McpTexts.safeDetail("invalid_json", "invalid type: string \"/etc/line 9 column 9\" at line 3 column 9"))
+        assertNull(McpTexts.safeDetail("invalid_yaml", "found /demo-token, line 2 column 3 is wrong here: /home/me"))
+    }
 }

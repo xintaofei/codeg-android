@@ -464,7 +464,7 @@
     <string name="mcp_editor_drift_reload">重新载入</string>
     <string name="mcp_editor_drift_keep">保留我的版本</string>
     <string name="mcp_conflict">打开之后，这个服务在 %1$s 中的条目已在别处被修改。现在保存会覆盖那次修改；保留你的版本即可覆盖保存。</string>
-    <string name="mcp_conflict_hidden">打开之后，%1$s 的配置文件发生了此页面无法显示的变化——可能新增了 %2$s 的另一份定义。现在保存也会作用于它；保留你的版本即可继续。</string>
+    <string name="mcp_conflict_hidden">打开之后，%1$s 的配置文件发生了变化，其中可能有此页面无法显示的改动（例如新增了 %2$s 的另一份定义）。现在保存会作用于文件当前的内容；保留你的版本即可继续。</string>
     <string name="mcp_editor_lossy">Codeg 识别了这份定义，但与书写的内容不完全一致。下面是将要保存的内容；请修正 JSON，或按识别结果使用。</string>
     <string name="mcp_editor_lossy_accept">按识别结果使用</string>
     <string name="mcp_row_details">详情</string>

@@ -81,9 +81,9 @@ sealed interface McpInputProblem {
         val observed: Map<McpRowKey, List<McpEntry>> = emptyMap(),
         /** These agents' files as the warning saw them (basis and every entry). */
         val observedPins: Map<String, McpPin> = emptyMap(),
-        /** The file changed in a way the inventory does not show — its hash moved, every entry
-         *  the page can see stayed (a shadowed `[mcp.servers.<key>]` beside `[mcp_servers.<key>]`,
-         *  say, which a remove would delete too). */
+        /** The file's hash moved since the dialog decided on it — maybe in a way the inventory
+         *  does not show (a shadowed `[mcp.servers.<key>]` beside `[mcp_servers.<key>]`, say,
+         *  which a remove would delete too). */
         val hidden: Boolean = false,
     ) : McpInputProblem
 
@@ -635,15 +635,15 @@ class McpPage(
                 return problem(McpInputProblem.Conflict(agents, observed, agents.associateWith { pinOf(model, it) }))
             }
             // A destructive op (a remove, a set replacing an entry) is pinned to the file the
-            // dialog decided on: when an agent's file hash moved while every entry the page can
-            // see stayed as it was, the change is one the inventory does not show — a shadowed
-            // definition of the key, which the engine would delete or rewrite too — and the newer
-            // hash is not adopted without the user's say-so.
+            // dialog decided on: ANY move of the target agent's file hash since then needs the
+            // user's say-so for that agent and key — whatever else visibly changed in the same
+            // file, a change the inventory does not show (a shadowed definition of the key, which
+            // the engine would delete or rewrite too) may have come with it.
             val destructive = ops.filter { it is McpOp.Remove || (it is McpOp.Set && entriesAt(model, it.agent, it.key).isNotEmpty()) }
             val hidden = destructive.map { it.agent }.distinct().filter { agent ->
                 val was = dialog.pinned[agent] ?: pinOf(base, agent)
                 val now = pinOf(model, agent)
-                now.basis != was.basis && now.entries == was.entries
+                now.basis != was.basis
             }
             if (hidden.isNotEmpty()) {
                 val observed = destructive.filter { it.agent in hidden }.associate { McpRowKey(it.agent, it.key) to entriesAt(model, it.agent, it.key) }
