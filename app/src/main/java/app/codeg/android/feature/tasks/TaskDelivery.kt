@@ -195,7 +195,21 @@ sealed interface FilesRead {
 
 /** The same destination: the repository and forge a push would go to (the web origin aside). */
 fun sameDestination(a: app.codeg.android.core.model.ForgeRemote?, b: app.codeg.android.core.model.ForgeRemote?): Boolean =
-    a?.serverHost == b?.serverHost && a?.ownerRepo == b?.ownerRepo && a?.provider == b?.provider && a?.supported == b?.supported
+    a?.serverHost == b?.serverHost && a?.ownerRepo == b?.ownerRepo && a?.provider == b?.provider && a?.supported == b?.supported &&
+        // The instance itself — scheme, host, port, mount path — as the account reaching it says:
+        // the same slug on another port or path is another server.
+        a?.let(::destinationLabel) == b?.let(::destinationLabel)
+
+/** Where a push goes, spelled out: the instance's web root and the repository. */
+fun destinationLabel(remote: app.codeg.android.core.model.ForgeRemote): String =
+    "${(remote.webOrigin ?: "https://${remote.serverHost}").trimEnd('/')}/${remote.ownerRepo}"
+
+/**
+ * This dialog's own delivery failed after it had started a round (0.50.1): the task is back in
+ * review at [task]'s round. Nothing was published; the form is kept, bound to that round.
+ */
+class DeliveryRoundAdvancedException(val task: WorkTask, override val cause: Throwable) :
+    IllegalStateException(cause.message, cause)
 
 /** The same files to commit, in whatever order git listed them. */
 fun sameFiles(a: List<app.codeg.android.core.model.WorkTaskUncommittedFile>, b: List<app.codeg.android.core.model.WorkTaskUncommittedFile>): Boolean =

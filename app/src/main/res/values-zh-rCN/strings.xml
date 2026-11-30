@@ -2126,4 +2126,5 @@
     <string name="board_editor_images_pending">描述现在含有引用或嵌入文件，需在桌面端编辑——你在这里选的图片没有加入。丢弃它们后即可保存其余改动。</string>
     <string name="board_editor_images_pending_discard">丢弃这些图片</string>
     <string name="board_editor_project_moved">此待办已在别处移到另一个项目：基准分支和 agent 已换成该项目的设置——保存前请检查。</string>
+    <string name="board_deliver_round_advanced">交付失败，任务已回到待验收：%1$s——你的选择都已保留。请检查后再次确认。</string>
 </resources>

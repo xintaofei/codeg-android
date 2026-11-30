@@ -320,7 +320,9 @@ internal fun DeliverPrDialog(d: TaskDialog.DeliverPr, writes: TaskWrites) {
     val colors = CodegTheme.colors
     val mr = d.mergeRequests
     val remote = (d.remote as? RemoteRead.Ready)?.remote
-    val repo = d.task.sourceMeta?.string("owner_repo") ?: d.task.delivery?.string("owner_repo") ?: remote?.ownerRepo.orEmpty()
+    // A first delivery of an ordinary task goes to the project's origin: named in full (the
+    // instance's web root with its port and path, and the repository), as it was just read.
+    val repo = d.task.sourceMeta?.string("owner_repo") ?: d.task.delivery?.string("owner_repo") ?: remote?.let(::destinationLabel).orEmpty()
     val base = d.task.baseBranch.orEmpty()
     fun edit(transform: (TaskDialog.DeliverPr) -> TaskDialog.DeliverPr) = writes.editDialog { (it as? TaskDialog.DeliverPr)?.let(transform) ?: it }
     val title = when {

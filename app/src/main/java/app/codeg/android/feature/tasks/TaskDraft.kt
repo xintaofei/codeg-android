@@ -102,6 +102,9 @@ data class TaskDraft(
 ) {
     fun imagesReviewed() = copy(imagesToReview = false)
 
+    /** The images the to-do already has, as stored: never cut by the caps on new picks. */
+    val savedImages: List<JsonObject> get() = DescriptionBlocks.parse(original?.promptBlocks)?.images.orEmpty()
+
     fun discardPendingImages() = copy(pendingImages = emptyList())
 
     /** The task's own description holds references or embedded files: it is the desktop's to edit. */
@@ -407,15 +410,24 @@ enum class DraftProblem {
     IMAGES_PREPARING,
 }
 
-/** The leading images that fit the caps of one request: the count, and the bytes picked here. */
-internal fun fitImages(images: List<JsonObject>): List<JsonObject> {
-    var bytes = 0L
-    val out = ArrayList<JsonObject>()
-    for (img in images) {
-        if (out.size >= app.codeg.android.feature.sessiondetail.AttachmentPrep.MAX_COUNT) break
-        val data = (img["data"] as? JsonPrimitive)?.contentOrNull
-        val size = data?.let { it.length.toLong() * 3 / 4 } ?: 0L
-        if (bytes + size > app.codeg.android.feature.sessiondetail.AttachmentPrep.MAX_TOTAL_BYTES) break
+private fun imageBytes(img: JsonObject): Long =
+    (img["data"] as? JsonPrimitive)?.contentOrNull?.let { it.length.toLong() * 3 / 4 } ?: 0L
+
+/**
+ * [current] with as many of [added] (new picks) as the caps allow. Every image already there is
+ * kept — the to-do's own (saved by the desktop or a chat, whatever their size) are never cut;
+ * the picks made here share what is left of the count and of the byte budget for new images,
+ * the ones already in [current] that are not [saved] included. A pick that does not fit is left
+ * out (the caller says so).
+ */
+internal fun fitNewImages(current: List<JsonObject>, added: List<JsonObject>, saved: List<JsonObject> = emptyList()): List<JsonObject> {
+    val prep = app.codeg.android.feature.sessiondetail.AttachmentPrep
+    var bytes = current.filter { it !in saved }.sumOf(::imageBytes)
+    val out = ArrayList(current)
+    for (img in added) {
+        if (out.size >= prep.MAX_COUNT) break
+        val size = imageBytes(img)
+        if (bytes + size > prep.MAX_TOTAL_BYTES) continue
         bytes += size
         out += img
     }

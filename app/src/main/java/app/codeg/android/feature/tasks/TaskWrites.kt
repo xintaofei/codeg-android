@@ -559,9 +559,8 @@ class TaskWrites(
             }
             updateIfOpen(open.id) { d ->
                 val held = (d as? TaskDialog.HoldsImages)?.images.orEmpty()
-                val all = held + blocks
-                val fit = fitImages(all)
-                withPreparing(d, -1, images = fit, trimmed = blocks.size < requested || fit.size < all.size)
+                val fit = fitNewImages(held, blocks)
+                withPreparing(d, -1, images = fit, trimmed = blocks.size < requested || fit.size < held.size + blocks.size)
             }
         }
     }
@@ -675,6 +674,12 @@ class TaskWrites(
                     e is WritebackChangedException && d is TaskDialog.Complete -> { kept = d.copy(writeback = e.updated, error = e, sending = false); true }
                     e is WritebackChangedException && d is TaskDialog.DeliverPr -> { kept = d.copy(writeback = e.updated, error = e, sending = false); true }
                     // Where the delivery goes, or what it commits, is not what was shown: show it.
+                    // This attempt's failed delivery moved the task to the next round: rebind the
+                    // form to it, keep everything typed, and ask for a look (re-checked on confirm).
+                    e is DeliveryRoundAdvancedException && d is TaskDialog.DeliverPr -> {
+                        kept = d.copy(task = e.task, writeback = comment, error = e, sending = false)
+                        true
+                    }
                     e is DeliveryChangedException && d is TaskDialog.DeliverPr -> {
                         kept = d.copy(
                             task = e.task ?: d.task,
@@ -851,7 +856,22 @@ class TaskWrites(
             commitMessage = if (d.commits) d.commitMessage.trim() else null,
             expectRunSeq = expectRunSeq(d.task),
         )
-        return accept(client, d, fresh, onSaved) { client.workTaskDeliverPr(body) }
+        return accept(client, d, fresh, onSaved) {
+            try {
+                client.workTaskDeliverPr(body)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // From 0.50.1 a delivery starts a round; a rejected push brings the task back to
+                // review in that new round. That advance is this attempt's own: the form is rebound
+                // to it (inputs kept) for another look, not closed as changed elsewhere.
+                val after = runCatching { client.workTaskGet(d.task.id) }.getOrNull()
+                if (after != null && after.status == WorkTaskStatus.Review && after.runSeq == d.task.runSeq + 1) {
+                    throw DeliveryRoundAdvancedException(after, e)
+                }
+                throw e
+            }
+        }
     }
 
     // endregion
@@ -1268,12 +1288,12 @@ class TaskWrites(
                         problem = s.problem.takeUnless { it == DraftProblem.IMAGES_PREPARING },
                     )
                 }
-                val all = s.draft.images + blocks
-                val fit = fitImages(all)
+                // The to-do's saved images stay whatever their size; only the new picks are capped.
+                val fit = fitNewImages(s.draft.images, blocks, s.draft.savedImages)
                 s.copy(
                     draft = if (blocks.isEmpty()) s.draft else s.draft.withImages(fit),
                     preparingImages = (s.preparingImages - 1).coerceAtLeast(0),
-                    imagesTrimmed = blocks.size < requested || fit.size < all.size,
+                    imagesTrimmed = blocks.size < requested || fit.size < s.draft.images.size + blocks.size,
                     problem = s.problem.takeUnless { it == DraftProblem.IMAGES_PREPARING },
                 )
             }
