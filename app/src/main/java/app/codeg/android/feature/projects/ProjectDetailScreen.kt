@@ -143,7 +143,8 @@ fun ProjectDetailScreen(
                                 ProjectTab.TASKS -> {
                                     // This project's to-dos: the board fixed to its folder.
                                     val board: TaskBoardViewModel = hiltViewModel(key = "project-board-${folder.id}")
-                                    remember(board, folder.id) { board.bind(folder.id) }
+                                    // Fixed before the first frame; bind() is a no-op once bound.
+                                    board.bind(folder.id)
                                     TaskBoardContent(board, onOpenTask = onOpenTask, onOpenConversation = onOpenTaskConversation)
                                 }
                             }

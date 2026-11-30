@@ -451,7 +451,10 @@ class AutolinkTest {
         val built = inlineMarkdown("[open](file:///sdcard/x)", Color.Blue, Color.Gray, Color.Black)
         assertTrue(built.getLinkAnnotations(0, built.length).isEmpty())
         assertEquals("open", built.text)
-        assertTrue(links("[ref](codeg://session/7)").isEmpty())
+        // `codeg://` opens in the app itself (its manifest registers the scheme), but only a
+        // conversation mention links; any other `codeg://` link (an agent mention) stays text.
+        assertTrue(links("[agent](codeg://agent/claude_code)").isEmpty())
+        assertEquals(listOf("ref" to "codeg://session/7"), links("[ref](codeg://session/7)"))
         // The schemes that do survive the handler still link.
         assertEquals(listOf("mail" to "mailto:a@b.com"), links("[mail](mailto:a@b.com)"))
     }
