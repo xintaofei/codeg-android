@@ -1719,4 +1719,21 @@
     <string name="awaiting_question">待你回答</string>
     <string name="awaiting_plan">待你确认</string>
     <string name="ask_conversation_subtitle">提问会话</string>
+    <string name="ask_conversations_title">提问会话</string>
+    <string name="ask_conversations_empty">还没有提问会话。在回复里选中文字，或长按消息，选择“提问”。</string>
+    <string name="ask_conversations_failed">无法加载提问会话：%1$s</string>
+    <string name="ask_untitled">新提问</string>
+    <string name="ask_convert_to_regular">转为普通会话</string>
+    <string name="ask_convert_confirm_title">转为普通会话？</string>
+    <string name="ask_convert_confirm_message">“%1$s”将与发起它的会话解除关联，作为普通会话列出。此操作不可撤销。</string>
+    <string name="ask_convert_confirm">转换</string>
+    <string name="ask_converted">已转为普通会话</string>
+    <string name="ask_convert_failed">转为普通会话失败：%1$s</string>
+    <string name="ask_composer_hint">从此会话选中内容发起的提问会话</string>
+    <string name="ask_placeholder">针对选中内容提问…</string>
+    <string name="ask_agent">智能体</string>
+    <string name="ask_unsupported">该服务器没有提问会话功能</string>
+    <string name="ask_server_changed">当前选中的是另一台服务器。请切回这个会话所在的服务器再提问。</string>
+    <string name="ask_failed">无法发起提问：%1$s</string>
+    <string name="link_other_server">此链接指向另一台服务器上的会话</string>
 </resources>

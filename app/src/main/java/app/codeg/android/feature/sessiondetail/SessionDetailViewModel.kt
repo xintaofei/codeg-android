@@ -8,7 +8,12 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.codeg.android.R
+import app.codeg.android.core.data.AskHandoff
 import app.codeg.android.core.data.AttentionRegistry
+import app.codeg.android.core.data.CapabilityState
+import app.codeg.android.core.data.ConnectionChangedException
+import app.codeg.android.core.data.FeatureUnavailableException
+import app.codeg.android.core.data.ServerFeature
 import app.codeg.android.core.data.BlockingPrompts
 import app.codeg.android.core.data.ConnectionIdentity
 import app.codeg.android.core.data.ServerCapabilities
@@ -45,6 +50,7 @@ import app.codeg.android.core.network.isStaleConnection
 import app.codeg.android.core.network.rewindRefusedReason
 import app.codeg.android.core.model.WorkspaceSearchRequest
 import app.codeg.android.feature.sessiondetail.composer.ComposerReferenceCodec
+import app.codeg.android.feature.sessiondetail.ask.AskQuote
 import app.codeg.android.feature.sessiondetail.composer.ComposerSuggestions
 import app.codeg.android.feature.sessiondetail.interactive.ParsedPermission
 import app.codeg.android.feature.sessiondetail.interactive.PermissionMerge
@@ -89,6 +95,11 @@ import kotlinx.coroutines.launch
  */
 /** Stop reason recorded for a turn whose `turn_complete` was lost in a reconnect gap. */
 private const val STOP_REASON_UNSEEN = "end_turn"
+
+/** The Ask conversation routes a codeg 501 can show missing ([ServerFeature.ASK_SESSIONS]). */
+private const val ROUTE_CREATE_ASK = "create_ask_conversation"
+private const val ROUTE_LIST_ASKS = "list_ask_conversations"
+private const val ROUTE_DETACH_ASK = "detach_ask_conversation"
 
 /** What the server puts before a fork's title (`persist_fork_outcome`). */
 private const val FORK_TITLE_PREFIX = "[Fork] "
@@ -136,6 +147,7 @@ class SessionDetailViewModel @Inject constructor(
     private val selectorPrefs: SelectorPrefsStore,
     private val capabilities: ServerCapabilities,
     private val attention: AttentionRegistry,
+    private val askHandoff: AskHandoff,
     savedStateHandle: SavedStateHandle,
     @ApplicationContext private val appContext: Context,
 ) : ViewModel() {
@@ -400,6 +412,7 @@ class SessionDetailViewModel @Inject constructor(
         viewModelScope.launch {
             _ui.map(::attentionOf).distinctUntilChanged().collect { (key, kind) -> attention.publish(attentionOwner, key, kind) }
         }
+        viewModelScope.launch { capabilities.current.collect { syncAsk() } }
     }
 
     /** What this screen tells the lists: the conversation, while a connection is held, and what
@@ -474,6 +487,9 @@ class SessionDetailViewModel @Inject constructor(
                     // scrolls up. A pre-0.24.0 server ignores the selector and answers in
                     // full, which `detail.window == null` then reports.
                     adoptDetail(c.conversationDetail(id, TurnWindow.Tail(INITIAL_TAIL_TURNS)))
+                    // An ask just created for this conversation (on this server): its question
+                    // goes out now, as the desktop drawer's first send does.
+                    serverIdentity?.let { identity -> askHandoff.take(identity, id) }?.let(::send)
                 } else {
                     // New task: load the draft pickers' sources (top-level open folders +
                     // installed/enabled agents) and pick sensible defaults — honoring a
@@ -515,6 +531,7 @@ class SessionDetailViewModel @Inject constructor(
                 // The agent and folder are known now, and they are what the composer's `/`
                 // menu lists for.
                 composer.screenDidLoad()
+                syncAsk()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -3052,6 +3069,162 @@ class SessionDetailViewModel @Inject constructor(
                 .onSuccess { repository.notifyConversationsChanged(); onDeleted() }
                 .onFailure { e -> _ui.update { it.copy(notice = e.displayMessage()) } }
         }
+    }
+
+    // endregion
+
+    // region Ask conversations (server ≥ 0.49)
+
+    /** The ask list read in flight. */
+    private var askListJob: Job? = null
+
+    /** The selected server's capabilities, as far as they are this screen's server's: another
+     *  server selected is nothing this screen can ask on. */
+    private fun askSnapshot(): app.codeg.android.core.data.CapabilitySnapshot? =
+        capabilities.snapshot()?.takeIf { serverIdentity != null && it.identity == serverIdentity }
+
+    private fun syncAsk() {
+        val caps = capabilities.current.value
+        val supported = app.codeg.android.feature.sessiondetail.ask.AskGate.offered(caps, serverIdentity)
+        _ui.update {
+            if (it.askSupported == supported) it
+            // What was read for another server session goes with it.
+            else it.copy(askSupported = supported, askList = if (supported) it.askList else AskListState.Idle)
+        }
+    }
+
+    /** The agents an ask can go to: the server's available, enabled ones. */
+    suspend fun askAgents(): List<AgentChoice> {
+        val c = client ?: return emptyList()
+        return orNull { c.acpListAgents() }.orEmpty()
+            .filter { it.available && it.enabled }
+            .sortedBy { it.sortOrder }
+            .distinctBy { it.agentType }
+            .map(AgentChoice::of)
+    }
+
+    /**
+     * Ask [agentType] about something in this conversation, in a new ask conversation filed under
+     * it (desktop's selection Ask). The row is created here, in the folder this conversation runs
+     * in as the server has it now; its own screen then sends [text] — the question goes there
+     * once, and back into that screen's composer if it fails. The row stays even then, as on the
+     * desktop.
+     *
+     * A gated write: refused while the version is unknown, on a server without Ask conversations,
+     * or once another server is selected. A codeg 501 closes the entry in place; a bare one (a
+     * proxy's) is an ordinary failure.
+     */
+    fun ask(text: String, agentType: AgentType): Deferred<AskOutcome> {
+        val outcome = CompletableDeferred<AskOutcome>()
+        val parent = conversationId
+        val identity = serverIdentity
+        val question = text.trim()
+        if (parent == null || identity == null || _ui.value.summary == null || question.isEmpty()) {
+            return outcome.apply { complete(AskOutcome.Unsupported) }
+        }
+        val snapshot = askSnapshot() ?: return outcome.apply { complete(AskOutcome.ServerChanged) }
+        viewModelScope.launch {
+            try {
+                val c = repository.client(snapshot.connection)
+                // The conversation's folder as it is now: a move since this screen loaded changed it.
+                val folderId = c.conversationDetail(parent, TurnWindow.Tail(1)).summary.folderId
+                val created = capabilities.gatedWrite(ServerFeature.ASK_SESSIONS, snapshot) {
+                    c.createAskConversation(parent, folderId, agentType, AskQuote.title(question))
+                }
+                askHandoff.put(identity, created.conversationId, question)
+                repository.notifyConversationsChanged()
+                if (_ui.value.askList is AskListState.Ready) loadAskConversations()
+                outcome.complete(AskOutcome.Created(created.conversationId))
+            } catch (e: CancellationException) {
+                outcome.complete(AskOutcome.Failed(appContext.getString(R.string.live_cancelled)))
+                throw e
+            } catch (e: ConnectionChangedException) {
+                outcome.complete(AskOutcome.ServerChanged)
+            } catch (e: FeatureUnavailableException) {
+                outcome.complete(if (e.state == CapabilityState.UNKNOWN) AskOutcome.VersionPending else AskOutcome.Unsupported)
+            } catch (e: Exception) {
+                if (capabilities.markUnsupported(ROUTE_CREATE_ASK, e, snapshot)) {
+                    outcome.complete(AskOutcome.Unsupported)
+                } else {
+                    outcome.complete(AskOutcome.Failed(e.displayMessage()))
+                }
+            }
+        }
+        return outcome
+    }
+
+    /** Read the ask conversations under this one. An answer for another conversation or server
+     *  session is dropped. */
+    fun loadAskConversations() {
+        val id = conversationId ?: return
+        val snapshot = askSnapshot()?.takeIf { it.capabilities.isSupported(ServerFeature.ASK_SESSIONS) } ?: return
+        val session = snapshot.capabilities.session
+        askListJob?.cancel()
+        _ui.update { if (it.askList is AskListState.Ready) it else it.copy(askList = AskListState.Loading) }
+        askListJob = viewModelScope.launch {
+            val result = try {
+                Result.success(repository.client(snapshot.connection).listAskConversations(id))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+            if (conversationId != id || !capabilities.isCurrentSession(session)) return@launch
+            val next = result.fold(
+                onSuccess = { AskListState.Ready(it) },
+                onFailure = { e ->
+                    // codeg's own 501 closes the list in place (syncAsk hides it); a proxy's isn't.
+                    if (capabilities.markUnsupported(ROUTE_LIST_ASKS, e, snapshot)) AskListState.Idle
+                    else AskListState.Failed(e.displayMessage())
+                },
+            )
+            _ui.update { it.copy(askList = next) }
+        }
+    }
+
+    /** Turn this ask conversation into an ordinary one; the row is read again afterwards. */
+    fun convertAskToRegular() {
+        val id = conversationId ?: return
+        val snapshot = askSnapshot() ?: run {
+            _ui.update { it.copy(notice = appContext.getString(R.string.ask_server_changed)) }
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val c = repository.client(snapshot.connection)
+                capabilities.gatedWrite(ServerFeature.ASK_SESSIONS, snapshot) { c.detachAskConversation(id) }
+                val row = orNull { c.conversationDetail(id, TurnWindow.Tail(1)) }?.summary
+                if (conversationId == id && row != null) _ui.update { it.copy(summary = row) }
+                repository.notifyConversationsChanged()
+                _ui.update { it.copy(notice = appContext.getString(R.string.ask_converted)) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                capabilities.markUnsupported(ROUTE_DETACH_ASK, e, snapshot)
+                val why = when (e) {
+                    is ConnectionChangedException -> appContext.getString(R.string.ask_server_changed)
+                    is FeatureUnavailableException -> appContext.getString(
+                        if (e.state == CapabilityState.UNKNOWN) R.string.server_version_checking else R.string.ask_unsupported,
+                    )
+                    else -> e.displayMessage()
+                }
+                _ui.update { it.copy(notice = appContext.getString(R.string.ask_convert_failed, why)) }
+            }
+        }
+    }
+
+    /**
+     * A transcript's `codeg://session/<id>` link was tapped. It names a conversation on the
+     * server this screen is for — so it opens only while that is the selected one (another
+     * server's #7 is another conversation).
+     */
+    fun linkedConversation(id: Int): Int? {
+        val identity = serverIdentity
+        if (identity == null || capabilities.current.value.identity != identity) {
+            _ui.update { it.copy(notice = appContext.getString(R.string.link_other_server)) }
+            return null
+        }
+        return id
     }
 
     // endregion

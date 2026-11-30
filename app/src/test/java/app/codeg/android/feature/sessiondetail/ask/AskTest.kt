@@ -1,0 +1,131 @@
+package app.codeg.android.feature.sessiondetail.ask
+
+import app.codeg.android.core.data.Capabilities
+import app.codeg.android.core.data.ConnectionIdentity
+import app.codeg.android.core.data.ServerCapabilities
+import app.codeg.android.core.data.ServerConnection
+import app.codeg.android.core.data.ServerVersion
+import app.codeg.android.core.data.VersionStatus
+import app.codeg.android.core.datastore.ServerProfile
+import app.codeg.android.core.model.AgentType
+import app.codeg.android.core.model.ConversationStatus
+import app.codeg.android.core.model.ConversationSummary
+import app.codeg.android.core.network.CodegClient
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.time.Instant
+
+/** Ask conversations: what the composer opens with, and when the entry is there at all. */
+@OptIn(ExperimentalCoroutinesApi::class)
+class AskTest {
+
+    // region The quote (desktop `message-quote.test.ts`)
+
+    @Test
+    fun `a selection becomes one blockquote`() {
+        assertEquals("> hello world", AskQuote.quoted("hello world"))
+        assertEquals("> first\n> second\n> third", AskQuote.quoted("first\nsecond\nthird"))
+        assertEquals("> para one\n>\n> para two", AskQuote.quoted("para one\n\npara two"))
+        assertEquals("> kept", AskQuote.quoted("\n\n  \nkept\n \n\n"))
+        assertEquals("> a\n> b\n> c", AskQuote.quoted("a\r\nb\rc"))
+        assertEquals("> a\n> b", AskQuote.quoted("a  \nb\t"))
+        assertEquals("> fn main() {\n>     let x = 1;\n> }", AskQuote.quoted("fn main() {\n    let x = 1;\n}"))
+        assertEquals("> # Title\n> - item", AskQuote.quoted("# Title\n- item"))
+        assertEquals("", AskQuote.quoted(""))
+        assertEquals("", AskQuote.quoted("   \n\t\n"))
+    }
+
+    // endregion
+
+    // region The composer text (desktop `selection-ask-composer.test.tsx`)
+
+    @Test
+    fun `the quote, then the mention on its own line, then room for the question`() {
+        assertEquals(
+            "> first\n> second\n[Fix the parser](codeg://session/42) ",
+            AskQuote.composerText("first\nsecond", 42, "Fix the parser"),
+        )
+        assertEquals("[Fix the parser](codeg://session/42) ", AskQuote.composerText(" \n ", 42, "Fix the parser"))
+    }
+
+    @Test
+    fun `a label that would break the link is escaped`() {
+        assertEquals("> x\n[a \\[b\\] c](codeg://session/3) ", AskQuote.composerText("x", 3, "a [b] c"))
+        assertEquals("[f\\(x\\)](codeg://session/3)", AskQuote.mention(3, "f(x)"))
+        assertEquals("[#3](codeg://session/3)", AskQuote.mention(3, ""))
+    }
+
+    @Test
+    fun `the label is the title, or the id`() {
+        fun summary(title: String?) = ConversationSummary(
+            id = 7, folderId = 1, title = title, agentType = AgentType.CLAUDE_CODE, status = ConversationStatus.COMPLETED,
+            createdAt = Instant.EPOCH, updatedAt = Instant.EPOCH,
+        )
+        assertEquals("Fix it", AskQuote.label(summary("Fix it")))
+        assertEquals("#7", AskQuote.label(summary("  ")))
+        assertEquals("#7", AskQuote.label(summary(null)))
+    }
+
+    @Test
+    fun `the new row is titled by its question, links folded`() {
+        assertEquals("> quoted\nFix the parser why?", AskQuote.title("> quoted\n[Fix the parser](codeg://session/42) why?"))
+        assertNull(AskQuote.title("   "))
+        assertEquals(60, AskQuote.title("x".repeat(200))!!.length)
+    }
+
+    // endregion
+
+    // region The entry
+
+    private val screen = ConnectionIdentity.of("p1", "https://a", "tok")
+
+    private fun known(raw: String, identity: ConnectionIdentity = screen) =
+        Capabilities(identity, VersionStatus.Known(ServerVersion.of(raw), raw))
+
+    @Test
+    fun `offered from 0_49 on this screen's server only, and never while the version is unknown`() {
+        assertTrue(AskGate.offered(known("0.49.0"), screen))
+        assertTrue(AskGate.offered(known("0.50.1"), screen))
+        assertFalse(AskGate.offered(known("0.48.3"), screen))
+        assertFalse(AskGate.offered(Capabilities(screen, VersionStatus.Checking), screen))
+        assertFalse(AskGate.offered(Capabilities(screen, VersionStatus.Unknown("timeout")), screen))
+        assertFalse(AskGate.offered(known("0.50.1").copy(reconfirming = true), screen))
+        // Another server selected (or the token edited): not this conversation's server.
+        assertFalse(AskGate.offered(known("0.50.1", ConnectionIdentity.of("p1", "https://a", "other")), screen))
+        assertFalse(AskGate.offered(known("0.50.1"), null))
+    }
+
+    @Test
+    fun `codeg's 501 closes the entry in place, a bare proxy 501 does not`() = runTest {
+        val conn = ServerConnection(ServerProfile("p1", "A", "https://a"), "tok")
+        val health = CompletableDeferred<String>()
+        val caps = ServerCapabilities(backgroundScope, MutableStateFlow(conn), MutableSharedFlow(), { health.await() })
+        runCurrent()
+        health.complete("0.50.1")
+        runCurrent()
+        assertTrue(AskGate.offered(caps.current.value, conn.identity))
+
+        // A reverse proxy's 501 page: an ordinary failure, the entry stays.
+        val bare = CodegClient.errorFor(501, "Not Implemented", "<html>501</html>")
+        assertFalse(caps.markUnsupported("create_ask_conversation", bare, caps.snapshot()))
+        assertTrue(AskGate.offered(caps.current.value, conn.identity))
+        // `not_implemented` on another status isn't codeg's missing route either.
+        assertFalse(caps.markUnsupported("create_ask_conversation", CodegClient.errorFor(500, "x", """{"code":"not_implemented","message":"x"}""")))
+        assertTrue(AskGate.offered(caps.current.value, conn.identity))
+
+        val codeg501 = CodegClient.errorFor(501, "Not Implemented", """{"code":"not_implemented","message":"API endpoint not found: /api/list_ask_conversations"}""")
+        assertTrue(caps.markUnsupported("list_ask_conversations", codeg501, caps.snapshot()))
+        assertFalse(AskGate.offered(caps.current.value, conn.identity))
+    }
+
+    // endregion
+}

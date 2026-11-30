@@ -33,6 +33,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.onLongClick
 import app.codeg.android.feature.sessiondetail.EditEligibility
 import app.codeg.android.feature.sessiondetail.EditResend
+import app.codeg.android.feature.sessiondetail.ask.AskSelectionContainer
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Check
@@ -144,7 +145,10 @@ fun NodeBody(node: TimelineNode, modifier: Modifier = Modifier) {
                     BlinkingCaret()
                 }
             } else {
-                SingleBlockView(c.block, modifier, assistantReply = true)
+                // Selectable, with "Ask" in its menu, where Ask is offered (U12).
+                AskSelectionContainer(LocalMessageActions.current.onAsk) {
+                    SingleBlockView(c.block, modifier, assistantReply = true)
+                }
             }
         is NodeContent.Reasoning -> ReasoningBlock(c.text, modifier, streaming = c.streaming, disclosureKey = node.id)
         is NodeContent.Tool -> if (Goals.isGoalCall(c.vm.rawName)) GoalCard(c.vm, modifier) else ToolCallCard(c.vm, modifier)

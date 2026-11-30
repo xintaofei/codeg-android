@@ -64,6 +64,8 @@ import app.codeg.android.feature.sessiondetail.timeline.ForkControl
 import app.codeg.android.feature.sessiondetail.timeline.LocalForkControl
 import app.codeg.android.feature.sessiondetail.timeline.LocalMessageActions
 import app.codeg.android.feature.sessiondetail.timeline.MessageActions
+import app.codeg.android.feature.sessiondetail.ask.AskComposerSheet
+import app.codeg.android.feature.sessiondetail.ask.AskQuote
 import app.codeg.android.feature.sessiondetail.rendering.ActivityLive
 import app.codeg.android.feature.sessiondetail.timeline.launchCardTitle
 import app.codeg.android.feature.sessiondetail.timeline.runningSubAgents
@@ -310,13 +312,49 @@ fun SessionDetailScreen(
         ui.queue.isNotEmpty() -> R.string.edit_message_queued
         else -> null
     }
-    val messageActions = remember(editable, canEditHere, editBlocked) {
+    // Ask (U12): from a reply's selection menu, a message's long-press menu, a reply's footer —
+    // on a saved conversation that isn't a delegated sub-session's view, of a server known to
+    // have Ask conversations. The composer holds the quote and the mention.
+    var asking by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
+    val askSummary = ui.summary?.takeIf { ui.askSupported && onOpenConversation != null && (it.parentId == null || it.isAsk) }
+    val onAsk: ((String) -> Unit)? = askSummary?.let { s ->
+        { selection -> asking = AskQuote.composerText(selection, s.id, AskQuote.label(s)) }
+    }
+    val messageActions = remember(editable, canEditHere, editBlocked, askSummary) {
         MessageActions(
             editable = editable,
             onEdit = if (canEditHere) ({ turn -> editing = turn }) else null,
             editBlocked = editBlocked,
+            onAsk = onAsk,
             onNotice = viewModel::showNotice,
         )
+    }
+    asking?.let { initial ->
+        AskComposerSheet(
+            initialText = initial,
+            defaultAgent = ui.agent,
+            available = ui.askSupported,
+            loadAgents = viewModel::askAgents,
+            onSubmit = viewModel::ask,
+            onCreated = { id -> asking = null; onOpenConversation?.invoke(id) },
+            onDismiss = { asking = null },
+        )
+    }
+    // A transcript's `codeg://session/<id>` (an ask's mention of the conversation it was asked
+    // from) opens that conversation here — on this screen's server only. Every other link goes
+    // where it always did.
+    val platformUris = androidx.compose.ui.platform.LocalUriHandler.current
+    val uriHandler = remember(platformUris, onOpenConversation) {
+        object : androidx.compose.ui.platform.UriHandler {
+            override fun openUri(uri: String) {
+                val route = app.codeg.android.core.common.DeepLinkRoute.parse(uri)
+                if (route is app.codeg.android.core.common.DeepLinkRoute.OpenConversation && onOpenConversation != null) {
+                    viewModel.linkedConversation(route.id)?.let(onOpenConversation)
+                } else {
+                    platformUris.openUri(uri)
+                }
+            }
+        }
     }
     editing?.let { turn ->
         EditMessageSheet(
@@ -569,7 +607,9 @@ fun SessionDetailScreen(
                                 )
                             }
                         }
-                        if (ui.summary != null) SessionActionsMenu(ui, viewModel, onDeleted = onBack, onManageTags = onManageTags)
+                        if (ui.summary != null) {
+                            SessionActionsMenu(ui, viewModel, onDeleted = onBack, onManageTags = onManageTags, onOpenConversation = onOpenConversation)
+                        }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(
                         containerColor = Color.Transparent,
@@ -786,6 +826,7 @@ fun SessionDetailScreen(
                     LocalGoalControl provides goalControl,
                     LocalForkControl provides forkControl,
                     LocalMessageActions provides messageActions,
+                    androidx.compose.ui.platform.LocalUriHandler provides uriHandler,
                     LocalRichBlockGrew provides richBlockGrew,
                 ) {
                     LazyColumn(

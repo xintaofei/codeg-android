@@ -462,6 +462,13 @@ private val OPENABLE_SCHEMES = setOf("http", "https", "mailto", "tel")
 private fun openableLink(url: String, linkColor: Color): LinkAnnotation.Url? {
     val written = url.substringBefore(':', missingDelimiterValue = "")
     val scheme = written.lowercase()
+    // A conversation mention (`codeg://session/<id>`, an ask's link back to where it was asked)
+    // opens in the app: the session screen's handler takes it, and anywhere else the app's own
+    // deep link does. Other `codeg://` links (an agent mention) stay text, as before.
+    if (scheme == "codeg") {
+        if (app.codeg.android.core.common.DeepLinkRoute.parse(url) !is app.codeg.android.core.common.DeepLinkRoute.OpenConversation) return null
+        return LinkAnnotation.Url(url, TextLinkStyles(style = SpanStyle(color = linkColor)))
+    }
     if (scheme !in OPENABLE_SCHEMES) return null
     // `IntentFilter` matches its data scheme case-sensitively, against the
     // lowercase one browsers register — so `HTTPS://x.com`, which GFM accepts

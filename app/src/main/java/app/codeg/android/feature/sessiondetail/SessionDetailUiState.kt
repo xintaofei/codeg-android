@@ -108,6 +108,14 @@ data class SessionDetailUiState(
      * message.
      */
     val rewindSupported: Boolean = false,
+    /**
+     * Whether Ask conversations are offered here: the selected server is the one this screen
+     * was loaded for, and it is known to have them (≥ 0.49, no codeg 501 on their routes). Off
+     * while the version is unknown — a create is a gated write.
+     */
+    val askSupported: Boolean = false,
+    /** This conversation's ask conversations, read when their list is opened. */
+    val askList: AskListState = AskListState.Idle,
     /** The open folders this conversation may move to; null while they load. */
     val moveTargets: List<FolderDetail>? = null,
     /** Whether the server has the outline route (its windowed detail says how many user turns
@@ -263,6 +271,32 @@ sealed interface OutlineState {
     data object Loading : OutlineState
     data class Ready(val outline: app.codeg.android.core.model.ConversationOutline) : OutlineState
     data object Failed : OutlineState
+}
+
+/** The ask conversations under this one, as last read. */
+sealed interface AskListState {
+    data object Idle : AskListState
+    data object Loading : AskListState
+    data class Ready(val rows: List<ConversationSummary>) : AskListState
+    data class Failed(val message: String) : AskListState
+}
+
+/** How starting an ask went, for its composer. Anything but [Created] keeps the composer open,
+ *  with the question. */
+sealed interface AskOutcome {
+    /** The row exists; its screen sends the question. */
+    data class Created(val conversationId: Int) : AskOutcome
+
+    /** The server has no Ask conversations (a codeg 501 closed the entry, or it is too old). */
+    data object Unsupported : AskOutcome
+
+    /** The server's version is being confirmed: asking waits for it. */
+    data object VersionPending : AskOutcome
+
+    /** The selected server is no longer the one this conversation is on. */
+    data object ServerChanged : AskOutcome
+
+    data class Failed(val message: String) : AskOutcome
 }
 
 /** Scroll to [turnId]; [epoch] tells a repeat apart. */

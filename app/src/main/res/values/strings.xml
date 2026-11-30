@@ -1764,4 +1764,21 @@
     <string name="awaiting_question">Needs your answer</string>
     <string name="awaiting_plan">Needs your approval</string>
     <string name="ask_conversation_subtitle">Ask conversation</string>
+    <string name="ask_conversations_title">Ask conversations</string>
+    <string name="ask_conversations_empty">No ask conversations yet. Select text in a reply, or long-press a message, and choose Ask.</string>
+    <string name="ask_conversations_failed">Couldn\'t load the ask conversations: %1$s</string>
+    <string name="ask_untitled">New question</string>
+    <string name="ask_convert_to_regular">Convert to normal conversation</string>
+    <string name="ask_convert_confirm_title">Convert to a normal conversation?</string>
+    <string name="ask_convert_confirm_message">“%1$s” will be unlinked from the conversation it was asked from and listed as a normal conversation. This can\'t be undone.</string>
+    <string name="ask_convert_confirm">Convert</string>
+    <string name="ask_converted">Converted to a normal conversation</string>
+    <string name="ask_convert_failed">Couldn\'t convert the conversation: %1$s</string>
+    <string name="ask_composer_hint">A side conversation opened from a selection in this conversation</string>
+    <string name="ask_placeholder">Ask about this selection…</string>
+    <string name="ask_agent">Agent</string>
+    <string name="ask_unsupported">This server doesn\'t have ask conversations</string>
+    <string name="ask_server_changed">Another server is selected now. Go back to this conversation\'s server to ask.</string>
+    <string name="ask_failed">Couldn\'t start the ask: %1$s</string>
+    <string name="link_other_server">This link is for a conversation on another server</string>
 </resources>

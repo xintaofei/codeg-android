@@ -45,6 +45,7 @@ import app.codeg.android.core.designsystem.component.statusColor
 import app.codeg.android.core.designsystem.component.statusLabel
 import app.codeg.android.core.designsystem.theme.CodegTheme
 import app.codeg.android.core.model.ConversationStatus
+import app.codeg.android.feature.sessiondetail.ask.AskConversationsSheet
 import app.codeg.android.feature.sessions.MoveConversationSheet
 import app.codeg.android.feature.tags.TagPickerSheet
 
@@ -60,6 +61,7 @@ fun SessionActionsMenu(
     viewModel: SessionDetailViewModel,
     onDeleted: () -> Unit,
     onManageTags: (() -> Unit)? = null,
+    onOpenConversation: ((Int) -> Unit)? = null,
 ) {
     val colors = CodegTheme.colors
     val summary = ui.summary ?: return
@@ -70,6 +72,12 @@ fun SessionActionsMenu(
     var showDelete by remember { mutableStateOf(false) }
     var showMove by remember { mutableStateOf(false) }
     var showTags by remember { mutableStateOf(false) }
+    var showAsks by remember { mutableStateOf(false) }
+    var showConvert by remember { mutableStateOf(false) }
+    // Ask conversations hang off a main conversation; an ask's own list is empty (one asked
+    // from it is filed under its main conversation).
+    val offersAskList = ui.askSupported && onOpenConversation != null && summary.parentId == null && !summary.isAsk
+    val offersConvert = ui.askSupported && summary.isAsk
 
     Box {
         IconButton(onClick = { menu = true }) {
@@ -79,6 +87,15 @@ fun SessionActionsMenu(
             DropdownMenuItem(text = { Text(stringResource(R.string.sessionactions_rename)) }, onClick = { menu = false; showRename = true })
             DropdownMenuItem(text = { Text(if (summary.isPinned) stringResource(R.string.sessionactions_unpin) else stringResource(R.string.sessionactions_pin)) }, onClick = { menu = false; viewModel.togglePin() })
             DropdownMenuItem(text = { Text(stringResource(R.string.sessionactions_session_details)) }, onClick = { menu = false; showDetails = true })
+            if (offersAskList) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.ask_conversations_title)) },
+                    onClick = { menu = false; viewModel.loadAskConversations(); showAsks = true },
+                )
+            }
+            if (offersConvert) {
+                DropdownMenuItem(text = { Text(stringResource(R.string.ask_convert_to_regular)) }, onClick = { menu = false; showConvert = true })
+            }
             DropdownMenuItem(text = { Text(stringResource(R.string.sessionactions_change_status)) }, onClick = { menu = false; showStatus = true })
             // A sub-session has no tags of its own in the lists.
             if (summary.parentId == null) {
@@ -141,6 +158,37 @@ fun SessionActionsMenu(
             },
             confirmButton = {},
             dismissButton = { TextButton(onClick = { showStatus = false }) { Text(stringResource(R.string.common_cancel), color = colors.textSecondary) } },
+        )
+    }
+
+    // Both go with the server session they were opened on: another server selected, or Ask
+    // gone from this one, closes them.
+    if (showAsks && offersAskList) {
+        AskConversationsSheet(
+            state = ui.askList,
+            onRetry = viewModel::loadAskConversations,
+            onOpen = { id -> showAsks = false; onOpenConversation?.invoke(id) },
+            onDismiss = { showAsks = false },
+        )
+    }
+
+    if (showConvert && offersConvert) {
+        AlertDialog(
+            onDismissRequest = { showConvert = false },
+            containerColor = colors.bgElevated,
+            title = { Text(stringResource(R.string.ask_convert_confirm_title), color = colors.textPrimary) },
+            text = {
+                Text(
+                    stringResource(R.string.ask_convert_confirm_message, summary.trimmedTitle ?: stringResource(R.string.ask_untitled)),
+                    color = colors.textSecondary,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { showConvert = false; viewModel.convertAskToRegular() }) {
+                    Text(stringResource(R.string.ask_convert_confirm), color = colors.accent)
+                }
+            },
+            dismissButton = { TextButton(onClick = { showConvert = false }) { Text(stringResource(R.string.common_cancel), color = colors.textSecondary) } },
         )
     }
 
