@@ -62,6 +62,9 @@ class TaskBoardViewModel @Inject constructor(
 
     val writes = TaskWrites(viewModelScope, capabilities, servers::client, tasks::refreshNow, rows = { tasks.state.value.tasks.orEmpty() })
 
+    /** The project's (or the global) task settings sheet. */
+    val settings = TaskSettingsEditor(viewModelScope, capabilities, servers::client, tasks::refreshNow)
+
     private val fixedFolder = MutableStateFlow<Int?>(null)
     private var bound = false
     private val filter = MutableStateFlow(TaskBoardFilter.DEFAULT)

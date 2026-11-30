@@ -811,6 +811,27 @@ class CodegClient(
         return if (isJsonNull(text)) null else decode(text, ForgeRemote.serializer())
     }
 
+    /** One settings row as stored ([folderId] 0 = the global defaults), built-in defaults when absent; raw. */
+    suspend fun workTaskSettingsGet(folderId: Int): JsonObject =
+        decode(send("work_task_settings_get", encode(WorkTaskFolderBody(folderId))), JsonObject.serializer())
+
+    /** The folder's own settings row, raw, or null while it follows the global defaults. */
+    suspend fun workTaskSettingsGetOwn(folderId: Int): JsonObject? {
+        val text = send("work_task_settings_get_own", encode(WorkTaskFolderBody(folderId)))
+        return if (isJsonNull(text)) null else decode(text, JsonObject.serializer())
+    }
+
+    /** Replace a settings row wholesale — send the row as read, with only the edited keys changed. */
+    suspend fun workTaskSettingsSet(folderId: Int, settings: JsonObject) {
+        val body = JsonObject(mapOf("folderId" to JsonPrimitive(folderId), "settings" to settings))
+        send("work_task_settings_set", CodegJson.request.encodeToString(JsonObject.serializer(), body))
+    }
+
+    /** Drop the folder's own row: it follows the global defaults again. */
+    suspend fun workTaskSettingsDelete(folderId: Int) {
+        send("work_task_settings_delete", encode(WorkTaskFolderBody(folderId)))
+    }
+
     /** The folder's effective task settings (own row → global → built-in), raw. */
     suspend fun workTaskSettingsEffective(folderId: Int): JsonObject =
         decode(send("work_task_settings_effective", encode(WorkTaskFolderBody(folderId))), JsonObject.serializer())

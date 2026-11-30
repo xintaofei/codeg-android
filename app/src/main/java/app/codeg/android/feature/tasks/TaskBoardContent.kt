@@ -21,6 +21,7 @@ import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Inbox
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Update
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
@@ -91,6 +92,8 @@ fun TaskBoardContent(
             is TaskNavigation.Created, is TaskNavigation.Deleted -> Unit
         }
     }
+    val settingsState by viewModel.settings.state.collectAsStateWithLifecycle()
+    settingsState?.let { s -> TaskSettingsSheet(s, viewModel.settings, ui.folderNames[s.folderId]) }
     val colors = CodegTheme.colors
     Column(modifier.fillMaxSize()) {
         if (ui.tooOld) {
@@ -216,6 +219,10 @@ private fun Toolbar(ui: TaskBoardUi, viewModel: TaskBoardViewModel) {
                 )
             }
         }
+        IconButton(
+            onClick = { viewModel.settings.open(ui.fixedFolderId ?: ui.view.effectiveFolder ?: GLOBAL_TASK_SETTINGS) },
+            enabled = ui.writable == CapabilityState.SUPPORTED,
+        ) { Icon(Icons.Rounded.Tune, stringResource(R.string.board_settings_title), tint = colors.textSecondary) }
         IconButton(
             onClick = { viewModel.writes.openNew(ui.fixedFolderId ?: ui.view.effectiveFolder ?: ui.folders.firstOrNull()?.id) },
             enabled = ui.writable == CapabilityState.SUPPORTED,
