@@ -102,6 +102,16 @@ data class TaskDraft(
 ) {
     fun imagesReviewed() = copy(imagesToReview = false)
 
+    /**
+     * What the update request carries besides the description's images: the row's other config
+     * keys (as read), the description text (twice: its block and `display_text`), the title.
+     */
+    val requestBytesWithoutImages: Long
+        get() {
+            val other = original?.config?.filterKeys { it != "prompt_blocks" }?.let { JsonObject(it).toString().length } ?: 0
+            return other.toLong() + 2L * description.toByteArray().size + title.toByteArray().size + 1024
+        }
+
     /** The images the to-do already has, as stored: never cut by the caps on new picks. */
     val savedImages: List<JsonObject> get() = DescriptionBlocks.parse(original?.promptBlocks)?.images.orEmpty()
 
@@ -413,22 +423,42 @@ enum class DraftProblem {
 private fun imageBytes(img: JsonObject): Long =
     (img["data"] as? JsonPrimitive)?.contentOrNull?.let { it.length.toLong() * 3 / 4 } ?: 0L
 
+/** axum's default request body limit (2 MiB), which the board's write routes keep. */
+internal const val REQUEST_BODY_LIMIT = 2L * 1024 * 1024
+
+/** Head room below [REQUEST_BODY_LIMIT] for the parts of a request not counted exactly. */
+internal const val REQUEST_MARGIN = 128L * 1024
+
+/** An image block's size in the request, as encoded. */
+private fun encodedSize(img: JsonObject): Long = img.toString().length.toLong()
+
 /**
  * [current] with as many of [added] (new picks) as the caps allow. Every image already there is
- * kept — the to-do's own (saved by the desktop or a chat, whatever their size) are never cut;
- * the picks made here share what is left of the count and of the byte budget for new images,
- * the ones already in [current] that are not [saved] included. A pick that does not fit is left
- * out (the caller says so).
+ * kept — the to-do's own (saved by the desktop or a chat, whatever their size) are never cut.
+ * A new pick is admitted only while (a) the count stays within the cap, (b) the picks made here,
+ * the ones already in [current] that are not [saved] included, stay within the byte budget for
+ * new images, and (c) the whole request — [otherBytes] for everything but the images, plus every
+ * image as encoded, saved ones too, since they travel in it — stays under the server's body limit
+ * with a margin. A pick that does not fit is left out (the caller says so).
  */
-internal fun fitNewImages(current: List<JsonObject>, added: List<JsonObject>, saved: List<JsonObject> = emptyList()): List<JsonObject> {
+internal fun fitNewImages(
+    current: List<JsonObject>,
+    added: List<JsonObject>,
+    saved: List<JsonObject> = emptyList(),
+    otherBytes: Long = 0,
+): List<JsonObject> {
     val prep = app.codeg.android.feature.sessiondetail.AttachmentPrep
     var bytes = current.filter { it !in saved }.sumOf(::imageBytes)
+    var request = otherBytes + current.sumOf(::encodedSize)
     val out = ArrayList(current)
     for (img in added) {
         if (out.size >= prep.MAX_COUNT) break
         val size = imageBytes(img)
+        val encoded = encodedSize(img)
         if (bytes + size > prep.MAX_TOTAL_BYTES) continue
+        if (request + encoded > REQUEST_BODY_LIMIT - REQUEST_MARGIN) continue
         bytes += size
+        request += encoded
         out += img
     }
     return out

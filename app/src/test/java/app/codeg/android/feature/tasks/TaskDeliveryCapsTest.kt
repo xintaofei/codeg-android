@@ -92,6 +92,7 @@ class TaskDeliveryCapsTest {
         server.answer("work_task_get", json(pr), json(next))
         server.answer("work_task_set_writeback", "null")
         server.answer("work_task_deliver_pr", PanelServer.dbError("validation error: push rejected: non-fast-forward"), "\"u\"")
+        server.answer("work_task_events", BOUNCED)
         w.requestDeliver(pr)
         settle(this)
         w.editDialog { (it as TaskDialog.DeliverPr).copy(markDone = false) }
@@ -109,11 +110,73 @@ class TaskDeliveryCapsTest {
         assertTrue(sent.last().body.contains("\"markDone\":false"))
     }
 
+    private val BOUNCED = """[
+        {"id":10,"task_id":42,"kind":"status_changed","actor":"engine","payload":{"from":"running","to":"review"}},
+        {"id":11,"task_id":42,"kind":"deliver_attempt","actor":"user","payload":{"remote_branch":"feat"}},
+        {"id":12,"task_id":42,"kind":"status_changed","actor":"user","payload":{"from":"review","to":"merging"}},
+        {"id":13,"task_id":42,"kind":"status_changed","actor":"engine","payload":{"from":"merging","to":"review"}}
+    ]"""
+
+    /** Our delivery was refused before it started; the desktop sent the task back and it ran again. */
+    private val RAN_AGAIN = """[
+        {"id":10,"task_id":42,"kind":"status_changed","actor":"engine","payload":{"from":"running","to":"review"}},
+        {"id":11,"task_id":42,"kind":"user_action","actor":"user","payload":{"action":"return"}},
+        {"id":12,"task_id":42,"kind":"status_changed","actor":"user","payload":{"from":"review","to":"running"}},
+        {"id":13,"task_id":42,"kind":"status_changed","actor":"engine","payload":{"from":"running","to":"review"}}
+    ]"""
+
+    @Test
+    fun `a next round the failed delivery cannot be proven to have made closes as changed elsewhere`() = runTest {
+        val notices = mutableListOf<TaskNotice>()
+        val conn = panelConn()
+        val caps = PanelCaps(this, conn)
+        caps.health.answer(conn, "0.50.1")
+        runCurrent()
+        server.answer("work_task_settings_effective", "{}")
+        server.answer("work_task_uncommitted_files", "[]")
+        val w = TaskWrites(backgroundScope, caps.caps, server::clientFor, {})
+        backgroundScope.launch { w.notices.collect { notices += it } }
+        val pr = first.copy(sourceKind = "forge_pr", sourceMeta = obj("""{"provider":"github","owner_repo":"o/r","number":12,"head_ref":"feat","writeback":false}"""))
+        server.answer("work_task_get", json(pr), json(pr.copy(runSeq = 4)))
+        server.answer("work_task_set_writeback", "null")
+        server.answer("work_task_deliver_pr", PanelServer.dbError("validation error: the task ran again"))
+        server.answer("work_task_events", RAN_AGAIN)
+        w.requestDeliver(pr)
+        settle(this)
+        w.confirmDialog()
+        settle(this)
+        assertTrue(w.dialog.value == null)
+        assertEquals(TaskNotice.ChangedElsewhere, notices.last())
+        assertFalse(ownDeliveryBounced(pr, pr.copy(runSeq = 4), CodegJson.response.decodeFromString(kotlinx.serialization.builtins.ListSerializer(app.codeg.android.core.model.WorkTaskEvent.serializer()), RAN_AGAIN)))
+        assertFalse(ownDeliveryBounced(pr, pr.copy(runSeq = 5), CodegJson.response.decodeFromString(kotlinx.serialization.builtins.ListSerializer(app.codeg.android.core.model.WorkTaskEvent.serializer()), BOUNCED)))
+    }
+
+    @Test
+    fun `the rebound form shows the issues the server pinned before the push`() = runTest {
+        val w = writes()
+        val meta = obj("""{"provider":"github","owner_repo":"o/r","writeback":false,"items":[{"number":3,"title":"A"},{"number":4,"title":"B"}]}""")
+        val issues = first.copy(sourceKind = "forge_issue", sourceMeta = meta)
+        val pinned = issues.copy(runSeq = 4, sourceMeta = JsonObject(meta + ("pr_closes" to JsonArray(listOf(JsonPrimitive(4))))))
+        server.answer("work_task_get", json(issues), json(pinned))
+        server.answer("work_task_set_writeback", "null")
+        server.answer("work_task_deliver_pr", PanelServer.dbError("validation error: push rejected"))
+        server.answer("work_task_events", BOUNCED)
+        w.requestDeliver(issues)
+        settle(this)
+        w.confirmDialog()
+        settle(this)
+        val kept = w.dialog.value as TaskDialog.DeliverPr
+        assertTrue(kept.error is DeliveryRoundAdvancedException)
+        assertTrue(kept.opensOne && !kept.closesEditable)
+        assertEquals(setOf(4), kept.closes)
+    }
+
     private fun shot(kib: Int) = DescriptionBlocks.image("A".repeat(kib * 1024 * 4 / 3), "image/png")
 
     @Test
-    fun `a new photo never cuts the to-do's saved screenshots - only the new pick is capped`() = runTest {
+    fun `a new photo never cuts the to-do's saved screenshots - only the new picks are capped`() = runTest {
         val w = writes()
+        // Chat-made screenshots, 600 + 800 KiB: kept whatever the caps say.
         val a = shot(600)
         val b = shot(800)
         val chat = first.copy(
@@ -130,13 +193,46 @@ class TaskDeliveryCapsTest {
         settle(this)
         w.attachEditorImages(1) { listOf(shot(100)) }
         settle(this)
-        val state = w.editor.value!!
-        assertEquals(listOf(a, b, shot(100)), state.draft.images)
-        assertFalse(state.imagesTrimmed)
-        // A pick over what is left for new images is left out, said — the saved ones stay.
-        w.attachEditorImages(1) { listOf(shot(1300)) }
-        settle(this)
-        assertEquals(listOf(a, b, shot(100)), w.editor.value!!.draft.images)
+        // The request could not take another one: the pick is left out, said; the saved ones stay.
+        assertEquals(listOf(a, b), w.editor.value!!.draft.images)
         assertTrue(w.editor.value!!.imagesTrimmed)
+
+        // Smaller saved images: the new-pick budget (1.3 MB) applies to the picks alone.
+        val small = chat.copy(config = JsonObject(chat.config + ("prompt_blocks" to JsonArray(listOf(obj("""{"type":"text","text":"see"}"""), shot(100))))))
+        server.answer("work_task_get", json(small))
+        w.openEdit(small)
+        settle(this)
+        w.attachEditorImages(2) { listOf(shot(700), shot(700)) }
+        settle(this)
+        assertEquals(2, w.editor.value!!.draft.images.size)
+        assertTrue(w.editor.value!!.imagesTrimmed)
+    }
+
+    @Test
+    fun `a pick that would push the update request past the server's body limit is left out - saved images travel in it too`() = runTest {
+        val w = writes()
+        val a = shot(600)
+        val b = shot(600)
+        val chat = first.copy(
+            status = WorkTaskStatus.Failed, conversationId = null,
+            config = JsonObject(
+                mapOf(
+                    "prompt_blocks" to JsonArray(listOf(obj("""{"type":"text","text":"see"}"""), a, b)),
+                    "display_text" to JsonPrimitive("see"),
+                ),
+            ),
+        )
+        server.answer("work_task_get", json(chat))
+        w.openEdit(chat)
+        settle(this)
+        // 2 × 600 KiB saved travel as ~1.6 MiB of base64: a 500 KiB pick (~0.67 MiB) would make it > 2 MiB.
+        w.attachEditorImages(1) { listOf(shot(500)) }
+        settle(this)
+        assertEquals(listOf(a, b), w.editor.value!!.draft.images)
+        assertTrue(w.editor.value!!.imagesTrimmed)
+        // A small one still fits.
+        w.attachEditorImages(1) { listOf(shot(50)) }
+        settle(this)
+        assertEquals(3, w.editor.value!!.draft.images.size)
     }
 }

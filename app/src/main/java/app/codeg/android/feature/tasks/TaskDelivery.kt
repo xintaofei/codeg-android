@@ -214,3 +214,27 @@ class DeliveryRoundAdvancedException(val task: WorkTask, override val cause: Thr
 /** The same files to commit, in whatever order git listed them. */
 fun sameFiles(a: List<app.codeg.android.core.model.WorkTaskUncommittedFile>, b: List<app.codeg.android.core.model.WorkTaskUncommittedFile>): Boolean =
     a.toSet() == b.toSet()
+
+/**
+ * Whether [fresh] is [shown] after nothing but one delivery attempt that started a round and
+ * bounced back to review (`begin_delivery` bumps the round and records `deliver_attempt` with
+ * review → merging in one write; a failed push records merging → review): exactly the next
+ * round, still in review awaiting the same delivery (not queued, archived or delivered), and the
+ * last two status changes in [events] are that pair, the attempt right before it. A run in
+ * between — the task sent back and worked on again — breaks the pattern.
+ */
+fun ownDeliveryBounced(shown: WorkTask, fresh: WorkTask, events: List<app.codeg.android.core.model.WorkTaskEvent>): Boolean {
+    if (fresh.status != WorkTaskStatus.Review || fresh.runSeq != shown.runSeq + 1) return false
+    if (fresh.mergeQueued != null || fresh.archivedAt != null || deliveryMode(fresh) != deliveryMode(shown)) return false
+    val sorted = events.sortedBy { it.id }
+    val changes = sorted.withIndex().filter { it.value.kind == "status_changed" }
+    if (changes.size < 2) return false
+    fun move(e: app.codeg.android.core.model.WorkTaskEvent): Pair<String?, String?> {
+        val p = e.payload as? kotlinx.serialization.json.JsonObject
+        return p?.string("from") to p?.string("to")
+    }
+    val last = changes[changes.size - 1]
+    val began = changes[changes.size - 2]
+    if (move(last.value) != ("merging" to "review") || move(began.value) != ("review" to "merging")) return false
+    return sorted.getOrNull(began.index - 1)?.kind == "deliver_attempt"
+}

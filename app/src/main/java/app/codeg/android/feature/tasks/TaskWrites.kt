@@ -559,7 +559,12 @@ class TaskWrites(
             }
             updateIfOpen(open.id) { d ->
                 val held = (d as? TaskDialog.HoldsImages)?.images.orEmpty()
-                val fit = fitNewImages(held, blocks)
+                val note = when (d) {
+                    is TaskDialog.FollowUp -> d.text
+                    is TaskDialog.Restart -> d.note
+                    else -> ""
+                }
+                val fit = fitNewImages(held, blocks, otherBytes = note.toByteArray().size + 1024L)
                 withPreparing(d, -1, images = fit, trimmed = blocks.size < requested || fit.size < held.size + blocks.size)
             }
         }
@@ -677,7 +682,8 @@ class TaskWrites(
                     // This attempt's failed delivery moved the task to the next round: rebind the
                     // form to it, keep everything typed, and ask for a look (re-checked on confirm).
                     e is DeliveryRoundAdvancedException && d is TaskDialog.DeliverPr -> {
-                        kept = d.copy(task = e.task, writeback = comment, error = e, sending = false)
+                        // The issues it closes were pinned before the push: shown as pinned.
+                        kept = d.copy(task = e.task, closes = e.task.fixedCloses() ?: d.closes, writeback = comment, error = e, sending = false)
                         true
                     }
                     e is DeliveryChangedException && d is TaskDialog.DeliverPr -> {
@@ -865,11 +871,15 @@ class TaskWrites(
                 // From 0.50.1 a delivery starts a round; a rejected push brings the task back to
                 // review in that new round. That advance is this attempt's own: the form is rebound
                 // to it (inputs kept) for another look, not closed as changed elsewhere.
-                val after = runCatching { client.workTaskGet(d.task.id) }.getOrNull()
-                if (after != null && after.status == WorkTaskStatus.Review && after.runSeq == d.task.runSeq + 1) {
+                // Only when that advance is provably this attempt's: anything else (the task sent
+                // back and run again — commits nobody here reviewed) closes as changed elsewhere.
+                val after = runCatching { client.workTaskGet(d.task.id) }.getOrNull() ?: throw e
+                if (after.runSeq == d.task.runSeq) throw e
+                val events = runCatching { client.workTaskEvents(d.task.id, EVENTS_FOR_PROOF) }.getOrNull()
+                if (events != null && events.size < EVENTS_FOR_PROOF && ownDeliveryBounced(d.task, after, events)) {
                     throw DeliveryRoundAdvancedException(after, e)
                 }
-                throw e
+                throw TaskChangedElsewhereException(setOf(TaskSnapshotField.RUN_SEQ))
             }
         }
     }
@@ -1289,7 +1299,7 @@ class TaskWrites(
                     )
                 }
                 // The to-do's saved images stay whatever their size; only the new picks are capped.
-                val fit = fitNewImages(s.draft.images, blocks, s.draft.savedImages)
+                val fit = fitNewImages(s.draft.images, blocks, s.draft.savedImages, s.draft.requestBytesWithoutImages)
                 s.copy(
                     draft = if (blocks.isEmpty()) s.draft else s.draft.withImages(fit),
                     preparingImages = (s.preparingImages - 1).coerceAtLeast(0),
@@ -1485,6 +1495,9 @@ class TaskWrites(
     // endregion
 
     companion object {
+        /** How many timeline entries are read to prove a round came from this client's delivery. */
+        const val EVENTS_FOR_PROOF = 5000
+
         /** `conversation_selection` exists from 0.48. */
         const val SELECTION_SINCE = "0.48.0"
     }
