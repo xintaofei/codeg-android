@@ -2,7 +2,9 @@ package app.codeg.android.feature.settings
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import app.codeg.android.core.data.Capabilities
 import app.codeg.android.core.data.ServerCapabilities
+import app.codeg.android.core.data.ServerEventHub
 import app.codeg.android.core.data.ServerFeature
 import app.codeg.android.core.data.ServerRepository
 import app.codeg.android.core.model.AcpAgentInfo
@@ -61,11 +63,45 @@ import javax.inject.Inject
 @HiltViewModel
 class AgentsViewModel @Inject constructor(
     private val repository: ServerRepository,
-    capabilities: ServerCapabilities,
+    private val capabilities: ServerCapabilities,
+    hub: ServerEventHub,
 ) : ViewModel() {
 
     private val _ui = MutableStateFlow(AgentsUiState())
     val ui: StateFlow<AgentsUiState> = _ui.asStateFlow()
+
+    /** What is known about the selected server (panels decide what to show from it). */
+    val serverCapabilities: StateFlow<Capabilities> = capabilities.current
+
+    /** Ask `/health` again (the "retry" of an unconfirmed version). */
+    fun retryServerVersion() = capabilities.retry()
+
+    /** The Antigravity panel (server ≥ 0.50.0), bound to one server session at a time. */
+    val antigravity = AntigravityPanel(viewModelScope, capabilities, repository::client) { load() }
+
+    /** Antigravity's browser-free sign-in and sign-out. */
+    val antigravitySignIn = AntigravitySignIn(viewModelScope, capabilities, repository::client)
+
+    /** The DeepSeek panel: endpoint and key, a provider binding, the provider routes. */
+    val deepseek = DeepSeekPanel(viewModelScope, capabilities, repository::client) { load() }
+
+    /** A `system` agent's install status and upgrade (its output from the global channel). */
+    val systemAgent = SystemAgentStatus(
+        viewModelScope, capabilities, repository::client, hub.channel(AgentInstallEvent.CHANNEL),
+        onUpgraded = { load() },
+    )
+
+    /**
+     * Edit the Antigravity form. A pending sign-in is abandoned (cancelled on its server) when
+     * the auth method or the model source changes — the desktop's rule: the link was for the
+     * method shown when it was asked for.
+     */
+    fun editAntigravity(transform: (AgyForm) -> AgyForm) {
+        val before = antigravity.state.value.form
+        antigravity.edit(transform)
+        val after = antigravity.state.value.form
+        if (after.values.method != before.values.method || after.bound != before.bound) antigravitySignIn.close()
+    }
 
     /**
      * Whether the selected server takes Codex's under-development warning switch (≥ 0.49.0).
