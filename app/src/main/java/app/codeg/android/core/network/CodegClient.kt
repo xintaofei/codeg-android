@@ -56,7 +56,11 @@ import app.codeg.android.core.model.PiCommandValidation
 import app.codeg.android.core.model.PiConfigProjection
 import app.codeg.android.core.model.TaskIdBody
 import app.codeg.android.core.model.WorkTask
+import app.codeg.android.core.model.ForgeRemote
 import app.codeg.android.core.model.WorkTaskArchiveBody
+import app.codeg.android.core.model.WorkTaskDeliverPrBody
+import app.codeg.android.core.model.WorkTaskSetWritebackBody
+import app.codeg.android.core.model.WorkTaskUncommittedFile
 import app.codeg.android.core.model.WorkTaskCancelBody
 import app.codeg.android.core.model.WorkTaskCompleteBody
 import app.codeg.android.core.model.WorkTaskDeferBody
@@ -786,6 +790,25 @@ class CodegClient(
     /** Remove a settled task's worktree, or retry a cleanup that failed. */
     suspend fun workTaskCleanup(id: Int) {
         send("work_task_cleanup", encode(IdBody(id)), timeoutMillis = DISPATCH_TIMEOUT_MS)
+    }
+
+    /** What the task's worktree holds uncommitted — what a delivery would commit first. */
+    suspend fun workTaskUncommittedFiles(id: Int): List<WorkTaskUncommittedFile> =
+        decode(send("work_task_uncommitted_files", encode(IdBody(id))), ListSerializer(WorkTaskUncommittedFile.serializer()))
+
+    /** Store the thread comment's answer for the round shown (before an acceptance). */
+    suspend fun workTaskSetWriteback(body: WorkTaskSetWritebackBody) {
+        send("work_task_set_writeback", encode(body))
+    }
+
+    /** Push the task's branch and open / update its pull request; the pull request URL. Awaits the push. */
+    suspend fun workTaskDeliverPr(body: WorkTaskDeliverPrBody): String =
+        decodeBareString(send("work_task_deliver_pr", encode(body), timeoutMillis = DELIVER_TIMEOUT_MS))
+
+    /** The forge repository a project folder's `origin` names, or null when it has none. */
+    suspend fun folderForgeRemote(folderId: Int): ForgeRemote? {
+        val text = send("folder_forge_remote", encode(WorkTaskFolderBody(folderId)))
+        return if (isJsonNull(text)) null else decode(text, ForgeRemote.serializer())
     }
 
     /** The folder's effective task settings (own row → global → built-in), raw. */
@@ -1567,6 +1590,9 @@ class CodegClient(
 
         /** The server gives a vendor updater 15 minutes; outlast it (the desktop's 16). */
         private const val SYSTEM_UPDATE_TIMEOUT_MS = 16 * 60_000L
+
+        /** A delivery awaits a push and two forge calls. */
+        private const val DELIVER_TIMEOUT_MS = 300_000L
 
         /** A board action that awaits an engine step (an agent spawn, a git operation). */
         private const val DISPATCH_TIMEOUT_MS = 120_000L

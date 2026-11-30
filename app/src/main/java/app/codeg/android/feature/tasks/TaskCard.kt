@@ -90,7 +90,7 @@ fun TaskCard(
     val colors = CodegTheme.colors
     var menu by remember { mutableStateOf(false) }
     Box(modifier) {
-      SwipeReveal(swipe, onAction) {
+      SwipeReveal(swipe, task, onAction) {
         Column(
             Modifier
                 .fillMaxWidth()
@@ -129,7 +129,7 @@ fun TaskCard(
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
             actions.forEach { a ->
                 DropdownMenuItem(
-                    text = { Text(stringResource(actionLabelRes(a))) },
+                    text = { Text(stringResource(actionLabelRes(a, task))) },
                     leadingIcon = { Icon(actionIcon(a), null) },
                     enabled = !pending,
                     onClick = {
@@ -165,7 +165,7 @@ private val REVEAL_WIDTH = 96.dp
  * runs anything.
  */
 @Composable
-private fun SwipeReveal(swipe: SwipeActions, onAction: (TaskAction) -> Unit, content: @Composable () -> Unit) {
+private fun SwipeReveal(swipe: SwipeActions, task: WorkTask, onAction: (TaskAction) -> Unit, content: @Composable () -> Unit) {
     if (swipe.start == null && swipe.end == null) return content()
     val width = with(LocalDensity.current) { REVEAL_WIDTH.toPx() }
     val offset = remember { Animatable(0f) }
@@ -181,7 +181,7 @@ private fun SwipeReveal(swipe: SwipeActions, onAction: (TaskAction) -> Unit, con
         }
         if (shown != null) {
             Row(Modifier.matchParentSize(), horizontalArrangement = if (offset.value > 0) Arrangement.Start else Arrangement.End) {
-                RevealButton(shown, Modifier.width(REVEAL_WIDTH).fillMaxHeight().alpha((kotlin.math.abs(offset.value) / width).coerceIn(0f, 1f))) {
+                RevealButton(shown, actionLabelRes(shown, task), Modifier.width(REVEAL_WIDTH).fillMaxHeight().alpha((kotlin.math.abs(offset.value) / width).coerceIn(0f, 1f))) {
                     scope.launch { offset.animateTo(0f) }
                     onAction(shown)
                 }
@@ -207,7 +207,7 @@ private fun SwipeReveal(swipe: SwipeActions, onAction: (TaskAction) -> Unit, con
 }
 
 @Composable
-private fun RevealButton(action: TaskAction, modifier: Modifier, onClick: () -> Unit) {
+private fun RevealButton(action: TaskAction, label: Int, modifier: Modifier, onClick: () -> Unit) {
     val colors = CodegTheme.colors
     val tint = if (action == TaskAction.CANCEL || action == TaskAction.CANCEL_TASK) colors.danger else colors.accent
     Column(
@@ -216,7 +216,7 @@ private fun RevealButton(action: TaskAction, modifier: Modifier, onClick: () -> 
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Icon(actionIcon(action), null, tint = tint, modifier = Modifier.size(20.dp))
-        Text(stringResource(actionLabelRes(action)), color = tint, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+        Text(stringResource(label), color = tint, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
     }
 }
 

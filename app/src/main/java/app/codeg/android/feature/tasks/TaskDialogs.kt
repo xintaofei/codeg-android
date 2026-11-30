@@ -65,7 +65,7 @@ fun dispatchTaskAction(writes: TaskWrites, task: WorkTask, action: TaskAction, o
         TaskAction.REMOVE_WORKTREE -> writes.requestRemoveWorktree(task)
         TaskAction.ARCHIVE, TaskAction.UNARCHIVE, TaskAction.DEFER, TaskAction.UNDEFER,
         TaskAction.UNQUEUE_MERGE, TaskAction.RETRY_CLEANUP -> writes.act(task, action)
-        TaskAction.DELIVER_PR -> Unit
+        TaskAction.DELIVER_PR -> writes.requestDeliver(task)
     }
 }
 
@@ -90,6 +90,7 @@ fun TaskWritesHost(
         is TaskDialog.Merge -> MergeDialog(d, writes)
         is TaskDialog.Complete -> CompleteDialog(d, writes)
         is TaskDialog.RemoveWorktree -> RemoveWorktreeDialog(d, writes)
+        is TaskDialog.DeliverPr -> DeliverPrDialog(d, writes)
         null -> Unit
     }
     val editor by writes.editor.collectAsStateWithLifecycle()

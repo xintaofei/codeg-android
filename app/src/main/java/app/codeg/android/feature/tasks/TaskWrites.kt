@@ -12,6 +12,8 @@ import app.codeg.android.core.model.AcpAgentInfo
 import app.codeg.android.core.model.WorkTask
 import app.codeg.android.core.model.WorkTaskCancelBody
 import app.codeg.android.core.model.WorkTaskCompleteBody
+import app.codeg.android.core.model.WorkTaskDeliverPrBody
+import app.codeg.android.core.model.WorkTaskUncommittedFile
 import app.codeg.android.core.model.WorkTaskMergeBody
 import app.codeg.android.core.model.WorkTaskRestartBody
 import app.codeg.android.core.model.WorkTaskReturnBody
@@ -98,9 +100,10 @@ sealed interface TaskDialog {
         override val deleteWorktree: Boolean = false,
         override val worktreeAnswered: Boolean = false,
         override val seeded: Boolean = false,
+        override val writeback: WritebackDraft? = WritebackDraft.of(task),
         override val error: Throwable? = null,
         override val sending: Boolean = false,
-    ) : TaskDialog, Typed, SeedsWorktree
+    ) : TaskDialog, Typed, SeedsWorktree, Accepts
 
     /** Accept a reviewed task that has nothing to merge. */
     data class Complete(
@@ -108,8 +111,47 @@ sealed interface TaskDialog {
         override val deleteWorktree: Boolean = false,
         override val worktreeAnswered: Boolean = false,
         override val seeded: Boolean = false,
+        override val writeback: WritebackDraft? = WritebackDraft.of(task),
         override val sending: Boolean = false,
-    ) : TaskDialog, SeedsWorktree
+    ) : TaskDialog, SeedsWorktree, Accepts
+
+    /**
+     * Deliver a reviewed task to a forge: open a pull request ([opensOne]), push back onto a
+     * pull request's own branch, or into the one an earlier delivery opened. [leftovers] is what
+     * the worktree holds uncommitted (read on open; committed first with [commitMessage]);
+     * [closes] which issues a several-issues task's pull request closes; [remote] the project's
+     * `origin` for an ordinary task's first delivery, which sends nothing until it is a forge.
+     */
+    data class DeliverPr(
+        override val task: WorkTask,
+        val title: String = task.title,
+        val draft: Boolean = false,
+        val markDone: Boolean = true,
+        override val deleteWorktree: Boolean = false,
+        override val worktreeAnswered: Boolean = false,
+        override val seeded: Boolean = false,
+        val leftovers: List<WorkTaskUncommittedFile>? = null,
+        val commitMessage: String = task.title,
+        val closes: Set<Int> = task.fixedCloses() ?: task.numberedSourceItems().mapNotNull { it.number }.toSet(),
+        val remote: RemoteRead = if (task.deliversToFolderRemote()) RemoteRead.Loading else RemoteRead.NotNeeded,
+        override val writeback: WritebackDraft? = WritebackDraft.of(task),
+        override val error: Throwable? = null,
+        override val sending: Boolean = false,
+    ) : TaskDialog, Typed, SeedsWorktree, Accepts {
+        val pushBack: Boolean get() = task.mustDeliverToPr()
+        val intoOpen: Boolean get() = task.deliversIntoOpenPr()
+        val opensOne: Boolean get() = !pushBack && !intoOpen
+        val several: Boolean get() = task.sourceKind == "forge_issue" && task.numberedSourceItems().size > 1
+        val closesEditable: Boolean get() = several && task.fixedCloses() == null && opensOne
+        val commits: Boolean get() = !leftovers.isNullOrEmpty()
+        val remoteBlocked: Boolean get() = task.deliversToFolderRemote() && (remote as? RemoteRead.Ready)?.remote?.supported != true
+        val mergeRequests: Boolean get() = task.usesMergeRequests((remote as? RemoteRead.Ready)?.remote?.provider)
+    }
+
+    /** An acceptance: a forge-sourced task's thread comment is stored first, as the user left it. */
+    sealed interface Accepts {
+        val writeback: WritebackDraft?
+    }
 
     /** Delete a settled task's worktree (and work branch). */
     data class RemoveWorktree(override val task: WorkTask, override val sending: Boolean = false) : TaskDialog
@@ -138,6 +180,7 @@ internal fun TaskDialog.withSending(sending: Boolean): TaskDialog = when (this) 
     is TaskDialog.Merge -> copy(sending = sending, error = if (sending) null else error)
     is TaskDialog.Complete -> copy(sending = sending)
     is TaskDialog.RemoveWorktree -> copy(sending = sending)
+    is TaskDialog.DeliverPr -> copy(sending = sending, error = if (sending) null else error)
 }
 
 /** The action a dialog's confirm performs (what its snapshot is compared on). */
@@ -152,6 +195,7 @@ internal val TaskDialog.action: TaskAction
         is TaskDialog.Merge -> TaskAction.MERGE
         is TaskDialog.Complete -> TaskAction.COMPLETE
         is TaskDialog.RemoveWorktree -> TaskAction.REMOVE_WORKTREE
+        is TaskDialog.DeliverPr -> TaskAction.DELIVER_PR
     }
 
 /** Whether the confirm button does anything now (a follow-up needs text unless it is a self-check, …). */
@@ -160,6 +204,7 @@ val TaskDialog.canConfirm: Boolean
         is TaskDialog.FollowUp -> intent.accepts(text)
         is TaskDialog.Merge -> seeded && (autoMessage || message.isNotBlank())
         is TaskDialog.Complete -> seeded
+        is TaskDialog.DeliverPr -> seeded && !remoteBlocked && !(commits && commitMessage.isBlank())
         else -> true
     }
 
@@ -196,6 +241,9 @@ sealed interface TaskNotice {
 
     /** The merge joined the project's queue: it starts once the current merge finishes. */
     data object MergeQueued : TaskNotice
+
+    /** The delivery landed at [url] (a pull / merge request). */
+    data class Delivered(val url: String, val pushBack: Boolean, val intoOpen: Boolean, val mergeRequests: Boolean) : TaskNotice
 }
 
 /** Where a write sends the user. */
@@ -367,6 +415,44 @@ class TaskWrites(
     }
 
     /**
+     * Deliver [task] to its forge. Reads what it needs on open: the folder's worktree default,
+     * what the worktree holds uncommitted, and — for an ordinary task's first delivery — the
+     * project's `origin`, fresh (a remembered one could name another repository than the push).
+     */
+    fun requestDeliver(task: WorkTask): Boolean {
+        if (!openDialog(TaskDialog.DeliverPr(task))) return false
+        seedWorktreeDefault(task)
+        val open = boundDialog.value ?: return true
+        val client = clientFor(open.snapshot.connection)
+        if (!task.isWorktreeGone()) {
+            scope.launch {
+                val files = runCatching { client.workTaskUncommittedFiles(task.id) }.getOrNull() ?: return@launch
+                updateIfOpen(open.id) { (it as? TaskDialog.DeliverPr)?.copy(leftovers = files) }
+            }
+        }
+        if (task.deliversToFolderRemote()) {
+            scope.launch {
+                val read = try {
+                    RemoteRead.Ready(client.folderForgeRemote(task.folderId))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    RemoteRead.Failed
+                }
+                updateIfOpen(open.id) { (it as? TaskDialog.DeliverPr)?.copy(remote = read) }
+            }
+        }
+        return true
+    }
+
+    /** Apply a late read to dialog [id] if it is still the one open (even while it sends: reads only). */
+    private fun updateIfOpen(id: Long, transform: (TaskDialog) -> TaskDialog?) {
+        val now = boundDialog.value?.takeIf { it.id == id } ?: return
+        val next = transform(now.value) ?: return
+        setDialog(now, next)
+    }
+
+    /**
      * Whether a requeue of [task] can continue its canceled session: it has one, and the server
      * takes `continueSession` (0.50.1; an older one ignores it and always starts over).
      */
@@ -413,6 +499,7 @@ class TaskWrites(
             val seeded = when (val d = now.value) {
                 is TaskDialog.Merge -> d.copy(seeded = true, deleteWorktree = if (d.worktreeAnswered) d.deleteWorktree else value)
                 is TaskDialog.Complete -> d.copy(seeded = true, deleteWorktree = if (d.worktreeAnswered) d.deleteWorktree else value)
+                is TaskDialog.DeliverPr -> d.copy(seeded = true, deleteWorktree = if (d.worktreeAnswered) d.deleteWorktree else value)
                 else -> return@launch
             }
             setDialog(now, seeded)
@@ -439,6 +526,7 @@ class TaskWrites(
         scope.launch {
             var kept: TaskDialog? = null
             var queued = false
+            var delivered: String? = null
             val ok = guarded(d.action, d.task, open.snapshot, onFailure = { e ->
                 when {
                     // A run no longer held for background work: the stop already happened.
@@ -453,6 +541,7 @@ class TaskWrites(
                     d is TaskDialog.Restart -> { kept = d.copy(error = e, sending = false); true }
                     d is TaskDialog.FollowUp -> { kept = d.copy(error = e, sending = false); true }
                     d is TaskDialog.Merge -> { kept = d.copy(error = e, sending = false); true }
+                    d is TaskDialog.DeliverPr -> { kept = d.copy(error = e, sending = false); true }
                     else -> false
                 }
             }) { client, fresh ->
@@ -463,11 +552,14 @@ class TaskWrites(
                     is TaskDialog.Restart -> restart(client, d)
                     is TaskDialog.FollowUp -> client.workTaskReturn(WorkTaskReturnBody(d.task.id, d.text.trim(), d.intent.wire))
                     is TaskDialog.StopWaiting -> client.workTaskStopBackgroundWait(d.task.id)
-                    is TaskDialog.Merge -> queued = merge(client, d)
-                    is TaskDialog.Complete -> client.workTaskComplete(
-                        WorkTaskCompleteBody(d.task.id, d.deleteWorktree && !fresh.isWorktreeGone()),
-                    )
+                    is TaskDialog.Merge -> queued = merge(client, d, fresh)
+                    is TaskDialog.Complete -> {
+                        val body = WorkTaskCompleteBody(d.task.id, d.deleteWorktree && !fresh.isWorktreeGone())
+                        storeWriteback(client, d, fresh)
+                        client.workTaskComplete(body)
+                    }
                     is TaskDialog.RemoveWorktree -> client.workTaskCleanup(d.task.id)
+                    is TaskDialog.DeliverPr -> delivered = deliver(client, d, fresh)
                 }
                 Unit
             }
@@ -480,6 +572,9 @@ class TaskWrites(
             }
             if (ok && d is TaskDialog.Delete) _navigation.tryEmit(TaskNavigation.Deleted(d.task.id))
             if (ok && queued) _notices.tryEmit(TaskNotice.MergeQueued)
+            if (ok && d is TaskDialog.DeliverPr && delivered != null) {
+                _notices.tryEmit(TaskNotice.Delivered(delivered.orEmpty(), d.pushBack, d.intoOpen, d.mergeRequests))
+            }
         }
     }
 
@@ -529,17 +624,50 @@ class TaskWrites(
         }
     }
 
-    /** `work_task_merge` of the round shown; whether it joined the queue. */
-    private suspend fun merge(client: CodegClient, d: TaskDialog.Merge): Boolean =
-        client.workTaskMerge(
-            WorkTaskMergeBody(
-                id = d.task.id,
-                message = if (d.autoMessage) null else d.message.trim(),
-                deleteWorktree = d.deleteWorktree,
-                instructions = d.instructions.trim().takeIf { it.isNotEmpty() },
-                expectRunSeq = expectRunSeq(d.task),
-            ),
+    /** `work_task_merge` of the round shown, after the thread comment; whether it joined the queue. */
+    private suspend fun merge(client: CodegClient, d: TaskDialog.Merge, fresh: WorkTask): Boolean {
+        val body = WorkTaskMergeBody(
+            id = d.task.id,
+            message = if (d.autoMessage) null else d.message.trim(),
+            deleteWorktree = d.deleteWorktree,
+            instructions = d.instructions.trim().takeIf { it.isNotEmpty() },
+            expectRunSeq = expectRunSeq(d.task),
         )
+        storeWriteback(client, d, fresh)
+        return client.workTaskMerge(body)
+    }
+
+    /**
+     * Store a forge-sourced task's thread comment before accepting it (`work_task_set_writeback`
+     * with the round shown): an acceptance is what posts it, and it reads the answer off the
+     * task. A task with no source thread sends nothing (the server would refuse it). A failure
+     * here stops the acceptance.
+     */
+    private suspend fun storeWriteback(client: CodegClient, d: TaskDialog.Accepts, fresh: WorkTask) {
+        val draft = d.writeback ?: return
+        client.workTaskSetWriteback(draft.body((d as TaskDialog).task, fresh))
+    }
+
+    /**
+     * `work_task_deliver_pr` of the round shown, after the thread comment. A push into an existing
+     * pull request names nothing (no title, no draft); the closing list travels only on the
+     * delivery that fixes it; a commit message only when there is something to commit.
+     */
+    private suspend fun deliver(client: CodegClient, d: TaskDialog.DeliverPr, fresh: WorkTask): String {
+        val picked = d.task.numberedSourceItems().mapNotNull { it.number }.filter { it in d.closes }
+        val body = WorkTaskDeliverPrBody(
+            id = d.task.id,
+            prTitle = if (d.opensOne) d.title.trim().takeIf { it.isNotEmpty() } else null,
+            draft = d.opensOne && d.draft,
+            deleteWorktree = !fresh.isWorktreeGone() && d.markDone && d.deleteWorktree,
+            markDone = d.markDone,
+            closes = if (d.closesEditable) picked else null,
+            commitMessage = if (d.commits) d.commitMessage.trim() else null,
+            expectRunSeq = expectRunSeq(d.task),
+        )
+        storeWriteback(client, d, fresh)
+        return client.workTaskDeliverPr(body)
+    }
 
     // endregion
 

@@ -104,10 +104,9 @@ class TaskActionsTest {
     }
 
     @Test
-    fun `this build offers every action but the pull-request delivery, which comes with P4`() {
-        assertEquals(taskActions(task(Review)), taskActions(task(Review)).limitedTo(IMPLEMENTED_TASK_ACTIONS))
-        assertEquals(taskActions(task(Failed)), taskActions(task(Failed)).limitedTo(IMPLEMENTED_TASK_ACTIONS))
+    fun `this build offers every action, the pull-request delivery included`() {
+        assertEquals(TaskAction.entries.toSet(), IMPLEMENTED_TASK_ACTIONS)
         val pr = task(Review) { it.copy(sourceKind = "forge_pr") }
-        assertEquals(null, taskActions(pr).limitedTo(IMPLEMENTED_TASK_ACTIONS).primary)
+        assertEquals(DELIVER_PR, taskActions(pr).limitedTo(IMPLEMENTED_TASK_ACTIONS).primary)
     }
 }

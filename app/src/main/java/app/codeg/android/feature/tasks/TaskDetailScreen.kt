@@ -145,7 +145,7 @@ private fun MoreMenu(task: WorkTask, ui: TaskDetailUi, writes: TaskWrites, openU
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             menu.forEach { a ->
                 DropdownMenuItem(
-                    text = { Text(stringResource(actionLabelRes(a))) },
+                    text = { Text(stringResource(actionLabelRes(a, task, ui.folderRemote?.provider))) },
                     leadingIcon = { Icon(actionIcon(a), null) },
                     enabled = ui.writable == CapabilityState.SUPPORTED,
                     onClick = { open = false; dispatchTaskAction(writes, task, a, openUrl) },
@@ -258,7 +258,7 @@ private fun DetailBody(task: WorkTask, ui: TaskDetailUi, pending: Boolean, viewM
 @Composable
 private fun ActionBar(task: WorkTask, ui: TaskDetailUi, pending: Boolean, onAction: (TaskAction) -> Unit) {
     val colors = CodegTheme.colors
-    val set = taskActions(task).limitedTo(IMPLEMENTED_TASK_ACTIONS)
+    val set = taskActions(task, ui.folderRemote?.supported == true).limitedTo(IMPLEMENTED_TASK_ACTIONS)
     if (set.primary == null && set.secondaries.isEmpty()) return
     val canWrite = ui.writable == CapabilityState.SUPPORTED && !pending
     // Opening the conversation or the pull request is a read: never paused.
@@ -271,13 +271,13 @@ private fun ActionBar(task: WorkTask, ui: TaskDetailUi, pending: Boolean, onActi
                 colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
             ) {
                 Icon(actionIcon(a), null, Modifier.size(16.dp))
-                Text(stringResource(actionLabelRes(a)), Modifier.padding(start = 6.dp))
+                Text(stringResource(actionLabelRes(a, task, ui.folderRemote?.provider)), Modifier.padding(start = 6.dp))
             }
         }
         set.secondaries.forEach { a ->
             OutlinedButton(onClick = { onAction(a) }, enabled = enabled(a)) {
                 Icon(actionIcon(a), null, Modifier.size(16.dp))
-                Text(stringResource(actionLabelRes(a)), Modifier.padding(start = 6.dp))
+                Text(stringResource(actionLabelRes(a, task, ui.folderRemote?.provider)), Modifier.padding(start = 6.dp))
             }
         }
     }

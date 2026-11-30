@@ -12,7 +12,9 @@ import app.codeg.android.core.data.ServerConnection
 import app.codeg.android.core.data.ServerFeature
 import app.codeg.android.core.data.ServerRepository
 import app.codeg.android.core.data.whileVisible
+import app.codeg.android.core.model.ForgeRemote
 import app.codeg.android.core.model.WorkTask
+import app.codeg.android.core.model.WorkTaskStatus
 import app.codeg.android.core.model.WorkTaskChange
 import app.codeg.android.core.model.WorkTaskChangedFile
 import app.codeg.android.core.model.WorkTaskEvent
@@ -56,6 +58,8 @@ data class TaskDetailUi(
     val folders: List<app.codeg.android.core.model.FolderDetail> = emptyList(),
     val writable: CapabilityState = CapabilityState.UNKNOWN,
     val tooOld: Boolean = false,
+    /** The project's forge repository, read for an ordinary reviewed task (whether it can open a pull request). */
+    val folderRemote: ForgeRemote? = null,
 )
 
 /**
@@ -170,6 +174,7 @@ class TaskDetailViewModel internal constructor(
                 if (!isLive(snap)) return@launch
                 detail.update { it.copy(task = task, events = events ?: it.events, files = files ?: it.files, loading = false, error = null) }
                 writes.onListUpdated(issuedAt, snap.capabilities.session)
+                if (task.status == WorkTaskStatus.Review && task.deliversToFolderRemote()) loadRemote(snap, task.folderId)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -177,6 +182,20 @@ class TaskDetailViewModel internal constructor(
                 val gone = (e as? ApiError.Server)?.isWorkTaskNotFound == true
                 detail.update { it.copy(loading = false, error = e.takeUnless { gone }, deleted = it.deleted || gone) }
             }
+        }
+    }
+
+    /** The (session, folder) whose `origin` was read, once each. */
+    private var remoteRead: Pair<Long, Int>? = null
+
+    private fun loadRemote(snap: CapabilitySnapshot, folderId: Int) {
+        val key = snap.capabilities.session to folderId
+        if (remoteRead == key) return
+        remoteRead = key
+        viewModelScope.launch {
+            val remote = runCatching { clientFor(snap.connection).folderForgeRemote(folderId) }.getOrNull()
+            if (!isLive(snap)) return@launch
+            detail.update { it.copy(folderRemote = remote) }
         }
     }
 

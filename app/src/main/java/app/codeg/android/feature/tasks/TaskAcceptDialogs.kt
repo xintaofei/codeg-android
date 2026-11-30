@@ -21,7 +21,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.codeg.android.R
@@ -221,6 +223,7 @@ internal fun MergeDialog(d: TaskDialog.Merge, writes: TaskWrites) {
                 CheckRow(d.deleteWorktree, stringResource(R.string.board_merge_delete_worktree), !d.sending && d.seeded) { v ->
                     writes.editDialog { (it as? TaskDialog.Merge)?.copy(deleteWorktree = v, worktreeAnswered = true) ?: it }
                 }
+                WritebackSection(d.writeback, d.sending) { w -> writes.editDialog { (it as? TaskDialog.Merge)?.let { m -> m.copy(writeback = w(m.writeback)) } ?: it } }
                 DialogError(d.error)
             }
         },
@@ -252,6 +255,7 @@ internal fun CompleteDialog(d: TaskDialog.Complete, writes: TaskWrites) {
                         writes.editDialog { (it as? TaskDialog.Complete)?.copy(deleteWorktree = v, worktreeAnswered = true) ?: it }
                     }
                 }
+                WritebackSection(d.writeback, d.sending) { w -> writes.editDialog { (it as? TaskDialog.Complete)?.let { c -> c.copy(writeback = w(c.writeback)) } ?: it } }
             }
         },
         confirmButton = { ConfirmButtons(d.sending, stringResource(R.string.board_complete_submit), enabled = d.canConfirm, onConfirm = writes::confirmDialog) },
@@ -268,6 +272,168 @@ internal fun RemoveWorktreeDialog(d: TaskDialog.RemoveWorktree, writes: TaskWrit
         title = { Text(stringResource(R.string.board_remove_worktree_title), color = colors.textPrimary) },
         text = { Hint(stringResource(R.string.board_remove_worktree_body)) },
         confirmButton = { ConfirmButtons(d.sending, stringResource(R.string.board_action_remove_worktree), onConfirm = writes::confirmDialog) },
+        dismissButton = { DismissButton(d.sending, writes) },
+    )
+}
+
+/**
+ * A forge-sourced task's thread comment (`ThreadCommentSection`): whether one is posted when the
+ * task finishes, and the agent's draft reply per item, which the user reads and may rewrite.
+ * [edit] applies a change to the dialog's current draft.
+ */
+@Composable
+private fun WritebackSection(draft: WritebackDraft?, sending: Boolean, edit: ((WritebackDraft?) -> WritebackDraft?) -> Unit) {
+    val w = draft ?: return
+    val colors = CodegTheme.colors
+    val several = w.items.size > 1
+    CheckRow(w.enabled, stringResource(if (several) R.string.board_thread_comment_label_several else R.string.board_thread_comment_label), !sending) { v ->
+        edit { it?.withEnabled(v) }
+    }
+    if (!w.enabled) return
+    w.items.forEach { item ->
+        val n = item.number ?: return@forEach
+        OutlinedTextField(
+            value = w.drafts[n].orEmpty(),
+            onValueChange = { v -> edit { it?.withDraft(n, v) } },
+            label = { Text(stringResource(R.string.board_thread_comment_reply_label, n.toString())) },
+            placeholder = { Text(stringResource(R.string.board_thread_comment_placeholder)) },
+            enabled = !sending,
+            minLines = if (several) 3 else 4,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+    Text(stringResource(R.string.board_thread_comment_hint), color = colors.textTertiary, fontSize = 12.sp)
+}
+
+@Composable
+internal fun DeliverPrDialog(d: TaskDialog.DeliverPr, writes: TaskWrites) {
+    val colors = CodegTheme.colors
+    val mr = d.mergeRequests
+    val remote = (d.remote as? RemoteRead.Ready)?.remote
+    val repo = d.task.sourceMeta?.string("owner_repo") ?: d.task.delivery?.string("owner_repo") ?: remote?.ownerRepo.orEmpty()
+    val base = d.task.baseBranch.orEmpty()
+    fun edit(transform: (TaskDialog.DeliverPr) -> TaskDialog.DeliverPr) = writes.editDialog { (it as? TaskDialog.DeliverPr)?.let(transform) ?: it }
+    val title = when {
+        d.pushBack -> if (mr) R.string.board_deliver_back_title_mr else R.string.board_deliver_back_title
+        d.intoOpen -> if (mr) R.string.board_deliver_update_title_mr else R.string.board_deliver_update_title
+        else -> if (mr) R.string.board_deliver_title_mr else R.string.board_deliver_title
+    }
+    val description = when {
+        d.pushBack -> stringResource(
+            if (mr) R.string.board_deliver_back_description_mr else R.string.board_deliver_back_description,
+            repo,
+            d.task.sourceMeta?.int("number")?.toString().orEmpty(),
+            d.task.sourceMeta?.string("head_ref").orEmpty(),
+        )
+        d.intoOpen -> stringResource(if (mr) R.string.board_deliver_update_description_mr else R.string.board_deliver_update_description, d.task.workBranch.orEmpty(), repo)
+        d.task.sourceKind == "forge_issue" && d.several ->
+            stringResource(if (mr) R.string.board_deliver_description_issues_mr else R.string.board_deliver_description_issues, repo, base)
+        d.task.sourceKind == "forge_issue" -> stringResource(if (mr) R.string.board_deliver_description_mr else R.string.board_deliver_description, repo, base)
+        d.remoteBlocked -> stringResource(
+            when (d.remote) {
+                RemoteRead.Failed -> R.string.board_deliver_remote_failed
+                is RemoteRead.Ready -> R.string.board_deliver_remote_unsupported
+                else -> R.string.board_deliver_remote_loading
+            },
+        )
+        else -> stringResource(if (mr) R.string.board_deliver_description_local_mr else R.string.board_deliver_description_local, repo, base)
+    }
+    AlertDialog(
+        onDismissRequest = writes::dismissDialog,
+        containerColor = colors.bgElevated,
+        title = { Text(stringResource(title), color = colors.textPrimary) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Hint(description)
+                if (d.opensOne) {
+                    OutlinedTextField(
+                        value = d.title,
+                        onValueChange = { v -> edit { it.copy(title = v) } },
+                        label = { Text(stringResource(if (mr) R.string.board_deliver_title_label_mr else R.string.board_deliver_title_label)) },
+                        enabled = !d.sending,
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    CheckRow(d.draft, stringResource(R.string.board_deliver_draft), !d.sending) { v -> edit { it.copy(draft = v) } }
+                }
+                if (d.several) {
+                    Text(stringResource(R.string.board_deliver_closes_label), color = colors.textTertiary, fontSize = 12.sp)
+                    d.task.numberedSourceItems().forEach { item ->
+                        val n = item.number ?: return@forEach
+                        CheckRow(n in d.closes, "#$n ${item.title.orEmpty()}", !d.sending && d.closesEditable) { v ->
+                            edit { it.copy(closes = if (v) it.closes + n else it.closes - n) }
+                        }
+                    }
+                    Text(
+                        stringResource(
+                            when {
+                                d.closesEditable -> R.string.board_deliver_closes_hint
+                                mr -> R.string.board_deliver_closes_fixed_mr
+                                else -> R.string.board_deliver_closes_fixed
+                            },
+                        ),
+                        color = colors.textTertiary,
+                        fontSize = 12.sp,
+                    )
+                }
+                CheckRow(d.markDone, stringResource(if (d.pushBack) R.string.board_deliver_back_mark_done else R.string.board_deliver_mark_done), !d.sending) { v ->
+                    edit { it.copy(markDone = v) }
+                }
+                if (!d.task.isWorktreeGone()) {
+                    CheckRow(
+                        d.markDone && d.deleteWorktree,
+                        stringResource(if (d.pushBack) R.string.board_deliver_back_delete_worktree else R.string.board_deliver_delete_worktree),
+                        !d.sending && d.markDone && d.seeded,
+                    ) { v -> edit { it.copy(deleteWorktree = v, worktreeAnswered = true) } }
+                }
+                if (!d.markDone) {
+                    Text(stringResource(if (mr) R.string.board_deliver_keep_open_hint_mr else R.string.board_deliver_keep_open_hint), color = colors.textTertiary, fontSize = 12.sp)
+                }
+                val leftovers = d.leftovers
+                if (!leftovers.isNullOrEmpty()) {
+                    Column(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(colors.textTertiary.copy(alpha = 0.08f)).padding(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            pluralStringResource(R.plurals.board_deliver_uncommitted, leftovers.size, leftovers.size, d.task.workBranch.orEmpty()),
+                            color = colors.textPrimary,
+                            fontSize = 13.sp,
+                        )
+                        leftovers.take(20).forEach { f ->
+                            Text("${f.status}  ${f.file}", fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = colors.textSecondary, maxLines = 1)
+                        }
+                        if (leftovers.size > 20) Text("…", fontSize = 11.sp, color = colors.textTertiary)
+                        OutlinedTextField(
+                            value = d.commitMessage,
+                            onValueChange = { v -> edit { it.copy(commitMessage = v) } },
+                            label = { Text(stringResource(R.string.board_deliver_commit_message)) },
+                            isError = d.commitMessage.isBlank(),
+                            enabled = !d.sending,
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Text(stringResource(R.string.board_deliver_uncommitted_hint), color = colors.textTertiary, fontSize = 12.sp)
+                    }
+                }
+                WritebackSection(d.writeback, d.sending) { w -> edit { it.copy(writeback = w(it.writeback)) } }
+                DialogError(d.error)
+            }
+        },
+        confirmButton = {
+            ConfirmButtons(
+                d.sending,
+                stringResource(
+                    when {
+                        d.commits -> if (d.opensOne) R.string.board_deliver_commit_submit else R.string.board_deliver_commit_push_submit
+                        d.opensOne -> R.string.board_deliver_submit
+                        else -> R.string.board_deliver_push_submit
+                    },
+                ),
+                enabled = d.canConfirm,
+                onConfirm = writes::confirmDialog,
+            )
+        },
         dismissButton = { DismissButton(d.sending, writes) },
     )
 }

@@ -313,3 +313,43 @@ data class WorkTaskArchiveBody(val id: Int, val archived: Boolean)
 
 @Serializable
 data class WorkTaskFolderBody(val folderId: Int)
+
+/**
+ * `work_task_set_writeback`: the thread comment's answer for the round shown ([runSeq], required
+ * since 0.44 — a task reviewed again since refuses it). [drafts] by item number, as strings.
+ */
+@Serializable
+data class WorkTaskSetWritebackBody(
+    val id: Int,
+    val runSeq: Int,
+    val writeback: Boolean,
+    val drafts: Map<String, String> = emptyMap(),
+)
+
+/**
+ * `work_task_deliver_pr`. [prTitle] / [draft] only when the delivery opens a pull request;
+ * [closes] only on the first delivery of a several-issues task; [commitMessage] only when the
+ * worktree holds uncommitted files; [expectRunSeq] 0.50.0+.
+ */
+@Serializable
+data class WorkTaskDeliverPrBody(
+    val id: Int,
+    val prTitle: String? = null,
+    val draft: Boolean = false,
+    val deleteWorktree: Boolean,
+    val markDone: Boolean,
+    val closes: List<Int>? = null,
+    val commitMessage: String? = null,
+    val expectRunSeq: Int? = null,
+)
+
+/** A project folder's forge repository (`ForgeRemote`), as `folder_forge_remote` derives it. */
+@Serializable
+data class ForgeRemote(
+    val serverHost: String = "",
+    val ownerRepo: String = "",
+    val remoteUrl: String = "",
+    val webOrigin: String? = null,
+    val provider: String = "",
+    val supported: Boolean = false,
+)

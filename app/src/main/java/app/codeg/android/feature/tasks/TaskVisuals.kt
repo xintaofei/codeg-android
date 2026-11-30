@@ -130,6 +130,18 @@ fun actionLabelRes(action: TaskAction): Int = when (action) {
     TaskAction.DELETE -> R.string.board_action_delete
 }
 
+/** [action]'s words for [task]: a delivery says what it does there (open, update or push back; PR or MR). */
+@StringRes
+fun actionLabelRes(action: TaskAction, task: WorkTask, folderProvider: String? = null): Int {
+    if (action != TaskAction.DELIVER_PR) return actionLabelRes(action)
+    val mr = task.usesMergeRequests(folderProvider)
+    return when {
+        task.mustDeliverToPr() -> if (mr) R.string.board_action_deliver_pr_back_mr else R.string.board_action_deliver_pr
+        task.deliversIntoOpenPr() -> if (mr) R.string.board_action_deliver_pr_update_mr else R.string.board_action_deliver_pr_update
+        else -> if (mr) R.string.board_action_deliver_pr_open_mr else R.string.board_action_deliver_pr_open
+    }
+}
+
 fun actionIcon(action: TaskAction): ImageVector = when (action) {
     TaskAction.UNARCHIVE -> Icons.Rounded.Unarchive
     TaskAction.START -> Icons.Rounded.PlayArrow
@@ -194,6 +206,13 @@ fun showTaskNotice(context: Context, notice: TaskNotice) {
         TaskNotice.NoConversation -> context.getString(R.string.board_conversation_none)
         is TaskNotice.Failed -> taskErrorText(context, notice.error)
         TaskNotice.MergeQueued -> context.getString(R.string.board_merge_queued_toast)
+        is TaskNotice.Delivered -> context.getString(
+            when {
+                notice.pushBack -> if (notice.mergeRequests) R.string.board_deliver_back_done_mr else R.string.board_deliver_back_done
+                notice.intoOpen -> if (notice.mergeRequests) R.string.board_deliver_update_done_mr else R.string.board_deliver_update_done
+                else -> if (notice.mergeRequests) R.string.board_deliver_done_mr else R.string.board_deliver_done
+            },
+        )
     }
     Toast.makeText(context, text, Toast.LENGTH_LONG).show()
 }

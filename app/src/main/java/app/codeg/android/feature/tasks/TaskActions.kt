@@ -55,8 +55,8 @@ data class TaskActionSet(
     )
 }
 
-/** The actions this build wires up (P1–P3); delivering to a pull request comes with P4. */
-val IMPLEMENTED_TASK_ACTIONS: Set<TaskAction> = TaskAction.entries.toSet() - TaskAction.DELIVER_PR
+/** The actions this build wires up: every one (P1–P4). Kept as a filter for a port that lags. */
+val IMPLEMENTED_TASK_ACTIONS: Set<TaskAction> = TaskAction.entries.toSet()
 
 /**
  * The action set of [task] — the appendix E §E.4 table: the desktop's `buildTaskActions`
@@ -65,8 +65,12 @@ val IMPLEMENTED_TASK_ACTIONS: Set<TaskAction> = TaskAction.entries.toSet() - Tas
  *
  * The session viewer is always last among the secondaries once a session exists, unless the
  * primary already opens it ("Respond"). A failed worktree cleanup adds "retry cleanup".
+ *
+ * Delivering to a pull request is a second way to accept a reviewed task that came from an issue,
+ * or delivered once already — or, given [folderRemoteSupported] (the detail page reads the
+ * project's `origin`), an ordinary one; a pull request's own task has it as its primary.
  */
-fun taskActions(task: WorkTask): TaskActionSet {
+fun taskActions(task: WorkTask, folderRemoteSupported: Boolean = false): TaskActionSet {
     val secondaries = ArrayList<TaskAction>()
     val menu = ArrayList<TaskAction>()
     var primary: TaskAction? = null
@@ -102,6 +106,7 @@ fun taskActions(task: WorkTask): TaskActionSet {
                         task.mustDeliverToPr() -> TaskAction.DELIVER_PR
                         else -> TaskAction.MERGE
                     }
+                    if (!task.mustDeliverToPr() && task.canDeliverToPr(folderRemoteSupported)) secondaries += TaskAction.DELIVER_PR
                     if (task.canDefer()) secondaries += TaskAction.DEFER
                     secondaries += TaskAction.FOLLOW_UP
                 }
