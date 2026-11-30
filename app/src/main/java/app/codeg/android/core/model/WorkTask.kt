@@ -360,3 +360,100 @@ data class WorkTaskTemplateDraftBody(val name: String, val title: String, val co
 
 @Serializable
 data class WorkTaskTemplateSaveBody(val draft: WorkTaskTemplateDraftBody)
+
+// MARK: - Forge (create a to-do from an issue or pull request)
+
+/** One label of a forge item (`ForgeLabel`). */
+@Serializable
+data class ForgeLabel(val name: String = "", val color: String? = null)
+
+/** One row of a project's forge list (`ForgeIssueRow`): an issue, or a pull request with [isPr]. */
+@Serializable
+data class ForgeIssueRow(
+    val number: Int,
+    val title: String = "",
+    /** Capped body from the list payload — the trigger snapshot's source. */
+    val body: String? = null,
+    val state: String = "",
+    val draft: Boolean = false,
+    val labels: List<ForgeLabel> = emptyList(),
+    val author: String? = null,
+    val updatedAt: String? = null,
+    val htmlUrl: String = "",
+    val isPr: Boolean = false,
+    val comments: Int = 0,
+)
+
+/** One page of it (`ForgeIssueList`). */
+@Serializable
+data class ForgeIssueList(
+    val rows: List<ForgeIssueRow> = emptyList(),
+    val page: Int = 1,
+    val perPage: Int = 0,
+    val totalCount: Int? = null,
+    val hasNext: Boolean = false,
+    val incomplete: Boolean = false,
+)
+
+/** `forge_list_issues`'s `query` (`ListFilters`, camelCase). The repository is never the client's to name. */
+@Serializable
+data class ForgeListQuery(
+    val tab: String,
+    val state: String = "open",
+    val assignedMe: Boolean = false,
+    val labels: List<String> = emptyList(),
+    val search: String? = null,
+    val sort: String = "newest",
+    val page: Int = 1,
+    val perPage: Int = 30,
+)
+
+@Serializable
+data class ForgeListBody(val folderId: Int, val query: ForgeListQuery)
+
+/** The item's coordinates (`ForgeTaskSourceInput`, no `rename_all`): the server derives everything trusted. */
+@Serializable
+data class ForgeTaskSourceBody(
+    val kind: String,
+    val provider: String,
+    @SerialName("server_host") val serverHost: String,
+    @SerialName("owner_repo") val ownerRepo: String,
+    val number: Int,
+)
+
+/** The list row's display snapshot (`ForgeSnapshot`). */
+@Serializable
+data class ForgeSnapshotBody(
+    val title: String,
+    val body: String? = null,
+    val labels: List<String> = emptyList(),
+    val author: String? = null,
+)
+
+/**
+ * `ForgeTaskDraft` (snake_case). [writeback] is always sent: an absent answer is read as "silent".
+ * [scenario] by name (`fix` / `plan_first` for an issue, `review_fix` / `review_only` for a pull
+ * request); [agentType] null inherits the project's settings; [force] creates a second live task
+ * for the same item after a duplicate answer.
+ */
+@Serializable
+data class ForgeTaskDraftBody(
+    @SerialName("folder_id") val folderId: Int,
+    val source: ForgeTaskSourceBody,
+    val snapshot: ForgeSnapshotBody,
+    val scenario: String,
+    val instruction: String? = null,
+    val writeback: Boolean,
+    @SerialName("agent_type") val agentType: String? = null,
+    val force: Boolean = false,
+)
+
+@Serializable
+data class ForgeCreateBody(val draft: ForgeTaskDraftBody)
+
+/** `ForgeCreateResult` (tagged by `outcome`). */
+sealed interface ForgeCreateResult {
+    data class Created(val task: WorkTask) : ForgeCreateResult
+    data class Duplicate(val existing: WorkTask) : ForgeCreateResult
+    data class FolderMismatch(val folderRemote: ForgeRemote?) : ForgeCreateResult
+}

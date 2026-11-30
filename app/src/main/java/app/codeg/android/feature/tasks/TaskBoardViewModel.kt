@@ -65,6 +65,9 @@ class TaskBoardViewModel @Inject constructor(
     /** The project's (or the global) task settings sheet. */
     val settings = TaskSettingsEditor(viewModelScope, capabilities, servers::client, tasks::refreshNow)
 
+    /** "From an issue or pull request". */
+    val forge = ForgeTaskCreator(viewModelScope, capabilities, servers::client, tasks::refreshNow)
+
     private val fixedFolder = MutableStateFlow<Int?>(null)
     private var bound = false
     private val filter = MutableStateFlow(TaskBoardFilter.DEFAULT)

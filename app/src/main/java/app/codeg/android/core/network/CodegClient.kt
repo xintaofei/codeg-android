@@ -56,7 +56,13 @@ import app.codeg.android.core.model.PiCommandValidation
 import app.codeg.android.core.model.PiConfigProjection
 import app.codeg.android.core.model.TaskIdBody
 import app.codeg.android.core.model.WorkTask
+import app.codeg.android.core.model.ForgeCreateBody
+import app.codeg.android.core.model.ForgeCreateResult
+import app.codeg.android.core.model.ForgeIssueList
+import app.codeg.android.core.model.ForgeListBody
+import app.codeg.android.core.model.ForgeListQuery
 import app.codeg.android.core.model.ForgeRemote
+import app.codeg.android.core.model.ForgeTaskDraftBody
 import app.codeg.android.core.model.WorkTaskArchiveBody
 import app.codeg.android.core.model.WorkTaskDeliverPrBody
 import app.codeg.android.core.model.WorkTaskSetWritebackBody
@@ -223,6 +229,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.add
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -840,6 +847,26 @@ class CodegClient(
     /** Drop the folder's own row: it follows the global defaults again. */
     suspend fun workTaskSettingsDelete(folderId: Int) {
         send("work_task_settings_delete", encode(WorkTaskFolderBody(folderId)))
+    }
+
+    /** One page of the project's forge issues or pull requests (the repository is the folder's own `origin`). */
+    suspend fun forgeListIssues(folderId: Int, query: ForgeListQuery): ForgeIssueList =
+        decode(send("forge_list_issues", encode(ForgeListBody(folderId, query))), ForgeIssueList.serializer())
+
+    /** Mint a to-do from a forge item: the new task, the live one already handling it, or a repository mismatch. */
+    suspend fun workTaskCreateFromForge(draft: ForgeTaskDraftBody): ForgeCreateResult {
+        val obj = decode(send("work_task_create_from_forge", encode(ForgeCreateBody(draft))), JsonObject.serializer())
+        val outcome = (obj["outcome"] as? JsonPrimitive)?.contentOrNull
+        fun task(key: String) = obj[key]?.let { CodegJson.response.decodeFromJsonElement(WorkTask.serializer(), it) }
+            ?: throw ApiError.Decoding("work_task_create_from_forge: no $key")
+        return when (outcome) {
+            "created" -> ForgeCreateResult.Created(task("task"))
+            "duplicate" -> ForgeCreateResult.Duplicate(task("existing"))
+            "folder_mismatch" -> ForgeCreateResult.FolderMismatch(
+                obj["folder_remote"]?.takeUnless { it is JsonNull }?.let { CodegJson.response.decodeFromJsonElement(ForgeRemote.serializer(), it) },
+            )
+            else -> throw ApiError.Decoding("work_task_create_from_forge: unknown outcome $outcome")
+        }
     }
 
     /** The folder's effective task settings (own row → global → built-in), raw. */

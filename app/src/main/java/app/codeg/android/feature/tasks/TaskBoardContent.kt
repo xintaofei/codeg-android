@@ -94,6 +94,9 @@ fun TaskBoardContent(
     }
     val settingsState by viewModel.settings.state.collectAsStateWithLifecycle()
     settingsState?.let { s -> TaskSettingsSheet(s, viewModel.settings, ui.folderNames[s.folderId]) }
+    val forgeState by viewModel.forge.state.collectAsStateWithLifecycle()
+    forgeState?.let { s -> ForgeCreateSheet(s, viewModel.forge, ui.folders, onOpenTask) }
+    LaunchedEffect(viewModel) { viewModel.forge.created.collect(onOpenTask) }
     val colors = CodegTheme.colors
     Column(modifier.fillMaxSize()) {
         if (ui.tooOld) {
@@ -223,10 +226,19 @@ private fun Toolbar(ui: TaskBoardUi, viewModel: TaskBoardViewModel) {
             onClick = { viewModel.settings.open(ui.fixedFolderId ?: ui.view.effectiveFolder ?: GLOBAL_TASK_SETTINGS) },
             enabled = ui.writable == CapabilityState.SUPPORTED,
         ) { Icon(Icons.Rounded.Tune, stringResource(R.string.board_settings_title), tint = colors.textSecondary) }
-        IconButton(
-            onClick = { viewModel.writes.openNew(ui.fixedFolderId ?: ui.view.effectiveFolder ?: ui.folders.firstOrNull()?.id) },
-            enabled = ui.writable == CapabilityState.SUPPORTED,
-        ) { Icon(Icons.Rounded.Add, stringResource(R.string.board_new), tint = if (ui.writable == CapabilityState.SUPPORTED) colors.accent else colors.textTertiary) }
+        Box {
+            var addOpen by remember { mutableStateOf(false) }
+            val target = ui.fixedFolderId ?: ui.view.effectiveFolder ?: ui.folders.firstOrNull()?.id
+            IconButton(onClick = { addOpen = true }, enabled = ui.writable == CapabilityState.SUPPORTED) {
+                Icon(Icons.Rounded.Add, stringResource(R.string.board_new), tint = if (ui.writable == CapabilityState.SUPPORTED) colors.accent else colors.textTertiary)
+            }
+            DropdownMenu(expanded = addOpen, onDismissRequest = { addOpen = false }) {
+                DropdownMenuItem(text = { Text(stringResource(R.string.board_new)) }, onClick = { addOpen = false; viewModel.writes.openNew(target) })
+                if (target != null) {
+                    DropdownMenuItem(text = { Text(stringResource(R.string.board_forge_title)) }, onClick = { addOpen = false; viewModel.forge.open(target) })
+                }
+            }
+        }
     }
 }
 
