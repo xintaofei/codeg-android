@@ -114,7 +114,7 @@ class TaskDeliveryCapsTest {
         {"id":10,"task_id":42,"kind":"status_changed","actor":"engine","payload":{"from":"running","to":"review"}},
         {"id":11,"task_id":42,"kind":"deliver_attempt","actor":"user","payload":{"remote_branch":"feat"}},
         {"id":12,"task_id":42,"kind":"status_changed","actor":"user","payload":{"from":"review","to":"merging"}},
-        {"id":13,"task_id":42,"kind":"status_changed","actor":"engine","payload":{"from":"merging","to":"review"}}
+        {"id":13,"task_id":42,"kind":"status_changed","actor":"engine","payload":{"from":"merging","to":"review","error":"push rejected"}}
     ]"""
 
     /** Our delivery was refused before it started; the desktop sent the task back and it ran again. */
@@ -234,5 +234,105 @@ class TaskDeliveryCapsTest {
         w.attachEditorImages(1) { listOf(shot(50)) }
         settle(this)
         assertEquals(3, w.editor.value!!.draft.images.size)
+    }
+
+    /** A pull-request update kept in review that landed — only its answer was lost. */
+    private val PUBLISHED = """[
+        {"id":11,"task_id":42,"kind":"deliver_attempt","actor":"user","payload":{"remote_branch":"feat"}},
+        {"id":12,"task_id":42,"kind":"status_changed","actor":"user","payload":{"from":"review","to":"merging"}},
+        {"id":13,"task_id":42,"kind":"delivered_pr","actor":"engine","payload":{"pr_url":"https://github.com/o/r/pull/12","kept_in_review":true}},
+        {"id":14,"task_id":42,"kind":"status_changed","actor":"engine","payload":{"from":"merging","to":"review","pr_url":"https://github.com/o/r/pull/12"}}
+    ]"""
+
+    private fun events(text: String) =
+        CodegJson.response.decodeFromString(kotlinx.serialization.builtins.ListSerializer(app.codeg.android.core.model.WorkTaskEvent.serializer()), text)
+
+    @Test
+    fun `a delivery that published but lost its answer is reported delivered and never offered again`() = runTest {
+        val notices = mutableListOf<TaskNotice>()
+        val conn = panelConn()
+        val caps = PanelCaps(this, conn)
+        caps.health.answer(conn, "0.50.1")
+        runCurrent()
+        server.answer("work_task_settings_effective", "{}")
+        server.answer("work_task_uncommitted_files", "[]")
+        val w = TaskWrites(backgroundScope, caps.caps, server::clientFor, {})
+        backgroundScope.launch { w.notices.collect { notices += it } }
+        val pr = first.copy(sourceKind = "forge_pr", sourceMeta = obj("""{"provider":"github","owner_repo":"o/r","number":12,"head_ref":"feat","writeback":false}"""))
+        server.answer("work_task_get", json(pr), json(pr.copy(runSeq = 4)))
+        server.answer("work_task_set_writeback", "null")
+        server.answer("work_task_deliver_pr", app.codeg.android.feature.settings.PanelServer.ERROR_500 + """{"code":"transport","message":"connection reset"}""")
+        server.answer("work_task_events", PUBLISHED)
+        w.requestDeliver(pr)
+        settle(this)
+        w.editDialog { (it as TaskDialog.DeliverPr).copy(markDone = false) }
+        w.confirmDialog()
+        settle(this)
+        assertTrue(w.dialog.value == null)
+        assertEquals(1, server.sentTo("work_task_deliver_pr").size)
+        assertEquals("https://github.com/o/r/pull/12", (notices.last() as TaskNotice.Delivered).url)
+        assertEquals(DeliveryOutcome.Delivered("https://github.com/o/r/pull/12"), deliveryOutcome(pr, pr.copy(runSeq = 4), events(PUBLISHED)))
+        // A return to review without the delivery's error is not proof of a bounce either.
+        val noError = BOUNCED.replace(""","error":"push rejected"""", "")
+        assertEquals(DeliveryOutcome.Unproven, deliveryOutcome(pr, pr.copy(runSeq = 4), events(noError)))
+        assertEquals(DeliveryOutcome.Bounced, deliveryOutcome(pr, pr.copy(runSeq = 4), events(BOUNCED)))
+    }
+
+    @Test
+    fun `a reload that brings another saved image takes out the picture picked here that no longer fits, said`() = runTest {
+        val w = writes()
+        val a = shot(600)
+        val b = shot(600)
+        fun with(vararg imgs: JsonObject, title: String = "Fix") = first.copy(
+            title = title, status = WorkTaskStatus.Failed, conversationId = null,
+            config = JsonObject(
+                mapOf(
+                    "prompt_blocks" to JsonArray(listOf(obj("""{"type":"text","text":"see"}""")) + imgs),
+                    "display_text" to JsonPrimitive("see"),
+                ),
+            ),
+        )
+        val opened = with(a)
+        val desktop = with(a, b)
+        server.answer("work_task_get", json(opened), json(desktop))
+        server.answer("work_task_update", json(desktop))
+        w.openEdit(opened)
+        settle(this)
+        val pick = shot(400)
+        w.attachEditorImages(1) { listOf(pick) }
+        settle(this)
+        assertEquals(listOf(a, pick), w.editor.value!!.draft.images)
+        assertFalse(w.editor.value!!.imagesTrimmed)
+        // Save: the desktop saved a second image meanwhile — a conflict; reload merges all three.
+        w.saveEditor()
+        settle(this)
+        assertTrue(w.editor.value!!.conflict)
+        w.rebaseEditor()
+        settle(this)
+        val state = w.editor.value!!
+        assertEquals(listOf(a, b), state.draft.images)
+        assertTrue(state.imagesTrimmed)
+        // Nothing over the limit is sent: the save goes out without the pick.
+        w.updateDraft { it.imagesReviewed() }
+        w.saveEditor()
+        settle(this)
+        val body = server.sentTo("work_task_update").single().body
+        assertTrue(body.length < REQUEST_BODY_LIMIT)
+    }
+
+    @Test
+    fun `the actual request is measured at save - picks over the limit come out, saved images stay`() {
+        val a = shot(600)
+        val saved = first.copy(
+            status = WorkTaskStatus.Failed, conversationId = null,
+            config = JsonObject(mapOf("prompt_blocks" to JsonArray(listOf(obj("""{"type":"text","text":"see"}"""), a, shot(600))), "display_text" to JsonPrimitive("see"))),
+        )
+        val draft = TaskDraft.forEdit(saved).withImages(TaskDraft.forEdit(saved).images + shot(400) + shot(100))
+        val (fit, dropped) = draft.withPicksFitting { d ->
+            CodegJson.request.encodeToString(app.codeg.android.core.model.WorkTaskUpdateBody.serializer(), d.updateBody(saved, selectionFlags = true)).length.toLong()
+        }
+        assertTrue(dropped)
+        assertEquals(TaskDraft.forEdit(saved).images, fit.images.take(2))
+        assertTrue(fit.images.size < draft.images.size)
     }
 }

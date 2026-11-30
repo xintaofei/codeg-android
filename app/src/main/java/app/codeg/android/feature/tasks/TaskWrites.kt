@@ -876,10 +876,14 @@ class TaskWrites(
                 val after = runCatching { client.workTaskGet(d.task.id) }.getOrNull() ?: throw e
                 if (after.runSeq == d.task.runSeq) throw e
                 val events = runCatching { client.workTaskEvents(d.task.id, EVENTS_FOR_PROOF) }.getOrNull()
-                if (events != null && events.size < EVENTS_FOR_PROOF && ownDeliveryBounced(d.task, after, events)) {
-                    throw DeliveryRoundAdvancedException(after, e)
+                    ?.takeIf { it.size < EVENTS_FOR_PROOF }
+                    ?: throw TaskChangedElsewhereException(setOf(TaskSnapshotField.RUN_SEQ))
+                when (val outcome = deliveryOutcome(d.task, after, events)) {
+                    // The push landed and only the answer was lost: delivered, never offered again.
+                    is DeliveryOutcome.Delivered -> outcome.prUrl ?: after.recordedPullRequest().orEmpty()
+                    DeliveryOutcome.Bounced -> throw DeliveryRoundAdvancedException(after, e)
+                    DeliveryOutcome.Unproven -> throw TaskChangedElsewhereException(setOf(TaskSnapshotField.RUN_SEQ))
                 }
-                throw TaskChangedElsewhereException(setOf(TaskSnapshotField.RUN_SEQ))
             }
         }
     }
@@ -1432,6 +1436,7 @@ class TaskWrites(
                     }
                 }
                 if (original == null) {
+                    if (dropPicksOverLimit(id, draft) { d -> encodedSize(d.createBody()) }) return@launch
                     val created = capabilities.gatedWrite(ServerFeature.WORK_TASKS, snap) { client.workTaskCreate(draft.createBody()) }
                     closeEditor()
                     onWritten()
@@ -1447,6 +1452,9 @@ class TaskWrites(
                 }
                 val replaces = fresh.conversationSelection?.replacesConversation == true
                 val body = draft.updateBody(fresh, selectionFlags = flags, selectionReplacesConversation = replaces)
+                // The request as it will go: pictures picked here that no longer fit beside the
+                // saved ones (a reload can bring more) are taken out and said — nothing is sent.
+                if (dropPicksOverLimit(id, draft) { d -> encodedSize(d.updateBody(fresh, flags, replaces)) }) return@launch
                 beforeSend(TaskAction.EDIT)
                 capabilities.gatedWrite(ServerFeature.WORK_TASKS, snap) { client.workTaskUpdate(body) }
                 closeEditor()
@@ -1459,6 +1467,24 @@ class TaskWrites(
                 if (e is TaskChangedElsewhereException) onWritten()
             }
         }
+    }
+
+    private fun encodedSize(body: app.codeg.android.core.model.WorkTaskDraftBody): Long =
+        app.codeg.android.core.network.CodegJson.request.encodeToString(app.codeg.android.core.model.WorkTaskCreateBody.serializer(), app.codeg.android.core.model.WorkTaskCreateBody(body)).length.toLong()
+
+    private fun encodedSize(body: app.codeg.android.core.model.WorkTaskUpdateBody): Long =
+        app.codeg.android.core.network.CodegJson.request.encodeToString(app.codeg.android.core.model.WorkTaskUpdateBody.serializer(), body).length.toLong()
+
+    /**
+     * When the request [size] says is over the server's body limit: drop the pictures picked here
+     * (last first) until it fits, keep the editor open on that draft with the omission notice, and
+     * say so (true) — the user saves again knowingly. Saved images are never dropped.
+     */
+    private fun dropPicksOverLimit(id: Long, draft: TaskDraft, size: (TaskDraft) -> Long): Boolean {
+        val (fit, dropped) = draft.withPicksFitting(size)
+        if (!dropped) return false
+        editEditor(id) { it.copy(saving = false, draft = fit, imagesTrimmed = true, revision = it.revision + 1) }
+        return true
     }
 
     /**
@@ -1477,11 +1503,15 @@ class TaskWrites(
                 fresh.fold(
                     onSuccess = { row ->
                         val replaces = row.conversationSelection?.replacesConversation == true
+                        // Rebuilt from the row as it is now; only edits to fields still editable on it
+                        // carry over. Images saved elsewhere meanwhile travel too: pictures picked here
+                        // that no longer fit beside them come out, with the omission notice.
+                        val (rebased, dropped) = s.draft.rebasedOn(row, replaces).withPicksFitting { it.estimatedRequestBytes }
                         s.copy(
                             saving = false,
                             error = null,
-                            // Rebuilt from the row as it is now; only edits to fields still editable on it carry over.
-                            draft = s.draft.rebasedOn(row, replaces),
+                            draft = rebased,
+                            imagesTrimmed = s.imagesTrimmed || dropped,
                             replacesConversation = replaces,
                             revision = s.revision + 1,
                         )

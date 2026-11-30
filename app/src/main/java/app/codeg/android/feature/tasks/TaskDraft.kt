@@ -112,6 +112,27 @@ data class TaskDraft(
             return other.toLong() + 2L * description.toByteArray().size + title.toByteArray().size + 1024
         }
 
+    /** The update request's size as estimated before it is built (a reload's check). */
+    val estimatedRequestBytes: Long
+        get() = requestBytesWithoutImages + images.sumOf { it.toString().length.toLong() } + (templateBlocks?.toString()?.length ?: 0)
+
+    /**
+     * This draft with the pictures picked here dropped, last first, until [size] of the request
+     * fits under the server's body limit (with its margin) — the to-do's saved images always stay.
+     * Whether any were dropped (the omission notice). Stops when nothing picked here is left.
+     */
+    fun withPicksFitting(size: (TaskDraft) -> Long): Pair<TaskDraft, Boolean> {
+        var d = this
+        var dropped = false
+        while (size(d) > REQUEST_BODY_LIMIT - REQUEST_MARGIN) {
+            val i = d.images.indexOfLast { it !in savedImages }
+            if (i < 0) break
+            d = d.withImages(d.images.filterIndexed { j, _ -> j != i })
+            dropped = true
+        }
+        return d to dropped
+    }
+
     /** The images the to-do already has, as stored: never cut by the caps on new picks. */
     val savedImages: List<JsonObject> get() = DescriptionBlocks.parse(original?.promptBlocks)?.images.orEmpty()
 

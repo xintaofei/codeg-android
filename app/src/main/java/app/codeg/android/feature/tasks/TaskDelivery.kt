@@ -215,26 +215,46 @@ class DeliveryRoundAdvancedException(val task: WorkTask, override val cause: Thr
 fun sameFiles(a: List<app.codeg.android.core.model.WorkTaskUncommittedFile>, b: List<app.codeg.android.core.model.WorkTaskUncommittedFile>): Boolean =
     a.toSet() == b.toSet()
 
+/** What the timeline says became of a delivery whose answer was an error. */
+sealed interface DeliveryOutcome {
+    /** It was published (`delivered_pr` in that round): the answer was lost, not the push. */
+    data class Delivered(val prUrl: String?) : DeliveryOutcome
+
+    /** It started a round and bounced back to review with its error: this attempt's own, retryable. */
+    data object Bounced : DeliveryOutcome
+
+    /** Anything else — another run, another client: not this attempt's to retry. */
+    data object Unproven : DeliveryOutcome
+}
+
 /**
- * Whether [fresh] is [shown] after nothing but one delivery attempt that started a round and
- * bounced back to review (`begin_delivery` bumps the round and records `deliver_attempt` with
- * review → merging in one write; a failed push records merging → review): exactly the next
- * round, still in review awaiting the same delivery (not queued, archived or delivered), and the
- * last two status changes in [events] are that pair, the attempt right before it. A run in
- * between — the task sent back and worked on again — breaks the pattern.
+ * What became of one delivery of [shown] whose answer was an error, from [fresh] and its
+ * [events]. `begin_delivery` bumps the round and records `deliver_attempt` then review → merging
+ * in one write. From there, a delivery that published records `delivered_pr` (with merging →
+ * review when kept in review, or → done) — whatever the answer said, it was delivered. One that
+ * failed records merging → review carrying its `error`. Only that, at exactly the next round,
+ * still in review awaiting the same delivery, with nothing in between, is this attempt bouncing.
  */
-fun ownDeliveryBounced(shown: WorkTask, fresh: WorkTask, events: List<app.codeg.android.core.model.WorkTaskEvent>): Boolean {
-    if (fresh.status != WorkTaskStatus.Review || fresh.runSeq != shown.runSeq + 1) return false
-    if (fresh.mergeQueued != null || fresh.archivedAt != null || deliveryMode(fresh) != deliveryMode(shown)) return false
+fun deliveryOutcome(shown: WorkTask, fresh: WorkTask, events: List<app.codeg.android.core.model.WorkTaskEvent>): DeliveryOutcome {
+    if (fresh.runSeq != shown.runSeq + 1) return DeliveryOutcome.Unproven
     val sorted = events.sortedBy { it.id }
     val changes = sorted.withIndex().filter { it.value.kind == "status_changed" }
-    if (changes.size < 2) return false
-    fun move(e: app.codeg.android.core.model.WorkTaskEvent): Pair<String?, String?> {
-        val p = e.payload as? kotlinx.serialization.json.JsonObject
-        return p?.string("from") to p?.string("to")
-    }
-    val last = changes[changes.size - 1]
-    val began = changes[changes.size - 2]
-    if (move(last.value) != ("merging" to "review") || move(began.value) != ("review" to "merging")) return false
-    return sorted.getOrNull(began.index - 1)?.kind == "deliver_attempt"
+    fun payload(e: app.codeg.android.core.model.WorkTaskEvent) = e.payload as? kotlinx.serialization.json.JsonObject
+    fun move(e: app.codeg.android.core.model.WorkTaskEvent) = payload(e)?.string("from") to payload(e)?.string("to")
+    // The attempt that began this round: the last review → merging, right after its deliver_attempt.
+    val began = changes.lastOrNull { move(it.value) == ("review" to "merging") } ?: return DeliveryOutcome.Unproven
+    if (sorted.getOrNull(began.index - 1)?.kind != "deliver_attempt") return DeliveryOutcome.Unproven
+    val after = sorted.drop(began.index + 1)
+    after.firstOrNull { it.kind == "delivered_pr" }?.let { return DeliveryOutcome.Delivered(payload(it)?.string("pr_url")) }
+    if (fresh.status != WorkTaskStatus.Review) return DeliveryOutcome.Unproven
+    if (fresh.mergeQueued != null || fresh.archivedAt != null || deliveryMode(fresh) != deliveryMode(shown)) return DeliveryOutcome.Unproven
+    // Exactly one change since — back to review, with the delivery's error on it.
+    val since = after.filter { it.kind == "status_changed" }
+    if (since.size != 1 || move(since[0]) != ("merging" to "review")) return DeliveryOutcome.Unproven
+    if (payload(since[0])?.string("error").isNullOrBlank()) return DeliveryOutcome.Unproven
+    return DeliveryOutcome.Bounced
 }
+
+/** Whether [fresh] is [shown] after nothing but one delivery attempt that bounced (see [deliveryOutcome]). */
+fun ownDeliveryBounced(shown: WorkTask, fresh: WorkTask, events: List<app.codeg.android.core.model.WorkTaskEvent>): Boolean =
+    deliveryOutcome(shown, fresh, events) == DeliveryOutcome.Bounced
