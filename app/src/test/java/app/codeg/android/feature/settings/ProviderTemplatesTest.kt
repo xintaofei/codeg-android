@@ -166,6 +166,17 @@ class ProviderTemplatesTest {
     }
 
     @Test
+    fun `an internationalized host fits as saved, and by its parts`() {
+        fun view(url: String) = existing.copy(endpoints = listOf(ProviderEndpoint(ProviderProtocol.AnthropicMessages, url)))
+        // `URI` reads no host here: the unchanged saved URL must still pass.
+        assertTrue(ProviderForms.savedKeyFits(view("https://模型.example/v1"), "https://模型.example/v1"))
+        assertTrue(ProviderForms.savedKeyFits(view("https://模型.example/v1"), " https://模型.EXAMPLE/v1/ "))
+        assertTrue(ProviderForms.savedKeyFits(view("https://模型.example/v1"), "https://" + java.net.IDN.toASCII("模型") + ".example/v1"))
+        assertTrue(!ProviderForms.savedKeyFits(view("https://模型.example/v1"), "https://其他.example/v1"))
+        assertTrue(!ProviderForms.savedKeyFits(view("https://模型.example/v1?t=a"), "https://模型.example/v1?t=a/"))
+    }
+
+    @Test
     fun `a V1 model picked from a fetched list is Claude's main slot, or the plain id`() {
         assertEquals("""{"main":"glm-6","haiku":"h"}""".let { CodegJson.camel.parseToJsonElement(it) },
             CodegJson.camel.parseToJsonElement(ProviderForms.legacyModelPicking(AgentType.CLAUDE_CODE, """{"main":"old","haiku":"h"}""", "glm-6")))

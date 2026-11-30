@@ -100,11 +100,28 @@ object ProviderForms {
      *  fragment exactly as written (`?tenant=team/` is not `?tenant=team`). Null when it is no
      *  absolute URL. */
     private fun comparableUrl(url: String): List<String?>? {
-        val uri = runCatching { java.net.URI(url.trim()) }.getOrNull() ?: return null
+        val uri = runCatching { java.net.URI(asciiHost(url.trim())) }.getOrNull() ?: return null
         val scheme = uri.scheme?.lowercase() ?: return null
         val host = uri.host?.lowercase() ?: return null
         val path = (uri.rawPath ?: "").trimEnd('/')
         return listOf(scheme, host, uri.port.toString(), path, uri.rawQuery, uri.rawFragment, uri.rawUserInfo)
+    }
+
+    /** [url] with an internationalized host (`https://模型.example/v1`, which the server takes)
+     *  in its ASCII form, so `URI` can read the host; anything else as it was. */
+    private fun asciiHost(url: String): String {
+        val schemeEnd = url.indexOf("://").takeIf { it > 0 } ?: return url
+        val start = schemeEnd + 3
+        val end = url.indexOfAny(charArrayOf('/', '?', '#'), start).let { if (it < 0) url.length else it }
+        val authority = url.substring(start, end)
+        val userEnd = authority.lastIndexOf('@')
+        val hostPort = authority.substring(userEnd + 1)
+        if (hostPort.startsWith("[")) return url // an IPv6 literal
+        val colon = hostPort.lastIndexOf(':')
+        val host = if (colon >= 0) hostPort.substring(0, colon) else hostPort
+        if (host.all { it.code < 128 }) return url
+        val ascii = runCatching { java.net.IDN.toASCII(host, java.net.IDN.ALLOW_UNASSIGNED) }.getOrNull() ?: return url
+        return url.substring(0, start) + authority.substring(0, userEnd + 1) + ascii + hostPort.substring(host.length) + url.substring(end)
     }
 
     /**
@@ -114,8 +131,12 @@ object ProviderForms {
      * whatever the URL — so a key has to be typed for it.
      */
     fun savedKeyFits(existing: ProviderView, baseUrl: String): Boolean {
-        val wanted = comparableUrl(baseUrl) ?: return false
         val saved = existing.endpoints.map { it.baseUrl } + listOfNotNull(existing.legacyApiUrl)
+        val typed = baseUrl.trim()
+        if (typed.isEmpty()) return false
+        // The saved URL itself, unchanged, always fits — whatever a parser makes of it.
+        if (saved.any { it.trim() == typed }) return true
+        val wanted = comparableUrl(typed) ?: return false
         return saved.any { comparableUrl(it) == wanted }
     }
 
