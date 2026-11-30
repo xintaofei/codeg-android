@@ -227,6 +227,7 @@ fun taskErrorText(context: Context, error: Throwable): String = when (error) {
     is TaskChangedElsewhereException -> context.getString(R.string.board_changed_elsewhere)
     is WritebackChangedException -> context.getString(R.string.board_thread_comment_changed)
     is DeliveryChangedException -> context.getString(R.string.board_deliver_changed)
+    is RequestTooLargeException -> context.getString(R.string.board_request_too_large)
     is DeliveryRoundAdvancedException ->
         context.getString(R.string.board_deliver_round_advanced, taskErrorText(context, error.cause))
     else -> error.userMessage(context)

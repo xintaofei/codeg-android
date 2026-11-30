@@ -100,11 +100,24 @@ data class TaskDraft(
      */
     val projectMoved: Boolean = false,
     /**
-     * The images picked with this device's picker, still in [images]. Only these may be taken out
-     * to keep a request under the server's limit — never a saved image, nor a template's.
+     * Per entry of [images], in step with it: whether that entry was picked with this device's
+     * picker. Only those may be taken out to keep a request under the server's limit — never a
+     * saved image, nor a template's, whatever their content. Out of step reads as "none picked".
      */
-    val pickedImages: List<JsonObject> = emptyList(),
+    val imagePicked: List<Boolean> = emptyList(),
 ) {
+    /** Whether [images]'s entry [index] was picked on this device. */
+    fun isPicked(index: Int): Boolean = imagePicked.size == images.size && imagePicked[index]
+
+    /** The entries picked on this device. */
+    val pickedImages: List<JsonObject> get() = images.filterIndexed { i, _ -> isPicked(i) }
+
+    /** Without [images]'s entry [index] (and its source). */
+    fun withoutImage(index: Int): TaskDraft {
+        val flags = if (imagePicked.size == images.size) imagePicked.filterIndexed { j, _ -> j != index } else emptyList()
+        return withImages(images.filterIndexed { j, _ -> j != index }).copy(imagePicked = flags)
+    }
+
     fun imagesReviewed() = copy(imagesToReview = false)
 
     /**
@@ -130,18 +143,17 @@ data class TaskDraft(
         var d = this
         var dropped = false
         while (size(d) > limit) {
-            val i = d.images.indexOfLast { it in d.pickedImages }
-            if (i < 0) break
-            d = d.withImages(d.images.filterIndexed { j, _ -> j != i })
+            val i = d.images.indices.lastOrNull { d.isPicked(it) } ?: break
+            d = d.withoutImage(i)
             dropped = true
         }
         return d to dropped
     }
 
-    /** [added] picked with this device's picker, admitted by [fitNewImages]: they join [images] and [pickedImages]. */
-    fun withPicked(added: List<JsonObject>, admitted: List<JsonObject>): TaskDraft {
-        val newOnes = admitted.drop(images.size)
-        return withImages(admitted).copy(pickedImages = (pickedImages + newOnes.filter { it in added }).distinct())
+    /** [admitted] ([images] then the picks [fitNewImages] let in): the new entries are marked picked. */
+    fun withPicked(admitted: List<JsonObject>): TaskDraft {
+        val flags = images.indices.map { isPicked(it) } + List(admitted.size - images.size) { true }
+        return withImages(admitted).copy(imagePicked = flags)
     }
 
     fun discardPendingImages() = copy(pendingImages = emptyList())
@@ -175,7 +187,8 @@ data class TaskDraft(
 
     fun withTitle(v: String) = copy(title = v, touched = touched + DraftField.TITLE)
     fun withDescription(v: String) = copy(description = v, touched = touched + DraftField.DESCRIPTION)
-    fun withImages(v: List<JsonObject>) = copy(images = v, touched = touched + DraftField.ATTACHMENTS)
+    /** Other images (their sources unknown here: none counts as picked). */
+    fun withImages(v: List<JsonObject>) = copy(images = v, imagePicked = emptyList(), touched = touched + DraftField.ATTACHMENTS)
     fun withFolder(v: Int) = copy(folderId = v, touched = touched + DraftField.FOLDER)
     fun withBaseBranch(v: String) = copy(baseBranch = v, touched = touched + DraftField.BASE_BRANCH)
     fun withAgent(v: AgentChoice) = copy(agent = v, touched = touched + DraftField.AGENT)
@@ -193,6 +206,8 @@ data class TaskDraft(
             description = t.displayText,
             templateBlocks = blocks?.takeIf { parsed == null },
             images = parsed?.images.orEmpty(),
+            // A template's images are its own, never picks — whoever saved it.
+            imagePicked = emptyList(),
             touched = touched + DraftField.TITLE + DraftField.DESCRIPTION + DraftField.ATTACHMENTS,
         )
     }
@@ -242,8 +257,17 @@ data class TaskDraft(
         if (DraftField.ATTACHMENTS in touched && next.descriptionEditable) {
             val removed = before.filter { it !in images }
             val freshImages = next.images
-            val merged = freshImages.filter { it !in removed } + added.filter { it !in freshImages }
-            next = next.withImages(merged).copy(imagesToReview = freshImages != before)
+            // Each entry keeps its source: the fresh row's are saved — one the phone also picked
+            // collapses into the saved copy, which is no pick — and the phone's additions keep theirs.
+            val addedEntries = images.indices.filter { images[it] !in before && images[it] !in freshImages }
+                .map { images[it] to isPicked(it) } +
+                pendingImages.filter { it !in freshImages && it !in images }.map { it to true }
+            val kept = freshImages.filter { it !in removed }
+            val merged = kept + addedEntries.map { it.first }
+            next = next.withImages(merged).copy(
+                imagePicked = List(kept.size) { false } + addedEntries.map { it.second },
+                imagesToReview = freshImages != before,
+            )
         } else if (added.isNotEmpty() && !next.descriptionEditable) {
             // The description is no longer this editor's: the picked images wait, shown, for the user.
             next = next.copy(pendingImages = added)
@@ -256,7 +280,7 @@ data class TaskDraft(
         if (DraftField.AGENT in touched && !next.agentLocked(selectionReplacesConversation) && !(moved && agent == AgentChoice.Inherit)) {
             next = next.withAgent(agent)
         }
-        return next.copy(projectMoved = moved, pickedImages = pickedImages.filter { it in next.images || it in next.pendingImages })
+        return next.copy(projectMoved = moved)
     }
 
     /**
@@ -492,3 +516,15 @@ internal fun fitNewImages(
     }
     return out
 }
+
+/** A request this size would be refused by the server (HTTP 413): nothing was sent. */
+class RequestTooLargeException(val bytes: Long) : IllegalStateException("Request of $bytes bytes is over the server's limit")
+
+/** The guard every write carrying inline content goes through: [bytes] (UTF-8) must fit the server's hard limit. */
+internal fun ensureRequestFits(bytes: Long) {
+    if (bytes > REQUEST_BODY_LIMIT) throw RequestTooLargeException(bytes)
+}
+
+/** [body] as the request codec sends it, in UTF-8 bytes. */
+internal fun <T> requestBytes(serializer: kotlinx.serialization.KSerializer<T>, body: T): Long =
+    app.codeg.android.core.network.CodegJson.request.encodeToString(serializer, body).toByteArray(Charsets.UTF_8).size.toLong()

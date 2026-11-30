@@ -315,7 +315,7 @@ private fun Attachments(state: TaskEditorState, enabled: Boolean, writes: TaskWr
         preparing = state.preparingImages,
         trimmed = state.imagesTrimmed,
         enabled = enabled,
-        onRemove = { i -> writes.updateDraft { d -> d.withImages(d.images.filterIndexed { j, _ -> j != i }) } },
+        onRemove = { i -> writes.updateDraft { d -> d.withoutImage(i) } },
         onPrepare = writes::attachEditorImages,
     )
     if (draft.imagesToReview) {

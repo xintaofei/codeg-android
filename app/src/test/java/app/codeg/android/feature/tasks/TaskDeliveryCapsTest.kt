@@ -328,7 +328,7 @@ class TaskDeliveryCapsTest {
             config = JsonObject(mapOf("prompt_blocks" to JsonArray(listOf(obj("""{"type":"text","text":"see"}"""), a, shot(600))), "display_text" to JsonPrimitive("see"))),
         )
         val picks = listOf(shot(400), shot(100))
-        val draft = TaskDraft.forEdit(saved).let { it.withPicked(picks, it.images + picks) }
+        val draft = TaskDraft.forEdit(saved).let { it.withPicked(it.images + picks) }
         assertEquals(picks, draft.pickedImages)
         val (fit, dropped) = draft.withPicksFitting { d ->
             CodegJson.request.encodeToString(app.codeg.android.core.model.WorkTaskUpdateBody.serializer(), d.updateBody(saved, selectionFlags = true)).length.toLong()
@@ -397,9 +397,82 @@ class TaskDeliveryCapsTest {
         assertTrue(body.toByteArray().size in (REQUEST_BODY_LIMIT - REQUEST_MARGIN)..REQUEST_BODY_LIMIT)
         assertTrue(body.contains(t1["data"].toString()) && body.contains(t2["data"].toString()))
         // A picture picked next to them that would pass the hard limit is the one taken out.
-        val d = TaskDraft.forNew(3).withTemplate(tpl).let { it.withPicked(listOf(shot(200)), it.images + shot(200)) }
+        val d = TaskDraft.forNew(3).withTemplate(tpl).let { it.withPicked(it.images + shot(200)) }
         val (fit, dropped) = d.withPicksFitting { x -> CodegJson.request.encodeToString(app.codeg.android.core.model.WorkTaskDraftBody.serializer(), x.withTitle("Layout").createBody()).toByteArray().size.toLong() }
         assertTrue(dropped)
         assertEquals(listOf(t1, t2), fit.images)
+    }
+
+    @Test
+    fun `a template saved from this editor brings its screenshots back as its own, not as picks`() {
+        val pick = shot(300)
+        val draft = TaskDraft.forNew(3).withTitle("Shots").withDescription("see").let { it.withPicked(it.images + pick) }
+        assertEquals(listOf(pick), draft.pickedImages)
+        val body = draft.templateBody()
+        val tpl = app.codeg.android.core.model.WorkTaskTemplate(1, body.name, body.title, body.config)
+        val applied = draft.withTemplate(tpl)
+        assertEquals(listOf(pick), applied.images)
+        assertTrue(applied.pickedImages.isEmpty())
+        // Nothing is eligible to come out, however tight the limit.
+        assertFalse(applied.withPicksFitting(limit = 1) { 10L }.second)
+    }
+
+    @Test
+    fun `a screenshot picked here and saved elsewhere too is the saved copy after a reload - never taken out`() {
+        val a = shot(300)
+        val x = shot(200)
+        fun with(vararg imgs: JsonObject) = first.copy(
+            status = WorkTaskStatus.Failed, conversationId = null,
+            config = JsonObject(mapOf("prompt_blocks" to JsonArray(listOf(obj("""{"type":"text","text":"see"}""")) + imgs), "display_text" to JsonPrimitive("see"))),
+        )
+        val draft = TaskDraft.forEdit(with(a)).let { it.withPicked(it.images + x) }
+        assertEquals(listOf(x), draft.pickedImages)
+        // Another editor saved the very same screenshot onto the card.
+        val rebased = draft.rebasedOn(with(a, x))
+        assertEquals(listOf(a, x), rebased.images)
+        assertTrue(rebased.pickedImages.isEmpty())
+        assertFalse(rebased.withPicksFitting(limit = 1) { 10L }.second)
+        // A pick the server does not have stays a pick, entry by entry.
+        val y = shot(100)
+        val both = TaskDraft.forEdit(with(a)).let { it.withPicked(it.images + x + y) }.rebasedOn(with(a, x))
+        assertEquals(listOf(a, x, y), both.images)
+        assertEquals(listOf(y), both.pickedImages)
+    }
+
+    @Test
+    fun `a request still over the hard limit with nothing picked to take out is not sent - the whole draft stays, with the reason`() = runTest {
+        val w = writes()
+        server.answer("list_all_folder_details", """[{"id":3,"name":"app","path":"/a","kind":"regular"}]""")
+        server.answer("work_task_create", json(first))
+        val t1 = shot(730)
+        val t2 = shot(730)
+        val tpl = app.codeg.android.core.model.WorkTaskTemplate(
+            1, "Shots", "Layout",
+            JsonObject(mapOf("display_text" to JsonPrimitive("like this"), "prompt_blocks" to JsonArray(listOf(obj("""{"type":"text","text":"like this"}"""), t1, t2)))),
+        )
+        w.openNew(3)
+        settle(this)
+        w.applyTemplate(tpl)
+        // Pasted diagnostics: the description travels twice (its block and display_text).
+        val diagnostics = "trace line\n".repeat(6000)
+        w.updateDraft { it.withDescription(diagnostics) }
+        w.saveEditor()
+        settle(this)
+        assertTrue(server.sentTo("work_task_create").isEmpty())
+        val state = w.editor.value!!
+        assertTrue(state.error is RequestTooLargeException)
+        assertFalse(state.saving)
+        assertEquals(listOf(t1, t2), state.draft.images)
+        assertEquals(diagnostics, state.draft.description)
+
+        // The same guard holds a follow-up whose note would not fit.
+        server.answer("work_task_get", json(first))
+        server.answer("work_task_return", "null")
+        w.requestFollowUp(first)
+        w.editDialog { (it as TaskDialog.FollowUp).copy(text = "x".repeat(2_200_000)) }
+        w.confirmDialog()
+        settle(this)
+        assertTrue(server.sentTo("work_task_return").isEmpty())
+        assertTrue((w.dialog.value as TaskDialog.FollowUp).error is RequestTooLargeException)
     }
 }

@@ -721,7 +721,11 @@ class TaskWrites(
                     is TaskDialog.Delete -> client.workTaskDelete(d.task.id, d.deleteWorktree && !d.task.isWorktreeGone())
                     is TaskDialog.Schedule -> client.workTaskSchedule(d.task.id, d.at?.toString())
                     is TaskDialog.Restart -> restart(client, d)
-                    is TaskDialog.FollowUp -> client.workTaskReturn(WorkTaskReturnBody(d.task.id, d.text.trim(), d.intent.wire, d.images))
+                    is TaskDialog.FollowUp -> {
+                        val body = WorkTaskReturnBody(d.task.id, d.text.trim(), d.intent.wire, d.images)
+                        ensureRequestFits(requestBytes(WorkTaskReturnBody.serializer(), body))
+                        client.workTaskReturn(body)
+                    }
                     is TaskDialog.StopWaiting -> client.workTaskStopBackgroundWait(d.task.id)
                     is TaskDialog.Merge -> queued = merge(client, d, fresh) { savedComment = it }
                     is TaskDialog.Complete -> {
@@ -783,6 +787,7 @@ class TaskWrites(
             blocks = d.images,
             allowDuplicateSource = d.duplicate != null,
         )
+        ensureRequestFits(requestBytes(WorkTaskRestartBody.serializer(), body.copy(continueSession = true)))
         when (d.kind) {
             RestartKind.RETRY -> client.workTaskRetry(body)
             RestartKind.REQUEUE -> {
@@ -1306,7 +1311,7 @@ class TaskWrites(
                 // pictures picked here are capped — and remembered as such.
                 val fit = fitNewImages(s.draft.images, blocks, s.draft.pickedImages, s.draft.requestBytesWithoutImages)
                 s.copy(
-                    draft = if (blocks.isEmpty()) s.draft else s.draft.withPicked(blocks, fit),
+                    draft = if (blocks.isEmpty()) s.draft else s.draft.withPicked(fit),
                     preparingImages = (s.preparingImages - 1).coerceAtLeast(0),
                     imagesTrimmed = blocks.size < requested || fit.size < s.draft.images.size + blocks.size,
                     problem = s.problem.takeUnless { it == DraftProblem.IMAGES_PREPARING },
@@ -1342,6 +1347,12 @@ class TaskWrites(
             else -> Unit
         }
         val body = s.draft.templateBody()
+        // The same guard as every write carrying inline content: refused here, not by a 413.
+        try {
+            ensureRequestFits(requestBytes(app.codeg.android.core.model.WorkTaskTemplateSaveBody.serializer(), app.codeg.android.core.model.WorkTaskTemplateSaveBody(body)))
+        } catch (e: RequestTooLargeException) {
+            return editEditor(open.id) { it.copy(templateError = e) }
+        }
         editEditor(open.id) { it.copy(templateBusy = true, templateConfirm = null, templateError = null) }
         scope.launch {
             try {
@@ -1472,12 +1483,10 @@ class TaskWrites(
 
     /** The request's real size on the wire: its UTF-8 bytes. */
     private fun encodedSize(body: app.codeg.android.core.model.WorkTaskDraftBody): Long =
-        app.codeg.android.core.network.CodegJson.request.encodeToString(app.codeg.android.core.model.WorkTaskCreateBody.serializer(), app.codeg.android.core.model.WorkTaskCreateBody(body))
-            .toByteArray(Charsets.UTF_8).size.toLong()
+        requestBytes(app.codeg.android.core.model.WorkTaskCreateBody.serializer(), app.codeg.android.core.model.WorkTaskCreateBody(body))
 
     private fun encodedSize(body: app.codeg.android.core.model.WorkTaskUpdateBody): Long =
-        app.codeg.android.core.network.CodegJson.request.encodeToString(app.codeg.android.core.model.WorkTaskUpdateBody.serializer(), body)
-            .toByteArray(Charsets.UTF_8).size.toLong()
+        requestBytes(app.codeg.android.core.model.WorkTaskUpdateBody.serializer(), body)
 
     /**
      * When the request [size] says is over the server's hard body limit (no margin: that is for
@@ -1486,6 +1495,9 @@ class TaskWrites(
      */
     private fun dropPicksOverLimit(id: Long, draft: TaskDraft, size: (TaskDraft) -> Long): Boolean {
         val (fit, dropped) = draft.withPicksFitting(size = size)
+        // Still too big without any of them (a large template, long pasted text): nothing is sent,
+        // nothing is taken out — the whole draft stays, with the reason.
+        ensureRequestFits(size(fit))
         if (!dropped) return false
         editEditor(id) { it.copy(saving = false, draft = fit, imagesTrimmed = true, revision = it.revision + 1) }
         return true
