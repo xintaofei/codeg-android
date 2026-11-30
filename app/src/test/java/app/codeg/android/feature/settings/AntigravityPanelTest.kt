@@ -126,6 +126,24 @@ class AntigravityPanelTest {
         assertEquals(ProviderProtocol.OpenAiChat, st.protocol)
     }
 
+    @Test
+    fun `a stored format the provider no longer serves is shown as the one it would talk, and saved so`() = runTest {
+        // Stored Gemini; the provider now serves OpenAI Chat only.
+        server.answer("acp_list_agents", row(providerId = 9, protocol = "gemini", model = """{"models":[]}"""))
+        server.answer("list_model_providers", "[$chatOnly]")
+        server.answer("acp_update_agent_env", "0")
+        val h = Harness(this)
+        h.openAt("0.50.1")
+        val st = h.panel.state.value
+        assertTrue(st.staleFormat)
+        assertTrue(st.canSave)
+        h.panel.save()
+        h.panel.state.first { it.saved }
+        val body = lastEnvWrite()
+        assertEquals("openai_chat", body["modelProviderProtocol"]!!.jsonPrimitive.content)
+        assertEquals("""{"models":[]}""", body["modelProviderModel"]!!.jsonPrimitive.content)
+    }
+
     // endregion
 
     // region Save

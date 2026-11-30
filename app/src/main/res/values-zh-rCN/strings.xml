@@ -906,6 +906,8 @@
     <!-- Detail · advanced raw editor -->
     <string name="agents_custom_note">此 agent 在 codeg 桌面端注册。这里可以启用或停用它；启动命令、版本和图标都在桌面端管理。</string>
     <string name="agents_desktop_managed_note">此 agent 的设置在 codeg 桌面端管理。这里可以启用或停用它。</string>
+    <string name="agents_toggle_resave_hint">此智能体绑定的模型供应商已不再提供它保存的格式。请打开该智能体重新保存：详情页会显示它现在应使用的格式。</string>
+    <string name="agents_toggle_open_agent">打开智能体</string>
     <string name="agents_panel_writes_paused">正在确认服务器版本——确认之前暂停保存。</string>
     <string name="agents_panel_saved">已保存，对新会话生效。</string>
     <string name="agents_panel_provider_bound_desktop">模型来自模型供应商。请在 codeg 桌面端修改绑定；在这里保存会原样保留绑定。</string>

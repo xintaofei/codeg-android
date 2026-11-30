@@ -99,7 +99,7 @@ data class AgyPanelState(
         get() = form.levels?.takeIf { it.providerId == provider?.id }
             ?: AntigravityLevels.rowsForProvider(row?.modelProviderId, row?.modelProviderModel, provider)
 
-    val dirty: Boolean get() = form != baseline
+    val dirty: Boolean get() = form != baseline || staleFormat
 
     /** The form's Google settings are incomplete — shown, and blocking a save that changes them. */
     val incomplete: AntigravityIncomplete? get() = AntigravityConfig.incompleteReason(form.values)
@@ -115,7 +115,14 @@ data class AgyPanelState(
      *  provider explicitly, so the raw fields say it). */
     val bindingTouched: Boolean
         get() = form.bound != baseline.bound ||
-            (form.bound && (form.providerId != baseline.providerId || form.protocolChoice != baseline.protocolChoice || form.levels != baseline.levels))
+            (form.bound && (form.providerId != baseline.providerId || form.protocolChoice != baseline.protocolChoice || form.levels != baseline.levels)) ||
+            staleFormat
+
+    /** The stored format is one the provider no longer serves (U4: the list's toggle then
+     *  fails): the panel shows the one it would talk now, and a save writes that. */
+    val staleFormat: Boolean
+        get() = form.bound && baseline.bound && bindingEditable && provider != null && protocol != null &&
+            protocol?.wire != baseline.protocolChoice
 
     val canSave: Boolean
         get() = row != null && !saving && dirty && when {

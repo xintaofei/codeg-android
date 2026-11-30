@@ -914,6 +914,8 @@
     <!-- Detail · advanced raw editor -->
     <string name="agents_custom_note">This agent was registered in the codeg desktop app. You can enable or disable it here; its command, version and icon are managed there.</string>
     <string name="agents_desktop_managed_note">This agent\'s settings are managed in the codeg desktop app. You can enable or disable it here.</string>
+    <string name="agents_toggle_resave_hint">The model provider bound to this agent no longer serves the format it stores. Open the agent and save it again: its page shows the format it would talk now.</string>
+    <string name="agents_toggle_open_agent">Open agent</string>
     <string name="agents_panel_writes_paused">Confirming the server version — saving pauses until it answers.</string>
     <string name="agents_panel_saved">Saved. New sessions use it.</string>
     <string name="agents_panel_provider_bound_desktop">Models come from a model provider. Edit the binding in the codeg desktop app; saving here keeps it as it is.</string>

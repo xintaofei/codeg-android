@@ -191,11 +191,13 @@ class AgentsViewModel @Inject constructor(
                     applyEnabled(agent.agentType, enabled)
                 }.onFailure { e ->
                     applyEnabled(agent.agentType, wasEnabled)
-                    _ui.update { it.copy(error = e.displayMessage()) }
+                    _ui.update { it.copy(error = e.displayMessage(), toggleFailure = ToggleFailure.of(agent.agentType, e.displayMessage())) }
                 }
             }
         }
     }
+
+    fun dismissToggleFailure() = _ui.update { it.copy(toggleFailure = null) }
 
     private fun applyEnabled(type: AgentType, enabled: Boolean) = _ui.update { state ->
         state.copy(
@@ -879,7 +881,24 @@ data class AgentsUiState(
     val loading: Boolean = false,
     val error: String? = null,
     val detail: AgentDetailState? = null,
+    /** The last enable toggle that failed, shown over the list. */
+    val toggleFailure: ToggleFailure? = null,
 )
+
+/**
+ * An enable toggle the server refused. [staleBinding]: it refused the binding the row stores — a
+ * format its provider no longer serves (U4). The toggle does not retry with another format
+ * (that could switch Antigravity's silently); the user re-saves from the agent's page, which
+ * shows the format the binding would talk now.
+ */
+data class ToggleFailure(val agent: AgentType, val message: String, val staleBinding: Boolean) {
+    companion object {
+        /** The server's words for a stored format it cannot use (`acp_update_agent_env`). */
+        private val STALE = Regex("""model provider \d+ has no \S+ endpoint|cannot talk \S+ to model provider \d+""")
+
+        fun of(agent: AgentType, message: String) = ToggleFailure(agent, message, STALE.containsMatchIn(message))
+    }
+}
 
 data class AgentDetailState(
     val agentType: AgentType,

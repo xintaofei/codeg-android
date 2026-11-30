@@ -174,4 +174,11 @@ class AgentsViewModelTest {
         }
     }
     // endregion
+
+    @Test
+    fun `a toggle refused for a stored format the provider no longer serves points at the agent's page (U4)`() {
+        assertTrue(ToggleFailure.of(AgentType.ANTIGRAVITY, "model provider 7 has no gemini endpoint").staleBinding)
+        assertTrue(ToggleFailure.of(AgentType.CLAUDE_CODE, "claude_code cannot talk openai_chat to model provider 7").staleBinding)
+        assertFalse(ToggleFailure.of(AgentType.CLAUDE_CODE, "Network error").staleBinding)
+    }
 }
