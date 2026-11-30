@@ -163,6 +163,8 @@ class SessionDetailViewModel @Inject constructor(
     private var serverIdentity: ConnectionIdentity? = null
     /** This screen's handle in the [AttentionRegistry]. */
     private val attentionOwner = attention.newOwner()
+    /** This screen's handle in the [AskHandoff]. */
+    private val askOwner = askHandoff.newOwner()
     private var conversationId: Int? = conversationIdArg
     private var connectionId: String? = null
     private var folder: FolderDetail? = null
@@ -486,10 +488,9 @@ class SessionDetailViewModel @Inject constructor(
                     // Only the tail is transferred; older rounds are paged in as the user
                     // scrolls up. A pre-0.24.0 server ignores the selector and answers in
                     // full, which `detail.window == null` then reports.
-                    adoptDetail(c.conversationDetail(id, TurnWindow.Tail(INITIAL_TAIL_TURNS)))
-                    // An ask just created for this conversation (on this server): its question
-                    // goes out now, as the desktop drawer's first send does.
-                    serverIdentity?.let { identity -> askHandoff.take(identity, id) }?.let(::send)
+                    val detail = c.conversationDetail(id, TurnWindow.Tail(INITIAL_TAIL_TURNS))
+                    adoptDetail(detail)
+                    resumeAskQuestion(id, detail)
                 } else {
                     // New task: load the draft pickers' sources (top-level open folders +
                     // installed/enabled agents) and pick sensible defaults — honoring a
@@ -674,6 +675,8 @@ class SessionDetailViewModel @Inject constructor(
                     attemptSend(c, text, attachments, clientMessageId, freshConnection = true)
                 } else throw e
             }
+            // A prompt the server took: an ask's first question waiting here is answered for.
+            settleAskQuestion()
             _ui.update { if (it.isInFlight) it.copy(sendStatus = "Thinking…") else it }
         } catch (e: CancellationException) {
             throw e
@@ -743,7 +746,7 @@ class SessionDetailViewModel @Inject constructor(
      * could rewind twice. When it doesn't go through the transcript goes back as it was — and
      * after a failure whose effect can't be known, is read afresh from the server.
      */
-    fun editUserTurn(turnId: String, newText: String): Deferred<EditOutcome> {
+    private fun editUserTurn(agentMessageId: String, newText: String): Deferred<EditOutcome> {
         val outcome = CompletableDeferred<EditOutcome>()
         fun refuse(reason: EditRefusal): Deferred<EditOutcome> = outcome.apply { complete(EditOutcome.Refused(reason)) }
         val c = client ?: return refuse(EditRefusal.UNSUPPORTED)
@@ -751,13 +754,18 @@ class SessionDetailViewModel @Inject constructor(
         // start), a send or edit on its way, a move or fork, a plan answer whose notes must go
         // next, a turn end still being read back.
         val busy = _ui.value.isInFlight || sendJob?.isActive == true || editJob?.isActive == true ||
-            connectionOps > 0 || forking || planAnswersInFlight > 0 || reconcileJob?.isActive == true
+            connectionOps > 0 || forking || planAnswersInFlight > 0 || reconcileJob?.isActive == true ||
+            // The server's account of an edit whose answer was lost is still being read.
+            editReloadJob?.isActive == true
         // A finished reply still in the live slot joins the transcript first, so the cut below
         // sees everything that is shown.
         if (!busy) liveBuilder?.takeIf { !it.isStreaming && !it.isEmpty }?.let { promoteLocally() }
         val state = _ui.value
         val conn = connectionId
-        val turn = state.turns.firstOrNull { it.id == turnId } ?: state.localTurns.firstOrNull { it.id == turnId }
+        // The message the sheet opened on, by the agent's id for it. Gone — or its slot now holding
+        // another message, as the edit's own replacement does once it landed — is no edit.
+        val turn = EditResend.findByAgentId(state.turns, state.localTurns, agentMessageId)
+        val turnId = turn?.id ?: return refuse(EditRefusal.NOT_EDITABLE)
         val plan = EditResend.plan(
             turn = turn,
             firstUserTurnId = EditResend.firstUserTurnId(state.window, state.turns, state.localTurns),
@@ -797,6 +805,9 @@ class SessionDetailViewModel @Inject constructor(
         ownPendingTurn = userTurn
         ownClientMessageId = clientMessageId
         verifyJob?.cancel()
+        // Its `user_message`, stamped with this id, proves the server took it whatever the
+        // HTTP answer says.
+        editEcho.expect(clientMessageId, agentMessageId)
         turnBaseline = cut.baseline
         turnPriorPrompts = cut.priorPrompts
         notes.clear()
@@ -822,6 +833,7 @@ class SessionDetailViewModel @Inject constructor(
                 // The last word before it goes: the same connection, still reporting rewind, the
                 // stream still on it — a reconnect in between is a connection with no evidence.
                 if (connectionId != send.connectionId || !rewind.allows(send.connectionId) || !stream.isAttachedTo(send.connectionId)) {
+                    editEcho.forget(clientMessageId)
                     undoEdit(userTurn, builder, rollback, reload = false)
                     outcome.complete(EditOutcome.Refused(EditRefusal.UNSUPPORTED))
                     return@launch
@@ -835,6 +847,7 @@ class SessionDetailViewModel @Inject constructor(
                     rewind = send.rewind,
                 )
                 _ui.update { if (it.isInFlight && liveBuilder === builder) it.copy(sendStatus = STATUS_THINKING) else it }
+                editEcho.forget(clientMessageId)
                 repository.notifyConversationsChanged()
                 outcome.complete(EditOutcome.Sent)
             } catch (e: CancellationException) {
@@ -842,11 +855,19 @@ class SessionDetailViewModel @Inject constructor(
                 throw e
             } catch (e: ApiError.TurnInProgress) {
                 // Another client's turn holds the connection: nothing was cut.
+                editEcho.forget(clientMessageId)
                 undoEdit(userTurn, builder, rollback, reload = false)
                 outcome.complete(EditOutcome.Busy)
             } catch (e: Exception) {
                 val declined = (e as? ApiError)?.rewindRefusedReason
+                val definite = declined != null || (e is ApiError && e.isStaleConnection)
+                if (definite) editEcho.forget(clientMessageId)
                 when {
+                    // The answer was lost, but the server's own echo already said it took the
+                    // edit: it went through, and the turn it started is running.
+                    !definite && editEcho.landed(clientMessageId) -> {
+                        outcome.complete(EditOutcome.Sent)
+                    }
                     // The agent declined: the conversation is exactly as it was.
                     declined != null -> {
                         undoEdit(userTurn, builder, rollback, reload = false)
@@ -872,6 +893,49 @@ class SessionDetailViewModel @Inject constructor(
         return outcome
     }
 
+    /** The `user_message` that would prove an edit landed ([EditEcho]). */
+    private val editEcho = EditEcho()
+
+    /** The read after an edit whose outcome is unknown. */
+    private var editReloadJob: Job? = null
+
+    /** A `user_message`: the echo of an edit on its way, or of one whose answer was lost — it
+     *  landed. The sheet it waits in closes; there is nothing left to retry. */
+    private fun onEditEcho(messageId: String?) {
+        val agentId = editEcho.onUserMessage(messageId) ?: return
+        _ui.update { s -> if (s.editDraft?.agentMessageId == agentId) s.copy(editDraft = null) else s }
+    }
+
+    /** Open the edit sheet on the user message [turnId] — kept on the agent's id for it. */
+    fun openEdit(turnId: String) {
+        val state = _ui.value
+        if (state.editDraft?.sending == true) return
+        val turn = state.turns.firstOrNull { it.id == turnId } ?: state.localTurns.firstOrNull { it.id == turnId } ?: return
+        val agentId = turn.agentMessageId?.takeIf { it.isNotBlank() } ?: return
+        _ui.update {
+            it.copy(editDraft = EditDraft(turn.id, agentId, EditResend.editableText(turn), EditResend.imageCount(turn)))
+        }
+    }
+
+    /** Close the edit sheet — not while its edit is on its way: the answer decides. */
+    fun closeEdit() = _ui.update { if (it.editDraft?.sending == true) it else it.copy(editDraft = null) }
+
+    /** Send the edit the sheet holds. One at a time: a second tap, or a recreated sheet, while
+     *  one is on its way does nothing. */
+    fun submitEdit(text: String) {
+        val draft = _ui.value.editDraft ?: return
+        val sending = draft.startSubmit() ?: return
+        _ui.update { it.copy(editDraft = sending) }
+        val result = editUserTurn(draft.agentMessageId, text)
+        viewModelScope.launch {
+            val outcome = result.await()
+            _ui.update { s ->
+                val open = s.editDraft?.takeIf { it.agentMessageId == draft.agentMessageId } ?: return@update s
+                s.copy(editDraft = open.settle(outcome))
+            }
+        }
+    }
+
     /** An edit that didn't go through: its optimistic turn goes, the transcript comes back as it
      *  was, and — when the server may have acted on it after all — is read afresh. The stream
      *  stays: the connection is fine. */
@@ -893,6 +957,8 @@ class SessionDetailViewModel @Inject constructor(
             )
         }
         if (reload) {
+            // Should it have landed after all, its prompt shows as the turn it starts does.
+            ownClientMessageId = null
             reloadAfterEdit()
         } else if (rollback.localTurns.isNotEmpty()) {
             // The edit stopped the batch's metadata read; the batch is back, and so is the read.
@@ -906,7 +972,8 @@ class SessionDetailViewModel @Inject constructor(
     private fun reloadAfterEdit() {
         val c = client ?: return
         val id = conversationId ?: return
-        viewModelScope.launch {
+        editReloadJob?.cancel()
+        editReloadJob = viewModelScope.launch {
             // A turn running meanwhile (the edit went through after all, or another client's) is
             // shown live; the read waits for it to end, then takes what the server holds.
             while (liveBuilder?.isStreaming == true) delay(500)
@@ -1498,6 +1565,7 @@ class SessionDetailViewModel @Inject constructor(
             // note is safe to send: the server clears `feedback` when it emits this, so
             // anything submitted before it would be accepted and then wiped unread.
             is AcpEvent.UserMessage -> {
+                onEditEcho(event.messageId)
                 notes.clear()
                 _ui.update { it.copy(noteTurnOpen = true) }
                 // Another client's prompt: show it above the reply it starts. The transcript
@@ -2841,6 +2909,9 @@ class SessionDetailViewModel @Inject constructor(
 
     override fun onCleared() {
         attention.withdraw(attentionOwner)
+        // A question this screen was still sending is not lost with it: the next screen on
+        // the conversation finds it.
+        askHandoff.release(askOwner)
         sendJob?.cancel()
         closeStream()
         // Stops a file search the server may still be running for the `@` panel.
@@ -3080,6 +3151,33 @@ class SessionDetailViewModel @Inject constructor(
 
     // region Ask conversations (server ≥ 0.49)
 
+    /**
+     * An ask created for this conversation (on this server) whose question the server hasn't
+     * taken yet: send it now, as the desktop drawer's first send does — or, when a send of it
+     * was already started and cut short (the screen left while it connected), put it back in the
+     * composer rather than risk sending it twice. Nothing when the conversation shows it arrived.
+     */
+    private fun resumeAskQuestion(id: Int, detail: ConversationDetail) {
+        val identity = serverIdentity ?: return
+        val claim = askHandoff.claim(identity, id, askOwner) ?: return
+        val arrived = detail.turns.any { it.role == TurnRole.USER } || detail.inFlightUserTurnId != null ||
+            detail.summary.status.isLive || detail.summary.messageCount > 0
+        when {
+            arrived -> askHandoff.settle(identity, id)
+            claim.attempted -> _ui.update { if (it.restoreDraft == null) it.copy(restoreDraft = claim.text) else it }
+            else -> {
+                askHandoff.markAttempted(identity, id, askOwner)
+                send(claim.text)
+            }
+        }
+    }
+
+    private fun settleAskQuestion() {
+        val identity = serverIdentity ?: return
+        val id = conversationId ?: return
+        askHandoff.settle(identity, id)
+    }
+
     /** The ask list read in flight. */
     private var askListJob: Job? = null
 
@@ -3119,7 +3217,31 @@ class SessionDetailViewModel @Inject constructor(
      * or once another server is selected. A codeg 501 closes the entry in place; a bare one (a
      * proxy's) is an ordinary failure.
      */
-    fun ask(text: String, agentType: AgentType): Deferred<AskOutcome> {
+    /** Open the Ask composer holding [initialText] (the quote and the mention). */
+    fun openAsk(initialText: String) = _ui.update {
+        if (it.askDraft?.sending == true) it else it.copy(askDraft = AskDraft(initialText, agent))
+    }
+
+    /** Close the Ask composer — not while its ask is on its way. */
+    fun closeAsk() = _ui.update { if (it.askDraft?.sending == true) it else it.copy(askDraft = null) }
+
+    /** Ask what the composer holds. One at a time: a second tap, or the sheet recreated by a
+     *  rotation, while one is on its way does nothing — it waits on the same ask. */
+    fun submitAsk(text: String, agentType: AgentType) {
+        val draft = _ui.value.askDraft ?: return
+        val sending = draft.startSubmit() ?: return
+        _ui.update { it.copy(askDraft = sending) }
+        val result = ask(text, agentType)
+        viewModelScope.launch {
+            val outcome = result.await()
+            _ui.update { s -> s.askDraft?.let { s.copy(askDraft = it.settle(outcome)) } ?: s }
+        }
+    }
+
+    /** The screen opened the ask conversation made: the composer is done. */
+    fun consumeAskCreated() = _ui.update { if (it.askDraft?.created != null) it.copy(askDraft = null) else it }
+
+    private fun ask(text: String, agentType: AgentType): Deferred<AskOutcome> {
         val outcome = CompletableDeferred<AskOutcome>()
         val parent = conversationId
         val identity = serverIdentity

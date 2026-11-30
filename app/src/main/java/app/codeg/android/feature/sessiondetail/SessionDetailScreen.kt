@@ -302,7 +302,6 @@ fun SessionDetailScreen(
     // Edit and resend: only on a connection that reported `rewind_supported` (an older server
     // would send the edit as a new message), on a saved conversation — not a delegated
     // sub-session's view. While a turn runs or messages wait the entry stays, saying why on tap.
-    var editing by remember { mutableStateOf<app.codeg.android.core.model.MessageTurn?>(null) }
     val canEditHere = EditResend.offersEdit(ui.rewindSupported, ui.summary)
     val editable = remember(ui.turns, ui.localTurns, ui.window, canEditHere) {
         if (canEditHere) EditResend.editableTurns(ui.window, ui.turns, ui.localTurns) else emptyMap()
@@ -315,30 +314,35 @@ fun SessionDetailScreen(
     // Ask (U12): from a reply's selection menu, a message's long-press menu, a reply's footer —
     // on a saved conversation that isn't a delegated sub-session's view, of a server known to
     // have Ask conversations. The composer holds the quote and the mention.
-    var asking by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
     val askSummary = ui.summary?.takeIf { ui.askSupported && onOpenConversation != null && (it.parentId == null || it.isAsk) }
     val onAsk: ((String) -> Unit)? = askSummary?.let { s ->
-        { selection -> asking = AskQuote.composerText(selection, s.id, AskQuote.label(s)) }
+        { selection -> viewModel.openAsk(AskQuote.composerText(selection, s.id, AskQuote.label(s))) }
     }
     val messageActions = remember(editable, canEditHere, editBlocked, askSummary) {
         MessageActions(
             editable = editable,
-            onEdit = if (canEditHere) ({ turn -> editing = turn }) else null,
+            onEdit = if (canEditHere) ({ turn -> viewModel.openEdit(turn.id) }) else null,
             editBlocked = editBlocked,
             onAsk = onAsk,
             onNotice = viewModel::showNotice,
         )
     }
-    asking?.let { initial ->
+    // The composer and the ask it waits on live in the ViewModel: a rotation brings the sheet
+    // back on the same ask, and the conversation it made opens once.
+    ui.askDraft?.let { draft ->
         AskComposerSheet(
-            initialText = initial,
-            defaultAgent = ui.agent,
+            draft = draft,
             available = ui.askSupported,
             loadAgents = viewModel::askAgents,
-            onSubmit = viewModel::ask,
-            onCreated = { id -> asking = null; onOpenConversation?.invoke(id) },
-            onDismiss = { asking = null },
+            onSubmit = viewModel::submitAsk,
+            onDismiss = viewModel::closeAsk,
         )
+    }
+    val createdAsk = ui.askDraft?.created
+    LaunchedEffect(createdAsk) {
+        if (createdAsk == null) return@LaunchedEffect
+        viewModel.consumeAskCreated()
+        onOpenConversation?.invoke(createdAsk)
     }
     // A transcript's `codeg://session/<id>` (an ask's mention of the conversation it was asked
     // from) opens that conversation here — on this screen's server only. Every other link goes
@@ -356,12 +360,8 @@ fun SessionDetailScreen(
             }
         }
     }
-    editing?.let { turn ->
-        EditMessageSheet(
-            turn = turn,
-            onSubmit = { text -> viewModel.editUserTurn(turn.id, text) },
-            onDismiss = { editing = null },
-        )
+    ui.editDraft?.let { draft ->
+        EditMessageSheet(draft = draft, onSubmit = viewModel::submitEdit, onDismiss = viewModel::closeEdit)
     }
     // The "load older" row sits at the head of the list, so every list index the
     // screen computes from a NODE index has to step over it.

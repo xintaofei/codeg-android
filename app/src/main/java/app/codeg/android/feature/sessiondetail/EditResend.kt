@@ -55,6 +55,42 @@ internal class RewindGate {
     fun allows(connection: String?): Boolean = connection != null && this.connection == connection
 }
 
+/**
+ * The edit on its way, by the `clientMessageId` the server stamps on its `user_message`: that
+ * echo proves the server took the edit whatever its HTTP answer says — a lost answer is not a
+ * failed edit, and retrying it would run the replacement twice.
+ *
+ * Kept after an answer that may have been lost (the echo can still come); forgotten once the
+ * outcome is certain.
+ */
+internal class EditEcho {
+    private var awaiting: Pair<String, String>? = null
+    private var landed: String? = null
+
+    /** An edit of [agentMessageId] goes out as [clientMessageId]. */
+    fun expect(clientMessageId: String, agentMessageId: String) {
+        awaiting = clientMessageId to agentMessageId
+    }
+
+    /** The edit's outcome is certain (sent, refused, busy): no echo is waited for. */
+    fun forget(clientMessageId: String) {
+        if (awaiting?.first == clientMessageId) awaiting = null
+    }
+
+    /** A `user_message` arrived: the agent id of the message an edit replaced, when it is that
+     *  edit's echo. */
+    fun onUserMessage(messageId: String?): String? {
+        val (clientId, agentId) = awaiting ?: return null
+        if (messageId != clientId) return null
+        awaiting = null
+        landed = clientId
+        return agentId
+    }
+
+    /** Whether [clientMessageId]'s echo arrived. */
+    fun landed(clientMessageId: String): Boolean = landed == clientMessageId
+}
+
 /** Why a user message offers an edit, or how it can't be one. */
 enum class EditEligibility {
     EDITABLE,
@@ -162,6 +198,11 @@ internal object EditResend {
         }
         return out
     }
+
+    /** The user turn the agent knows as [agentMessageId] — what an edit is bound to. */
+    fun findByAgentId(turns: List<MessageTurn>, localTurns: List<MessageTurn>, agentMessageId: String): MessageTurn? =
+        (turns.asSequence() + localTurns.asSequence())
+            .firstOrNull { it.role == TurnRole.USER && it.agentMessageId == agentMessageId }
 
     /** Whether every image of [turn] came with its data: it is resent with the edit. */
     private fun imagesStored(turn: MessageTurn): Boolean =

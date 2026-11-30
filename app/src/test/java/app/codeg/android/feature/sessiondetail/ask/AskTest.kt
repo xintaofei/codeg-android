@@ -128,4 +128,18 @@ class AskTest {
     }
 
     // endregion
+
+    @Test
+    fun `one ask at a time, and none after it made its row`() {
+        val draft = app.codeg.android.feature.sessiondetail.AskDraft("> x", AgentType.CODEX)
+        val sending = draft.startSubmit()!!
+        // The sheet a rotation recreated finds the same ask on its way: no second create.
+        assertNull(sending.startSubmit())
+        val created = sending.settle(app.codeg.android.feature.sessiondetail.AskOutcome.Created(41))
+        assertEquals(41, created.created)
+        assertNull(created.startSubmit())
+        val failed = sending.settle(app.codeg.android.feature.sessiondetail.AskOutcome.Failed("boom"))
+        assertFalse(failed.sending)
+        assertTrue(failed.startSubmit() != null)
+    }
 }

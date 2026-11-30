@@ -28,7 +28,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -47,16 +46,15 @@ import app.codeg.android.core.designsystem.component.AgentAvatar
 import app.codeg.android.core.designsystem.theme.CodegTheme
 import app.codeg.android.core.model.AgentChoice
 import app.codeg.android.core.model.AgentType
+import app.codeg.android.feature.sessiondetail.AskDraft
 import app.codeg.android.feature.sessiondetail.AskOutcome
-import kotlinx.coroutines.Deferred
-import kotlinx.coroutines.launch
 
 /**
  * Ask about a selection (desktop `SelectionAskComposer`): a new conversation, filed under this
  * one, opening with the selection quoted and a mention of this conversation, the caret after it.
  * Its agent defaults to this conversation's; it starts from that agent's defaults, not this
  * conversation's picks — a new conversation does. The sheet stays, with the question, until the
- * row is made; [onCreated] then opens it, and its screen sends the question.
+ * row is made; the screen then opens it, and its screen sends the question.
  *
  * [available] false (the server lost Ask, or another server got selected) keeps what was typed
  * on screen but sends nothing.
@@ -64,24 +62,25 @@ import kotlinx.coroutines.launch
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AskComposerSheet(
-    initialText: String,
-    defaultAgent: AgentType,
+    draft: AskDraft,
     available: Boolean,
     loadAgents: suspend () -> List<AgentChoice>,
-    onSubmit: (String, AgentType) -> Deferred<AskOutcome>,
-    onCreated: (Int) -> Unit,
+    onSubmit: (String, AgentType) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val colors = CodegTheme.colors
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var field by rememberSaveable(stateSaver = TextFieldValue.Saver) {
+    val initialText = draft.initialText
+    val defaultAgent = draft.defaultAgent
+    var field by rememberSaveable(initialText, stateSaver = TextFieldValue.Saver) {
         mutableStateOf(TextFieldValue(initialText, TextRange(initialText.length)))
     }
-    var agent by rememberSaveable { mutableStateOf(defaultAgent.wire) }
+    var agent by rememberSaveable(initialText) { mutableStateOf(defaultAgent.wire) }
     var agents by remember { mutableStateOf(listOf(AgentChoice.of(defaultAgent))) }
-    var sending by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
+    // The ask on its way is the ViewModel's: a rotation finds it still going, not a fresh Send.
+    val sending = draft.sending || draft.created != null
+    var dismissedError by remember(draft.outcome) { mutableStateOf(false) }
+    val error = draft.outcome?.takeIf { !dismissedError }?.let { askOutcomeText(context, it) }
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) {
         val listed = loadAgents()
@@ -123,7 +122,7 @@ fun AskComposerSheet(
             }
             OutlinedTextField(
                 value = field,
-                onValueChange = { field = it; error = null },
+                onValueChange = { field = it; dismissedError = true },
                 enabled = !sending,
                 placeholder = { Text(stringResource(R.string.ask_placeholder)) },
                 minLines = 4,
@@ -140,16 +139,7 @@ fun AskComposerSheet(
                 Button(
                     enabled = available && field.text.isNotBlank() && !sending,
                     colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
-                    onClick = {
-                        val type = agents.firstOrNull { it.type.wire == agent }?.type ?: defaultAgent
-                        sending = true
-                        error = null
-                        scope.launch {
-                            val outcome = onSubmit(field.text, type).await()
-                            sending = false
-                            if (outcome is AskOutcome.Created) onCreated(outcome.conversationId) else error = askOutcomeText(context, outcome)
-                        }
-                    },
+                    onClick = { onSubmit(field.text, agents.firstOrNull { it.type.wire == agent }?.type ?: defaultAgent) },
                 ) {
                     if (sending) {
                         CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = colors.textPrimary)

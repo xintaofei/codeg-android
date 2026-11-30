@@ -116,6 +116,11 @@ data class SessionDetailUiState(
     val askSupported: Boolean = false,
     /** This conversation's ask conversations, read when their list is opened. */
     val askList: AskListState = AskListState.Idle,
+    /** The open edit sheet and the edit it waits on — here, not in the sheet, so a rotation
+     *  finds the same edit still on its way instead of offering a second one. */
+    val editDraft: EditDraft? = null,
+    /** The open Ask composer and the ask it waits on, for the same reason. */
+    val askDraft: AskDraft? = null,
     /** The open folders this conversation may move to; null while they load. */
     val moveTargets: List<FolderDetail>? = null,
     /** Whether the server has the outline route (its windowed detail says how many user turns
@@ -271,6 +276,44 @@ sealed interface OutlineState {
     data object Loading : OutlineState
     data class Ready(val outline: app.codeg.android.core.model.ConversationOutline) : OutlineState
     data object Failed : OutlineState
+}
+
+/**
+ * An edit of one sent message, bound to that message's agent id ([agentMessageId]) — not to its
+ * position: after the edit lands, the replacement takes the same `turn-N` slot, and an edit
+ * aimed at the slot would rewind the replacement and run it twice.
+ */
+data class EditDraft(
+    val turnId: String,
+    val agentMessageId: String,
+    val initialText: String,
+    val images: Int,
+    val sending: Boolean = false,
+    /** How the last try ended, when it didn't go through. */
+    val outcome: EditOutcome? = null,
+) {
+    /** The draft with its edit on its way — or null while one already is: never two. */
+    fun startSubmit(): EditDraft? = if (sending) null else copy(sending = true, outcome = null)
+
+    /** [outcome] came back for this draft: gone once it went through, kept with why otherwise. */
+    fun settle(outcome: EditOutcome): EditDraft? = if (outcome is EditOutcome.Sent) null else copy(sending = false, outcome = outcome)
+}
+
+/** The Ask composer: what it opened with, and the ask on its way. */
+data class AskDraft(
+    val initialText: String,
+    val defaultAgent: AgentType,
+    val sending: Boolean = false,
+    /** How the last try ended, when it didn't make the row. */
+    val outcome: AskOutcome? = null,
+    /** The row the ask made: the screen opens it once, then [SessionDetailViewModel.consumeAskCreated]. */
+    val created: Int? = null,
+) {
+    /** The draft with its ask on its way — or null while one is, or once it made its row. */
+    fun startSubmit(): AskDraft? = if (sending || created != null) null else copy(sending = true, outcome = null)
+
+    fun settle(outcome: AskOutcome): AskDraft =
+        if (outcome is AskOutcome.Created) copy(sending = false, created = outcome.conversationId) else copy(sending = false, outcome = outcome)
 }
 
 /** The ask conversations under this one, as last read. */

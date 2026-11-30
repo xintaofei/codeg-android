@@ -273,4 +273,62 @@ class EditResendTest {
     }
 
     // endregion
+
+    // region Review fixes: an edit is bound to the message, not to its slot
+
+    @Test
+    fun `a retry after a lost answer finds the original gone, not the replacement in its slot`() {
+        // The edit of u1 (agent id agent-u1) landed but its answer was lost; the reload shows the
+        // replacement in the same `turn-N` slot with the agent's new id for it.
+        val reloaded = listOf(user("u0"), reply("a0"), user("u1", text = "edited", agentId = "agent-new"), reply("a1'"))
+        assertNull(EditResend.findByAgentId(reloaded, emptyList(), "agent-u1"))
+        // Aimed at the slot, the retry would have rewound the replacement and run it twice.
+        assertEquals("agent-new", reloaded[2].agentMessageId)
+        // The original, where it still stands, is found by its id wherever it sits.
+        assertEquals("u1", EditResend.findByAgentId(transcript, emptyList(), "agent-u1")?.id)
+        assertEquals("p1", EditResend.findByAgentId(emptyList(), listOf(user("p1", agentId = "x")), "x")?.id)
+        // A reply's agent id is never a user message's.
+        assertNull(EditResend.findByAgentId(listOf(reply("a9", agentId = "msg_1")), emptyList(), "msg_1"))
+    }
+
+    @Test
+    fun `the server's echo of the edit proves it landed, whatever the answer said`() {
+        val echo = EditEcho()
+        echo.expect("m1", "agent-u1")
+        assertNull(echo.onUserMessage("someone-else"))
+        assertFalse(echo.landed("m1"))
+        assertEquals("agent-u1", echo.onUserMessage("m1"))
+        assertTrue(echo.landed("m1"))
+        // Once is enough.
+        assertNull(echo.onUserMessage("m1"))
+    }
+
+    @Test
+    fun `an edit refused for certain waits for no echo`() {
+        val echo = EditEcho()
+        echo.expect("m1", "agent-u1")
+        echo.forget("m1")
+        assertNull(echo.onUserMessage("m1"))
+        assertFalse(echo.landed("m1"))
+        // Forgetting another edit's id leaves this one waited for.
+        echo.expect("m2", "agent-u2")
+        echo.forget("m1")
+        assertEquals("agent-u2", echo.onUserMessage("m2"))
+    }
+
+    @Test
+    fun `one edit at a time, across a recreated sheet`() {
+        val draft = EditDraft("u1", "agent-u1", "q", images = 0)
+        val sending = draft.startSubmit()!!
+        assertTrue(sending.sending)
+        // A second tap — or the sheet a rotation recreated — finds it on its way.
+        assertNull(sending.startSubmit())
+        assertNull(sending.settle(EditOutcome.Sent))
+        val failed = sending.settle(EditOutcome.Busy)!!
+        assertFalse(failed.sending)
+        assertEquals(EditOutcome.Busy, failed.outcome)
+        assertTrue(failed.startSubmit()!!.outcome == null)
+    }
+
+    // endregion
 }

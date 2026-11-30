@@ -23,7 +23,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -36,35 +35,36 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.codeg.android.R
 import app.codeg.android.core.designsystem.theme.CodegTheme
-import app.codeg.android.core.model.MessageTurn
-import kotlinx.coroutines.Deferred
-import kotlinx.coroutines.launch
 
 /**
  * Edit a sent message and send it again in its place (desktop's inline editor; a sheet here, for
  * the phone's keyboard). Only the text is edited: the message's images go again with it. The
  * sheet stays open, with what was typed, until the edit goes through — a refusal, a busy agent
  * or a failure is said here and nothing is lost.
+ *
+ * The edit on its way ([EditDraft.sending]) and how it ended are the ViewModel's: a rotation
+ * shows the same edit still going, with no second Send to tap.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun EditMessageSheet(
-    turn: MessageTurn,
-    onSubmit: (String) -> Deferred<EditOutcome>,
+    draft: EditDraft,
+    onSubmit: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val colors = CodegTheme.colors
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var text by rememberSaveable(turn.id) { mutableStateOf(EditResend.editableText(turn)) }
-    var sending by remember { mutableStateOf(false) }
-    var error by remember(turn.id) { mutableStateOf<String?>(null) }
+    var text by rememberSaveable(draft.agentMessageId) { mutableStateOf(draft.initialText) }
+    val sending = draft.sending
+    // Shown until the text is touched again.
+    var dismissedError by remember(draft.outcome) { mutableStateOf(false) }
+    val error = draft.outcome?.takeIf { !dismissedError }?.let { editOutcomeText(context, it) }
     // While the edit is out the sheet can't be swiped away: its answer decides whether it closes.
     val sheetState = rememberModalBottomSheetState(
         skipPartiallyExpanded = true,
         confirmValueChange = { it != SheetValue.Hidden || !sending },
     )
-    val images = EditResend.imageCount(turn)
+    val images = draft.images
     ModalBottomSheet(
         onDismissRequest = { if (!sending) onDismiss() },
         sheetState = sheetState,
@@ -82,7 +82,7 @@ fun EditMessageSheet(
             Text(stringResource(R.string.edit_message_hint), fontSize = 13.sp, color = colors.textSecondary)
             OutlinedTextField(
                 value = text,
-                onValueChange = { text = it; error = null },
+                onValueChange = { text = it; dismissedError = true },
                 enabled = !sending,
                 minLines = 3,
                 maxLines = 10,
@@ -100,15 +100,7 @@ fun EditMessageSheet(
                 Button(
                     enabled = text.isNotBlank() && !sending,
                     colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
-                    onClick = {
-                        sending = true
-                        error = null
-                        scope.launch {
-                            val outcome = onSubmit(text).await()
-                            sending = false
-                            if (outcome is EditOutcome.Sent) onDismiss() else error = editOutcomeText(context, outcome)
-                        }
-                    },
+                    onClick = { onSubmit(text) },
                 ) {
                     if (sending) {
                         CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = colors.textPrimary)
