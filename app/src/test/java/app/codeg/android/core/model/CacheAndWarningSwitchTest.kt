@@ -144,4 +144,35 @@ class CacheAndWarningSwitchTest {
         assertTrue(Regex("\\[features\\]").findAll(out).count() <= 1)
         assertEquals("https://new", AgentToml.extractCodexToml(out).providerBaseUrls["codeg"])
     }
+
+    @Test
+    fun `an ordinary save never edits a multi-line string's content, nor cuts its closing delimiter`() {
+        // A provider with no real `base_url`: its multi-line `name` holds one as text, the
+        // second shape on the line that closes the string.
+        for (name in listOf(
+            "name = \"\"\"\nexample: base_url = \"https://ex\"\n[model_providers.fake]\n\"\"\"",
+            "name = \"\"\"\nexample\nbase_url = \"https://ex\" \"\"\"",
+            "name = \'\'\'\nbase_url = \"https://ex\"\n\'\'\'",
+        )) {
+            val text = "model = \"a\"\nmodel_provider = \"mine\"\n\n[model_providers.mine]\n$name\nwire_api = \"responses\"\n"
+            val draft = AgentDraft(model = "a", apiBaseUrl = "", codexConfigTomlText = text).reapplied(AgentType.CODEX)
+            val out = draft.codexConfigTomlText
+            // The string survives whole, so the file still parses: every quote opened is closed.
+            assertTrue(out, name in out)
+            assertEquals(out, 0, Regex("\"\"\"").findAll(out).count() % 2)
+            assertEquals(out, 0, Regex("\'\'\'").findAll(out).count() % 2)
+            assertEquals("", AgentToml.extractCodexToml(out).providerBaseUrls["mine"].orEmpty())
+            // A real base_url is then added after it, not inside it.
+            val withUrl = AgentDraft(model = "a", apiBaseUrl = "https://real", codexConfigTomlText = text).reapplied(AgentType.CODEX).codexConfigTomlText
+            assertTrue(withUrl, name in withUrl)
+            assertEquals("https://real", AgentToml.extractCodexToml(withUrl).providerBaseUrls["mine"])
+        }
+    }
+
+    @Test
+    fun `a multi-line value replaced by a writer goes whole`() {
+        val text = "[features]\nskills = \"\"\"\nnot = 1\n\"\"\"\nother = true\n"
+        val out = AgentToml.upsertSectionBool(text, "features", "skills", true)
+        assertEquals("[features]\nskills = true\nother = true", out)
+    }
 }

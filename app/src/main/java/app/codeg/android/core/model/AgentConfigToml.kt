@@ -417,6 +417,28 @@ object AgentToml {
         return -1
     }
 
+    /** The first line in `[from, until)` assigning [key] — never a line of a multi-line
+     *  string's content (`base_url = …` written inside a `"""` value is text, not a key). */
+    private fun assignmentIndex(lines: List<String>, from: Int, until: Int, key: String): Int {
+        val inString = linesInsideMultilineString(lines)
+        for (i in from until until) if (!inString[i] && parseAssignmentKey(lines[i]) == key) return i
+        return -1
+    }
+
+    /**
+     * Replace (or, with [lineText] null, delete) the assignment starting at [idx] together with
+     * the rest of its value: a multi-line string opened on that line runs on to its closing
+     * delimiter, and leaving those lines behind — or deleting a line that holds the closer —
+     * would leave an unterminated string.
+     */
+    private fun replaceAssignment(lines: MutableList<String>, idx: Int, lineText: String?) {
+        val inString = linesInsideMultilineString(lines)
+        var end = idx + 1
+        while (end < lines.size && inString[end]) end++
+        repeat(end - idx) { lines.removeAt(idx) }
+        if (lineText != null) lines.add(idx, lineText)
+    }
+
     private fun preferredRootInsertion(lines: List<String>, key: String): Int {
         if (key == "model") {
             val p = rootAssignmentIndex(lines, "model_provider")
@@ -436,11 +458,11 @@ object AgentToml {
         val idx = rootAssignmentIndex(ls, key)
         val next = value.trim()
         if (next.isEmpty()) {
-            if (idx >= 0) ls.removeAt(idx)
+            if (idx >= 0) replaceAssignment(ls, idx, null)
             return join(ls)
         }
         val lineText = "$key = ${jsonQuote(value)}"
-        if (idx >= 0) ls[idx] = lineText
+        if (idx >= 0) replaceAssignment(ls, idx, lineText)
         else ls.add(maxOf(0, preferredRootInsertion(ls, key)), lineText)
         return join(ls)
     }
@@ -457,11 +479,11 @@ object AgentToml {
         val ls = lines(tomlText).toMutableList()
         val idx = rootAssignmentIndex(ls, key)
         if (value == null) {
-            if (idx >= 0) ls.removeAt(idx)
+            if (idx >= 0) replaceAssignment(ls, idx, null)
             return join(ls)
         }
         val lineText = "$key = ${if (value) "true" else "false"}"
-        if (idx >= 0) ls[idx] = lineText else ls.add(0, lineText)
+        if (idx >= 0) replaceAssignment(ls, idx, lineText) else ls.add(0, lineText)
         return join(ls)
     }
 
@@ -476,13 +498,13 @@ object AgentToml {
         val ls = tomlText.split(Regex("\r?\n")).toMutableList()
         val idx = rootAssignmentIndex(ls, key)
         if (value == null) {
-            if (idx >= 0) ls.removeAt(idx)
+            if (idx >= 0) replaceAssignment(ls, idx, null)
             return ls.joinToString(eol)
         }
         val lineText = "$key = ${if (value) "true" else "false"}"
         if (idx >= 0) {
             if (parseBooleanAssignment(ls[idx])?.second == value) return tomlText
-            ls[idx] = lineText
+            replaceAssignment(ls, idx, lineText)
         } else {
             var insertAt = rootEndIndex(ls)
             while (insertAt > 0 && ls[insertAt - 1].trim().isEmpty()) insertAt--
@@ -524,10 +546,9 @@ object AgentToml {
         val sec = sectionRange(ls, name)
         if (sec != null) {
             val (start, end) = sec
-            var assignIdx = -1
-            for (i in (start + 1) until end) if (parseAssignmentKey(ls[i]) == key) { assignIdx = i; break }
+            val assignIdx = assignmentIndex(ls, start + 1, end, key)
             if (value == null) {
-                if (assignIdx >= 0) ls.removeAt(assignIdx)
+                if (assignIdx >= 0) replaceAssignment(ls, assignIdx, null)
                 val refreshed = sectionRange(ls, name)
                 if (refreshed != null) {
                     val (rStart, rEnd) = refreshed
@@ -548,7 +569,7 @@ object AgentToml {
             }
             val lineText = "$key = ${if (value) "true" else "false"}"
             if (assignIdx >= 0) {
-                ls[assignIdx] = lineText
+                replaceAssignment(ls, assignIdx, lineText)
             } else {
                 var insertAt = end
                 var i = end - 1
@@ -577,10 +598,9 @@ object AgentToml {
         val sec = sectionRange(ls, name)
         if (sec != null) {
             val (start, end) = sec
-            var assignIdx = -1
-            for (i in (start + 1) until end) if (parseAssignmentKey(ls[i]) == key) { assignIdx = i; break }
+            val assignIdx = assignmentIndex(ls, start + 1, end, key)
             if (value == null) {
-                if (assignIdx >= 0) ls.removeAt(assignIdx)
+                if (assignIdx >= 0) replaceAssignment(ls, assignIdx, null)
                 val refreshed = sectionRange(ls, name)
                 if (refreshed != null) {
                     val (rStart, rEnd) = refreshed
@@ -601,7 +621,7 @@ object AgentToml {
             }
             val lineText = "$key = ${jsonQuote(value)}"
             if (assignIdx >= 0) {
-                ls[assignIdx] = lineText
+                replaceAssignment(ls, assignIdx, lineText)
             } else {
                 var insertAt = end
                 var i = end - 1
@@ -644,17 +664,13 @@ object AgentToml {
         val sec = providerSectionRange(ls, prov)
         if (sec != null) {
             val (start, end) = sec
-            var baseIdx = -1
-            for (i in (start + 1) until end) {
-                val a = parseStringAssignment(ls[i])
-                if (a != null && a.first == "base_url") { baseIdx = i; break }
-            }
+            val baseIdx = assignmentIndex(ls, start + 1, end, "base_url")
             if (next.isEmpty()) {
-                if (baseIdx >= 0) ls.removeAt(baseIdx)
+                if (baseIdx >= 0) replaceAssignment(ls, baseIdx, null)
                 return join(ls)
             }
             val lineText = "base_url = ${jsonQuote(next)}"
-            if (baseIdx >= 0) ls[baseIdx] = lineText else ls.add(end, lineText)
+            if (baseIdx >= 0) replaceAssignment(ls, baseIdx, lineText) else ls.add(end, lineText)
             return join(ls)
         }
         if (next.isEmpty()) return tomlText.trim()
@@ -670,10 +686,9 @@ object AgentToml {
         val sec = providerSectionRange(ls, prov)
         if (sec != null) {
             val (start, end) = sec
-            var fieldIdx = -1
-            for (i in (start + 1) until end) if (parseAssignmentKey(ls[i]) == key) { fieldIdx = i; break }
+            val fieldIdx = assignmentIndex(ls, start + 1, end, key)
             if (fieldIdx >= 0) {
-                ls[fieldIdx] = lineText
+                replaceAssignment(ls, fieldIdx, lineText)
             } else {
                 var insertAt = end
                 while (insertAt > start + 1 && ls[insertAt - 1].trim().isEmpty()) insertAt--
