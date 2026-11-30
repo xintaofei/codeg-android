@@ -906,6 +906,17 @@
     <!-- Detail · advanced raw editor -->
     <string name="agents_custom_note">此 agent 在 codeg 桌面端注册。这里可以启用或停用它；启动命令、版本和图标都在桌面端管理。</string>
     <string name="agents_desktop_managed_note">此 agent 的设置在 codeg 桌面端管理。这里可以启用或停用它。</string>
+    <string name="agents_changed_elsewhere_title">已在别处修改</string>
+    <string name="agents_changed_elsewhere_reload">重新加载</string>
+    <string name="agents_agy_google_changed_body">打开此页后，认证方式或其凭据已在别处修改。可以用这里显示的内容覆盖，或重新加载查看当前设置（你的修改会被丢弃）。</string>
+    <string name="agents_deepseek_pair_changed_body">打开此页后，API 密钥或端点已在别处修改。密钥与端点是配套的，会一起保存：可以用这里显示的内容覆盖，或重新加载查看当前设置（你的修改会被丢弃）。</string>
+    <string name="agents_deepseek_binding_needs_010">绑定模型供应商需要 deepseek-acp 0.10.0 或更高版本（使用 Anthropic Messages）；当前为 %1$s。已有的绑定仍可移除。</string>
+    <string name="agents_deepseek_base_url_hint_legacy">留空使用官方端点。deepseek-acp 0.10.0 之前使用 OpenAI Chat Completions，自定义端点须提供该接口。</string>
+    <string name="agents_deepseek_base_url_invalid_legacy">请填写完整的 http(s) 地址且不带查询参数，例如 https://api.deepseek.com</string>
+    <string name="agents_deepseek_routes_newer">当前已存：%1$s</string>
+    <string name="agents_deepseek_routes_none">无路由</string>
+    <string name="agents_deepseek_routes_take_newer">使用这些（丢弃我的修改）</string>
+    <string name="agents_deepseek_routes_keep_mine">用我的覆盖</string>
     <string name="agents_toggle_resave_hint">此智能体绑定的模型供应商已不再提供它保存的格式。请打开该智能体重新保存：详情页会显示它现在应使用的格式。</string>
     <string name="agents_toggle_open_agent">打开智能体</string>
     <string name="agents_panel_writes_paused">正在确认服务器版本——确认之前暂停保存。</string>
@@ -1036,7 +1047,7 @@
     <string name="agents_deepseek_routes_clear_confirm">移除全部提供方路由？之后会话只提供 DeepSeek 官方模型。</string>
     <string name="agents_deepseek_routes_save">保存提供方</string>
     <string name="agents_deepseek_routes_saved">模型提供方已保存。</string>
-    <string name="agents_deepseek_routes_changed">读取之后，已存的路由在别处被修改。下面已按新的内容显示；请检查你的修改后再保存。</string>
+    <string name="agents_deepseek_routes_changed">读取之后，已存的路由在别处被修改，因此没有保存。可以改用已存的路由，或用你的覆盖它们。</string>
     <string name="agents_advanced">高级</string>
     <string name="agents_advanced_override_hint">此处的修改在保存时会覆盖上方字段。</string>
 

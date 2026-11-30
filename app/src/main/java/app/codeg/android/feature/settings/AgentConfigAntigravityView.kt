@@ -180,8 +180,16 @@ private fun AntigravityPanelView(vm: AgentsViewModel) {
 
     if (st.bindingConflict) {
         BindingConflictDialog(
-            onOverwrite = { vm.antigravity.save(overwriteBinding = true) },
+            onOverwrite = { vm.antigravity.save(overwrite = true) },
             onDiscard = vm.antigravity::dismissConflict,
+        )
+    }
+    if (st.googleConflict) {
+        ChangedElsewhereDialog(
+            body = stringResource(R.string.agents_agy_google_changed_body),
+            onOverwrite = { vm.antigravity.save(overwrite = true) },
+            onReload = vm.antigravity::discardEdits,
+            onDismiss = vm.antigravity::dismissConflict,
         )
     }
 }
@@ -595,6 +603,20 @@ internal fun BindingConflictDialog(onOverwrite: () -> Unit, onDiscard: () -> Uni
         text = { Text(stringResource(R.string.agents_binding_changed_body), color = colors.textSecondary) },
         confirmButton = { TextButton(onClick = onOverwrite) { Text(stringResource(R.string.agents_binding_overwrite), color = colors.danger) } },
         dismissButton = { TextButton(onClick = onDiscard) { Text(stringResource(R.string.agents_binding_discard), color = colors.textSecondary) } },
+    )
+}
+
+/** Something edited here also changed elsewhere: overwrite with what is shown, or reload. */
+@Composable
+internal fun ChangedElsewhereDialog(body: String, onOverwrite: () -> Unit, onReload: () -> Unit, onDismiss: () -> Unit) {
+    val colors = CodegTheme.colors
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.bgElevated,
+        title = { Text(stringResource(R.string.agents_changed_elsewhere_title), color = colors.textPrimary) },
+        text = { Text(body, color = colors.textSecondary) },
+        confirmButton = { TextButton(onClick = onOverwrite) { Text(stringResource(R.string.agents_binding_overwrite), color = colors.danger) } },
+        dismissButton = { TextButton(onClick = onReload) { Text(stringResource(R.string.agents_changed_elsewhere_reload), color = colors.textSecondary) } },
     )
 }
 

@@ -76,14 +76,22 @@ class AgentsViewModel @Inject constructor(
     /** Ask `/health` again (the "retry" of an unconfirmed version). */
     fun retryServerVersion() = capabilities.retry()
 
+    /**
+     * Serializes every agent *write* (enable toggle + config save) so they cannot
+     * interleave — `acp_update_agent_env` replaces the whole env/provider payload,
+     * so an overlapping toggle and save must not clobber each other. Mirrors the
+     * iOS `opTail` serial chain.
+     */
+    private val opMutex = Mutex()
+
     /** The Antigravity panel (server ≥ 0.50.0), bound to one server session at a time. */
-    val antigravity = AntigravityPanel(viewModelScope, capabilities, repository::client) { load() }
+    val antigravity = AntigravityPanel(viewModelScope, capabilities, repository::client, onSaved = { load() }, writeLock = opMutex)
 
     /** Antigravity's browser-free sign-in and sign-out. */
     val antigravitySignIn = AntigravitySignIn(viewModelScope, capabilities, repository::client)
 
     /** The DeepSeek panel: endpoint and key, a provider binding, the provider routes. */
-    val deepseek = DeepSeekPanel(viewModelScope, capabilities, repository::client) { load() }
+    val deepseek = DeepSeekPanel(viewModelScope, capabilities, repository::client, onSaved = { load() }, writeLock = opMutex)
 
     /** A `system` agent's install status and upgrade (its output from the global channel). */
     val systemAgent = SystemAgentStatus(
@@ -115,13 +123,6 @@ class AgentsViewModel @Inject constructor(
 
     private var client: CodegClient? = null
 
-    /**
-     * Serializes every agent *write* (enable toggle + config save) so they cannot
-     * interleave — `acp_update_agent_env` replaces the whole env/provider payload,
-     * so an overlapping toggle and save must not clobber each other. Mirrors the
-     * iOS `opTail` serial chain.
-     */
-    private val opMutex = Mutex()
 
     /**
      * Bumped on every [openDetail]. Each async fill that targets the detail carries the

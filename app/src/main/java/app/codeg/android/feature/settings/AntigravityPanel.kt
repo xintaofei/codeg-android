@@ -31,6 +31,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /** The Antigravity panel's form: the Google side ([values]) and the model source. */
 data class AgyForm(
@@ -74,6 +76,9 @@ data class AgyPanelState(
     val saved: Boolean = false,
     /** The binding changed both here and elsewhere: ask before overwriting. */
     val bindingConflict: Boolean = false,
+    /** The Google method or credentials changed both here and elsewhere (a key rotated here
+     *  while the desktop switched the method): ask before overwriting with what is shown. */
+    val googleConflict: Boolean = false,
     val fetchingModels: Boolean = false,
     /** A model list fetched from the bound provider, for the levels editor's picker. */
     val fetchedModels: List<String>? = null,
@@ -130,10 +135,16 @@ data class AgyPanelState(
             form.bound && bindingTouched -> bindingEditable && provider != null && protocol != null
             // The stored binding goes back as it is; only the switches can have changed.
             form.bound -> true
-            // A Google block that is written is checked; an untouched one is the stored row's.
-            else -> !form.values.googleDiffers(baseline.values) || incomplete == null
+            // A Google block that is written — or brought back into force by an unbind — is
+            // checked; an untouched one under an unchanged source is the stored row's.
+            else -> (!form.values.googleDiffers(baseline.values) && !baseline.bound) || incomplete == null
         }
 }
+
+/** A save would put Google settings in force that cannot start a session (the rows as they are
+ *  now, with this panel's edits). Nothing was written. */
+class AgyIncompleteException(val reason: AntigravityIncomplete) :
+    IllegalStateException("The Google settings this save would use are incomplete: $reason")
 
 /** A bound save could not tell which provider it binds (it left the server's list). */
 class BoundProviderGoneException : IllegalStateException("The model provider is no longer on the server's list; pick it again.")
@@ -156,6 +167,9 @@ class AntigravityPanel(
     clientFor: (ServerConnection) -> CodegClient,
     /** A save went through: the agents list should be read again. */
     private val onSaved: () -> Unit = {},
+    /** The agents' write lock (the enable toggle's too): a save's re-read and its full-row write
+     *  never interleave with another agent write's. */
+    private val writeLock: Mutex = Mutex(),
 ) {
     private val sessions = PanelSessions(capabilities, clientFor)
     private var open = false
@@ -262,7 +276,14 @@ class AntigravityPanel(
 
     fun dismissFetched() = _state.update { it.copy(fetchedModels = null, fetchError = null) }
 
-    fun dismissConflict() = _state.update { it.copy(bindingConflict = false) }
+    fun dismissConflict() = _state.update { it.copy(bindingConflict = false, googleConflict = false) }
+
+    /** Drop the edits and show the row as it is now (the other answer to a conflict). */
+    fun discardEdits() {
+        val s = sessions.live() ?: return
+        _state.update { it.copy(form = it.baseline, bindingConflict = false, googleConflict = false, saveError = null) }
+        load(s)
+    }
 
     // endregion
 
@@ -298,56 +319,78 @@ class AntigravityPanel(
      * Save. The row is read again first; the env written is the latest row's with only what was
      * changed here applied over it; the binding is the latest row's unless it was changed here
      * (then this panel's — after asking, when it also changed elsewhere since the panel opened).
+     * Google settings changed here AND elsewhere are asked about the same way. [overwrite]
+     * answers either question: what is shown here is written over what changed elsewhere.
      */
-    fun save(overwriteBinding: Boolean = false) {
+    fun save(overwrite: Boolean = false) {
         val s = sessions.live() ?: return
         val st = _state.value
         val opened = st.row ?: return
         if (st.session != s.number || !st.canSave) return
         val submitted = st.form
-        apply(s) { it.copy(saving = true, saveError = null, saved = false, bindingConflict = false) }
+        apply(s) { it.copy(saving = true, saveError = null, saved = false, bindingConflict = false, googleConflict = false) }
         scope.launch {
             try {
-                val latest = s.client.latestRow(AgentType.ANTIGRAVITY)
-                // Editing the Google settings while unbound is an "unbound" intent too: had the
-                // desktop bound a provider meanwhile, they would silently not apply.
-                val touched = st.bindingTouched || (!submitted.bound && submitted.values.googleDiffers(st.baseline.values))
-                val latestBinding = ProviderBindingArgs.of(latest)
-                val binding: ProviderBindingArgs = when {
-                    !touched -> latestBinding
-                    latestBinding != ProviderBindingArgs.of(opened) && !overwriteBinding -> {
-                        apply(s) { it.copy(saving = false, bindingConflict = true) }
+                writeLock.withLock {
+                    val latest = s.client.latestRow(AgentType.ANTIGRAVITY)
+                    // Editing the Google settings while unbound is an "unbound" intent too: had the
+                    // desktop bound a provider meanwhile, they would silently not apply.
+                    val googleTouched = !submitted.bound && submitted.values.googleDiffers(st.baseline.values)
+                    val touched = st.bindingTouched || googleTouched
+                    val latestBinding = ProviderBindingArgs.of(latest)
+                    val binding: ProviderBindingArgs = when {
+                        !touched -> latestBinding
+                        latestBinding != ProviderBindingArgs.of(opened) && !overwrite -> {
+                            apply(s) { it.copy(saving = false, bindingConflict = true) }
+                            return@launch
+                        }
+                        !submitted.bound -> ProviderBindingArgs.NONE
+                        else -> {
+                            // The provider as the server lists it now.
+                            val providers = ProviderBinding.compatibleProviders(AgentType.ANTIGRAVITY, s.client.listModelProviders())
+                            val provider = providers.firstOrNull { it.id == (submitted.providerId ?: st.provider?.id) } ?: throw BoundProviderGoneException()
+                            val protocol = ProviderBinding.effectiveProtocol(AgentType.ANTIGRAVITY, provider, submitted.protocolChoice)
+                                ?: throw BoundProviderGoneException()
+                            val moved = provider.id != latest.modelProviderId
+                            ProviderBindingArgs(provider.id, protocol.wire, AntigravityLevels.bindingModelFor(latest.env, st.levelRows, moved))
+                        }
+                    }
+                    // The method and its credentials are one decision: a key rotated here while the
+                    // desktop switched the method would save "successfully" and use neither.
+                    val googleMovedElsewhere = AntigravityFormValues.of(latest.env).googleDiffers(AntigravityFormValues.of(opened.env))
+                    if (googleTouched && googleMovedElsewhere && !overwrite) {
+                        apply(s) { it.copy(saving = false, googleConflict = true) }
                         return@launch
                     }
-                    !submitted.bound -> ProviderBindingArgs.NONE
-                    else -> {
-                        // The provider as the server lists it now.
-                        val providers = ProviderBinding.compatibleProviders(AgentType.ANTIGRAVITY, s.client.listModelProviders())
-                        val provider = providers.firstOrNull { it.id == (submitted.providerId ?: st.provider?.id) } ?: throw BoundProviderGoneException()
-                        val protocol = ProviderBinding.effectiveProtocol(AgentType.ANTIGRAVITY, provider, submitted.protocolChoice)
-                            ?: throw BoundProviderGoneException()
-                        val moved = provider.id != latest.modelProviderId
-                        ProviderBindingArgs(provider.id, protocol.wire, AntigravityLevels.bindingModelFor(latest.env, st.levelRows, moved))
+                    val gateway = when {
+                        binding.providerId != null -> AntigravityGateway.BoundAtLaunch(
+                            keepStored = binding.providerId == latest.modelProviderId && binding.protocol == latest.modelProviderProtocol,
+                        )
+                        latest.modelProviderId != null -> AntigravityGateway.Clear
+                        else -> AntigravityGateway.Keep
                     }
-                }
-                val gateway = when {
-                    binding.providerId != null -> AntigravityGateway.BoundAtLaunch(
-                        keepStored = binding.providerId == latest.modelProviderId && binding.protocol == latest.modelProviderProtocol,
+                    val env = LinkedHashMap(
+                        AntigravityConfig.envForSave(
+                            latest.env, st.baseline.values, submitted.values, gateway,
+                            googleFromForm = googleTouched && googleMovedElsewhere,
+                        ),
                     )
-                    latest.modelProviderId != null -> AntigravityGateway.Clear
-                    else -> AntigravityGateway.Keep
-                }
-                val env = LinkedHashMap(AntigravityConfig.envForSave(latest.env, st.baseline.values, submitted.values, gateway))
-                // A default model the binding dropped leaves the env too (the server does the same).
-                if (binding.providerId != null && binding != latestBinding &&
-                    AntigravityLevels.parse(binding.model).default == null
-                ) {
-                    env.remove(AntigravityEnv.DEFAULT_MODEL)
-                }
-                val feature = if (binding != latestBinding) ServerFeature.ANTIGRAVITY_PROVIDER_BINDING else ServerFeature.ANTIGRAVITY_PANEL
-                capabilities.gatedWrite(feature, s.snapshot) {
-                    sessions.ensureLive(s)
-                    s.client.acpUpdateAgentEnv(AgentType.ANTIGRAVITY, latest.enabled, env, binding)
+                    // The Google settings this save puts in force — written here, or back in force
+                    // after an unbind — must be able to start a session.
+                    if (binding.providerId == null && (googleTouched || latest.modelProviderId != null)) {
+                        AntigravityConfig.incompleteReason(AntigravityFormValues.of(env))?.let { throw AgyIncompleteException(it) }
+                    }
+                    // A default model the binding dropped leaves the env too (the server does the same).
+                    if (binding.providerId != null && binding != latestBinding &&
+                        AntigravityLevels.parse(binding.model).default == null
+                    ) {
+                        env.remove(AntigravityEnv.DEFAULT_MODEL)
+                    }
+                    val feature = if (binding != latestBinding) ServerFeature.ANTIGRAVITY_PROVIDER_BINDING else ServerFeature.ANTIGRAVITY_PANEL
+                    capabilities.gatedWrite(feature, s.snapshot) {
+                        sessions.ensureLive(s)
+                        s.client.acpUpdateAgentEnv(AgentType.ANTIGRAVITY, latest.enabled, env, binding)
+                    }
                 }
                 onSaved()
                 val row = s.client.latestRow(AgentType.ANTIGRAVITY)
@@ -503,15 +546,22 @@ class AntigravitySignIn(
                 AntigravityLoginOutcome(signedIn = false, message = e.displayMessage(), retryable = true)
             }
             if (!stillOurs(s, mine)) return@launch
+            // A retryable answer that came back after the link ran out leaves nothing to retry:
+            // the server ended the attempt at expiry (its expiry check skipped a finish in flight).
+            val spent = !outcome.retryable || now() >= pending.expiresAtMillis
             _state.update {
                 it.copy(
                     finishing = false,
                     outcome = outcome,
                     // The code went out and the CLI consumed it: the link is spent.
-                    pending = if (outcome.retryable) it.pending else null,
+                    pending = if (spent) null else it.pending,
+                    expired = it.expired || (outcome.retryable && spent),
                 )
             }
-            if (!outcome.retryable) synchronized(lock) { pendingClient = null }
+            if (spent) {
+                synchronized(lock) { pendingClient = null }
+                if (outcome.retryable) cancelOnServer(s.client, pending.handle)
+            }
         }
     }
 

@@ -30,9 +30,12 @@ class AntigravitySignInTest {
     /** A link's lifetime, released by the test. */
     private val expiry = CompletableDeferred<Unit>()
 
+    /** The clock the sign-in reads. */
+    private var clock = 1_000L
+
     private inner class Harness(scope: TestScope, val conn: ServerConnection = panelConn()) {
         val caps = PanelCaps(scope, conn)
-        val signIn = AntigravitySignIn(scope.backgroundScope, caps.caps, server::clientFor, now = { 1_000L }, sleep = { expiry.await() })
+        val signIn = AntigravitySignIn(scope.backgroundScope, caps.caps, server::clientFor, now = { clock }, sleep = { expiry.await() })
     }
 
     private suspend fun Harness.ready(version: String = "0.50.1") {
@@ -193,5 +196,26 @@ class AntigravitySignInTest {
         h.signIn.signOut()
         val failed = h.signIn.state.first { it.signedOut == false }
         assertTrue(failed.signOutError != null)
+    }
+
+    @Test
+    fun `a retryable answer that comes back after the link expired clears the spent link`() = runTest {
+        server.answer("acp_antigravity_login_start", start)
+        server.answer("acp_antigravity_login_finish", """{"signedIn":false,"message":"Paste a single-line code","retryable":true}""")
+        server.answer("acp_antigravity_login_cancel", "null")
+        val gate = CompletableDeferred<Unit>()
+        server.gates["acp_antigravity_login_finish"] = gate
+        val h = Harness(this)
+        h.ready()
+        h.signIn.start()
+        h.signIn.state.first { it.pending != null }
+        h.signIn.finish("x")
+        settle(this)
+        // The link runs out while the finish is out.
+        clock += 301_000L
+        gate.complete(Unit)
+        val st = h.signIn.state.first { it.outcome != null }
+        assertNull(st.pending)
+        assertTrue(st.expired)
     }
 }

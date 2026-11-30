@@ -52,7 +52,7 @@ class AntigravityPanelTest {
     private inner class Harness(scope: TestScope, val conn: app.codeg.android.core.data.ServerConnection = panelConn()) {
         val caps = PanelCaps(scope, conn)
         val saved = mutableListOf<Unit>()
-        val panel = AntigravityPanel(scope.backgroundScope, caps.caps, server::clientFor) { saved += Unit }
+        val panel = AntigravityPanel(scope.backgroundScope, caps.caps, server::clientFor, onSaved = { saved += Unit })
     }
 
     private suspend fun Harness.openAt(version: String) {
@@ -228,7 +228,7 @@ class AntigravityPanelTest {
         h.panel.save()
         h.panel.state.first { it.bindingConflict }
         assertTrue(server.sentTo("acp_update_agent_env").isEmpty())
-        h.panel.save(overwriteBinding = true)
+        h.panel.save(overwrite = true)
         h.panel.state.first { it.saved }
         assertEquals(JsonPrimitive(7), lastEnvWrite()["modelProviderId"])
     }
@@ -287,6 +287,78 @@ class AntigravityPanelTest {
         assertFalse(h.panel.state.value.canSave)
         h.panel.editValues { it.copy(gcpLocation = "global") }
         assertTrue(h.panel.state.value.canSave)
+    }
+
+    // endregion
+
+    // region Review fixes
+
+    @Test
+    fun `a Gemini key rotated here while the desktop switched the method is asked about, not lost`() = runTest {
+        val opened = row(mapOf("AGY_AUTH_METHOD" to "gemini-api-key", "GEMINI_API_KEY" to "old"))
+        val latest = row(mapOf("AGY_AUTH_METHOD" to "oauth-personal"))
+        server.answer("acp_list_agents", opened, latest)
+        server.answer("list_model_providers", "[]")
+        server.answer("acp_update_agent_env", "0")
+        val h = Harness(this)
+        h.openAt("0.50.1")
+        h.panel.editValues { it.copy(geminiApiKey = "rotated") }
+        h.panel.save()
+        h.panel.state.first { it.googleConflict }
+        // Counterfactual: without the check the desktop's method wins and the key is dropped.
+        assertTrue(server.sentTo("acp_update_agent_env").isEmpty())
+        h.panel.save(overwrite = true)
+        h.panel.state.first { it.saved }
+        assertEquals(mapOf("AGY_AUTH_METHOD" to "gemini-api-key", "GEMINI_API_KEY" to "rotated"), lastEnvWrite().env())
+    }
+
+    @Test
+    fun `Google settings an unbind would put in force are checked, on screen and against the row now`() = runTest {
+        val gemini = mapOf("AGY_AUTH_METHOD" to "gemini-api-key", "GEMINI_API_KEY" to "g")
+        // The desktop cleared the key while the agent was bound.
+        server.answer("acp_list_agents", row(gemini, providerId = 7, protocol = "openai_chat"), row(mapOf("AGY_AUTH_METHOD" to "gemini-api-key"), providerId = 7, protocol = "openai_chat"))
+        server.answer("list_model_providers", "[$both]")
+        server.answer("acp_update_agent_env", "0")
+        val h = Harness(this)
+        h.openAt("0.50.1")
+        h.panel.edit { it.copy(bound = false) }
+        assertTrue(h.panel.state.value.canSave)
+        h.panel.save()
+        val failed = h.panel.state.first { it.saveError != null }
+        assertTrue(failed.saveError is AgyIncompleteException)
+        assertTrue(server.sentTo("acp_update_agent_env").isEmpty())
+
+        // On screen: an unbind to an incomplete stored method cannot be saved at all.
+        val b = Harness(this, panelConn(url = "https://b"))
+        server.answer("acp_list_agents", row(mapOf("AGY_AUTH_METHOD" to "gemini-api-key"), providerId = 7, protocol = "openai_chat"), baseUrl = "https://b")
+        server.answer("list_model_providers", "[$both]", baseUrl = "https://b")
+        b.openAt("0.50.1")
+        b.panel.edit { it.copy(bound = false) }
+        assertFalse(b.panel.state.value.canSave)
+    }
+
+    @Test
+    fun `a save waits for the agents' write lock before it re-reads the row`() = runTest {
+        server.answer("acp_list_agents", row())
+        server.answer("list_model_providers", "[]")
+        server.answer("acp_update_agent_env", "0")
+        val lock = kotlinx.coroutines.sync.Mutex()
+        val caps = PanelCaps(this, panelConn())
+        val panel = AntigravityPanel(backgroundScope, caps.caps, server::clientFor, writeLock = lock)
+        caps.health.answer(panelConn(), "0.50.1")
+        caps.caps.current.first { it.status is VersionStatus.Known }
+        panel.open()
+        panel.state.first { it.row != null && !it.loading }
+        panel.editValues { it.copy(sandbox = true) }
+        lock.lock()
+        panel.save()
+        repeat(20) { runCurrent(); Thread.sleep(5) }
+        // A toggle holding the lock: the save has not read the row yet, nor written.
+        assertEquals(1, server.sentTo("acp_list_agents").size)
+        assertTrue(server.sentTo("acp_update_agent_env").isEmpty())
+        lock.unlock()
+        panel.state.first { it.saved }
+        assertEquals(1, server.sentTo("acp_update_agent_env").size)
     }
 
     // endregion

@@ -67,7 +67,9 @@ internal fun AgentConfigDeepSeekView(vm: AgentsViewModel) {
     val paused = st.bindingTouched && caps.state(ServerFeature.MODEL_PROVIDER_V2) != CapabilityState.SUPPORTED
 
     FormSection(stringResource(R.string.agents_deepseek_title), footer = stringResource(R.string.agents_deepseek_description)) {
-        if (st.bindingEditable && (st.providers.isNotEmpty() || row.modelProviderId != null)) {
+        // A new binding needs deepseek-acp ≥ 0.10.0 (Anthropic Messages); an existing one can
+        // still be cleared on an older adapter.
+        if (st.bindingEditable && (row.modelProviderId != null || (st.providers.isNotEmpty() && st.agentSpeaksAnthropic))) {
             SelectField(
                 label = stringResource(R.string.agents_deepseek_source),
                 value = form.bound,
@@ -82,6 +84,9 @@ internal fun AgentConfigDeepSeekView(vm: AgentsViewModel) {
         } else if (row.modelProviderId != null) {
             NoteText(stringResource(R.string.agents_panel_provider_bound_desktop))
         }
+        if (st.bindingEditable && !st.agentSpeaksAnthropic) {
+            NoteText(stringResource(R.string.agents_deepseek_binding_needs_010, DeepSeekConfig.agentVersion(row) ?: "?"), color = CursorActionableAmber)
+        }
         if (form.bound) {
             if (st.bindingEditable) DeepSeekProviderFields(st, vm)
         } else {
@@ -91,8 +96,11 @@ internal fun AgentConfigDeepSeekView(vm: AgentsViewModel) {
                 placeholder = DeepSeekConfig.defaultBaseUrl(DeepSeekConfig.agentVersion(row)),
                 keyboardType = KeyboardType.Uri, mono = true,
             )
+            // Through 0.9.x the adapter speaks OpenAI Chat Completions: the endpoint must too.
+            val hint = if (st.agentSpeaksAnthropic) R.string.agents_deepseek_base_url_hint else R.string.agents_deepseek_base_url_hint_legacy
+            val invalid = if (st.agentSpeaksAnthropic) R.string.agents_deepseek_base_url_invalid else R.string.agents_deepseek_base_url_invalid_legacy
             NoteText(
-                stringResource(if (st.baseUrlValid) R.string.agents_deepseek_base_url_hint else R.string.agents_deepseek_base_url_invalid),
+                stringResource(if (st.baseUrlValid) hint else invalid),
                 color = if (st.baseUrlValid) colors.textTertiary else colors.danger,
             )
             SecretField(form.apiKey, { v -> vm.deepseek.edit { it.copy(apiKey = v) } }, stringResource(R.string.agents_deepseek_api_key))
@@ -111,7 +119,15 @@ internal fun AgentConfigDeepSeekView(vm: AgentsViewModel) {
     if (st.routesAvailable) DeepSeekRoutesSection(st, vm, routesPaused = caps.state(ServerFeature.DEEPSEEK_ROUTES) != CapabilityState.SUPPORTED)
 
     if (st.bindingConflict) {
-        BindingConflictDialog(onOverwrite = { vm.deepseek.save(overwriteBinding = true) }, onDiscard = vm.deepseek::dismissConflict)
+        BindingConflictDialog(onOverwrite = { vm.deepseek.save(overwrite = true) }, onDiscard = vm.deepseek::dismissConflict)
+    }
+    if (st.endpointConflict) {
+        ChangedElsewhereDialog(
+            body = stringResource(R.string.agents_deepseek_pair_changed_body),
+            onOverwrite = { vm.deepseek.save(overwrite = true) },
+            onReload = vm.deepseek::discardEdits,
+            onDismiss = vm.deepseek::dismissConflict,
+        )
     }
 }
 
@@ -158,7 +174,24 @@ private fun DeepSeekRoutesSection(st: DeepSeekPanelState, vm: AgentsViewModel, r
                     NoteText(stringResource(R.string.agents_deepseek_routes_invalid), color = CursorActionableAmber)
                     NoteText(it)
                 }
-                if (routes.changedElsewhere) NoteText(stringResource(R.string.agents_deepseek_routes_changed), color = CursorActionableAmber)
+                routes.conflict?.let { newer ->
+                    // The newer routes, shown before anything can be saved over them.
+                    NoteText(stringResource(R.string.agents_deepseek_routes_changed), color = CursorActionableAmber)
+                    NoteText(
+                        stringResource(
+                            R.string.agents_deepseek_routes_newer,
+                            newer.routes.joinToString(", ") { it.id }.ifEmpty { stringResource(R.string.agents_deepseek_routes_none) },
+                        ),
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(onClick = vm.deepseek::takeNewerRoutes, enabled = !routes.saving) {
+                            Text(stringResource(R.string.agents_deepseek_routes_take_newer), color = colors.accent)
+                        }
+                        TextButton(onClick = vm.deepseek::keepDraftOverNewer, enabled = !routes.saving && !routesPaused) {
+                            Text(stringResource(R.string.agents_deepseek_routes_keep_mine), color = colors.danger)
+                        }
+                    }
+                }
                 if (routes.draft.isEmpty()) NoteText(stringResource(R.string.agents_deepseek_routes_empty))
                 routes.draft.forEachIndexed { index, route ->
                     DeepSeekRouteRow(index, route, routes.draft, routes.issue, enabled = !routes.saving, vm)

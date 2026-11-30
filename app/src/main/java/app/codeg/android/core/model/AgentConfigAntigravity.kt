@@ -215,24 +215,29 @@ object AntigravityConfig {
      * value's spelling): a switch is written only when it was changed here, and the Google
      * method and credentials only when one of them was. A Google block that is written is
      * written whole, as the desktop does (a credential of another method never stays behind).
+     *
+     * [googleFromForm]: the Google block as the form has it, every field (the user chose to
+     * overwrite Google settings changed elsewhere since the panel opened).
      */
     fun envForSave(
         latest: Map<String, String>,
         baseline: AntigravityFormValues,
         form: AntigravityFormValues,
         gateway: AntigravityGateway,
+        googleFromForm: Boolean = false,
     ): Map<String, String> {
         val now = AntigravityFormValues.of(latest)
         fun <T> pick(get: AntigravityFormValues.() -> T): T = if (form.get() != baseline.get()) form.get() else now.get()
+        fun <T> google(get: AntigravityFormValues.() -> T): T = if (googleFromForm) form.get() else pick(get)
         val merged = AntigravityFormValues(
-            method = pick { method },
+            method = google { method },
             permissionMode = pick { permissionMode },
             sandbox = pick { sandbox },
             disableTelemetry = pick { disableTelemetry },
-            geminiApiKey = pick { geminiApiKey },
-            googleApiKey = pick { googleApiKey },
-            gcpProject = pick { gcpProject },
-            gcpLocation = pick { gcpLocation },
+            geminiApiKey = google { geminiApiKey },
+            googleApiKey = google { googleApiKey },
+            gcpProject = google { gcpProject },
+            gcpLocation = google { gcpLocation },
         )
         val out = LinkedHashMap(buildEnv(latest, merged, gateway))
         fun restore(key: String) {

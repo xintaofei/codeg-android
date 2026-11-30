@@ -914,6 +914,17 @@
     <!-- Detail · advanced raw editor -->
     <string name="agents_custom_note">This agent was registered in the codeg desktop app. You can enable or disable it here; its command, version and icon are managed there.</string>
     <string name="agents_desktop_managed_note">This agent\'s settings are managed in the codeg desktop app. You can enable or disable it here.</string>
+    <string name="agents_changed_elsewhere_title">Changed elsewhere</string>
+    <string name="agents_changed_elsewhere_reload">Reload</string>
+    <string name="agents_agy_google_changed_body">The authentication method or its credentials were changed elsewhere since you opened this page. Overwrite them with what is shown here, or reload to see the current ones (your edits are dropped).</string>
+    <string name="agents_deepseek_pair_changed_body">The API key or endpoint was changed elsewhere since you opened this page. A key belongs to its endpoint, so both are saved together: overwrite them with what is shown here, or reload to see the current ones (your edits are dropped).</string>
+    <string name="agents_deepseek_binding_needs_010">Binding a model provider needs deepseek-acp 0.10.0 or later, which speaks Anthropic Messages; this one is %1$s. An existing binding can still be removed.</string>
+    <string name="agents_deepseek_base_url_hint_legacy">Leave empty for the official endpoint. deepseek-acp before 0.10.0 speaks OpenAI Chat Completions, so a custom endpoint must serve that.</string>
+    <string name="agents_deepseek_base_url_invalid_legacy">Enter a full http(s) URL with no query string, for example https://api.deepseek.com</string>
+    <string name="agents_deepseek_routes_newer">Stored now: %1$s</string>
+    <string name="agents_deepseek_routes_none">no routes</string>
+    <string name="agents_deepseek_routes_take_newer">Use these (drop my edits)</string>
+    <string name="agents_deepseek_routes_keep_mine">Save mine over them</string>
     <string name="agents_toggle_resave_hint">The model provider bound to this agent no longer serves the format it stores. Open the agent and save it again: its page shows the format it would talk now.</string>
     <string name="agents_toggle_open_agent">Open agent</string>
     <string name="agents_panel_writes_paused">Confirming the server version — saving pauses until it answers.</string>
@@ -1044,7 +1055,7 @@
     <string name="agents_deepseek_routes_clear_confirm">Remove every provider route? Sessions then serve only the official DeepSeek models.</string>
     <string name="agents_deepseek_routes_save">Save providers</string>
     <string name="agents_deepseek_routes_saved">Model providers saved.</string>
-    <string name="agents_deepseek_routes_changed">The stored routes changed elsewhere since they were read. They are shown below as the new baseline; review your edits and save again.</string>
+    <string name="agents_deepseek_routes_changed">The stored routes changed elsewhere since they were read, so nothing was saved. Use the stored ones, or save yours over them.</string>
     <string name="agents_advanced">Advanced</string>
     <string name="agents_advanced_override_hint">Edits here override the fields above on save.</string>
 

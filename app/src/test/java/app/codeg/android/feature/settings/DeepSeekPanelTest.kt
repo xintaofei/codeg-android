@@ -9,6 +9,7 @@ import app.codeg.android.core.model.DeepSeekRoutes
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -123,7 +124,7 @@ class DeepSeekPanelTest {
     }
 
     @Test
-    fun `a typed endpoint is written over the latest row, the key as the desktop left it`() = runTest {
+    fun `an endpoint typed here while the desktop rotated the key is asked about, and saved as one pair`() = runTest {
         server.answer("acp_list_agents", row(mapOf("DEEPSEEK_API_KEY" to "k-old")), row(mapOf("DEEPSEEK_API_KEY" to "k-desktop", "DEEPSEEK_ACP_MODEL" to "m")))
         server.answer("list_model_providers", "[]")
         server.answer("acp_load_deepseek_provider_routes", routes)
@@ -132,10 +133,104 @@ class DeepSeekPanelTest {
         h.openAt("0.50.1")
         h.panel.edit { it.copy(baseUrl = "https://gw/anthropic/") }
         h.panel.save()
+        h.panel.state.first { it.endpointConflict }
+        // Counterfactual: merged field by field, the desktop's new key would go to this endpoint.
+        assertTrue(server.sentTo("acp_update_agent_env").isEmpty())
+        h.panel.save(overwrite = true)
         h.panel.state.first { it.saved }
         val body = lastEnvWrite()
-        assertEquals(mapOf("DEEPSEEK_API_KEY" to "k-desktop", "DEEPSEEK_ACP_MODEL" to "m", "DEEPSEEK_BASE_URL" to "https://gw/anthropic"), body.env())
+        assertEquals(mapOf("DEEPSEEK_API_KEY" to "k-old", "DEEPSEEK_ACP_MODEL" to "m", "DEEPSEEK_BASE_URL" to "https://gw/anthropic"), body.env())
         assertNull(body["modelProviderId"])
+    }
+
+    @Test
+    fun `an endpoint typed here is written over the latest row when only other keys moved`() = runTest {
+        server.answer("acp_list_agents", row(mapOf("DEEPSEEK_API_KEY" to "k")), row(mapOf("DEEPSEEK_API_KEY" to "k", "DEEPSEEK_ACP_MODEL" to "m")))
+        server.answer("list_model_providers", "[]")
+        server.answer("acp_load_deepseek_provider_routes", routes)
+        server.answer("acp_update_agent_env", "0")
+        val h = Harness(this)
+        h.openAt("0.50.1")
+        h.panel.edit { it.copy(baseUrl = "https://gw/anthropic") }
+        h.panel.save()
+        h.panel.state.first { it.saved }
+        assertEquals(mapOf("DEEPSEEK_API_KEY" to "k", "DEEPSEEK_ACP_MODEL" to "m", "DEEPSEEK_BASE_URL" to "https://gw/anthropic"), lastEnvWrite().env())
+    }
+
+    @Test
+    fun `reloading drops the edits for the pair as it is now`() = runTest {
+        server.answer("acp_list_agents", row(mapOf("DEEPSEEK_API_KEY" to "k-old")), row(mapOf("DEEPSEEK_API_KEY" to "k-desktop")))
+        server.answer("list_model_providers", "[]")
+        server.answer("acp_load_deepseek_provider_routes", routes)
+        val h = Harness(this)
+        h.openAt("0.50.1")
+        h.panel.edit { it.copy(baseUrl = "https://x") }
+        h.panel.save()
+        h.panel.state.first { it.endpointConflict }
+        h.panel.discardEdits()
+        val st = h.panel.state.first { it.form.apiKey == "k-desktop" }
+        assertEquals("", st.form.baseUrl)
+        assertFalse(st.dirty)
+    }
+
+    @Test
+    fun `a new binding needs deepseek-acp 0_10, an old binding can still be cleared`() = runTest {
+        server.answer("acp_list_agents", row(installed = "0.9.4"))
+        server.answer("list_model_providers", "[$provider]")
+        val h = Harness(this)
+        h.openAt("0.50.1")
+        assertFalse(h.panel.state.value.agentSpeaksAnthropic)
+        h.panel.edit { it.copy(bound = true, providerId = 3) }
+        assertFalse(h.panel.state.value.canSave)
+
+        val b = Harness(this, panelConn(url = "https://b"))
+        server.answer("acp_list_agents", row(providerId = 3, installed = "0.9.4"), baseUrl = "https://b")
+        server.answer("list_model_providers", "[$provider]", baseUrl = "https://b")
+        server.answer("acp_update_agent_env", "0", baseUrl = "https://b")
+        b.openAt("0.50.1")
+        b.panel.edit { it.copy(bound = false) }
+        assertTrue(b.panel.state.value.canSave)
+        b.panel.save()
+        b.panel.state.first { it.saved }
+        assertNull(lastEnvWrite()["modelProviderId"])
+    }
+
+    @Test
+    fun `a binding is refused when the row re-read shows an adapter older than 0_10`() = runTest {
+        server.answer("acp_list_agents", row(), row(installed = "0.9.4"))
+        server.answer("list_model_providers", "[$provider]")
+        server.answer("acp_load_deepseek_provider_routes", routes)
+        val h = Harness(this)
+        h.openAt("0.50.1")
+        h.panel.edit { it.copy(bound = true, providerId = 3) }
+        h.panel.save()
+        val st = h.panel.state.first { it.saveError != null }
+        assertTrue(st.saveError is DeepSeekAdapterTooOldException)
+        assertTrue(server.sentTo("acp_update_agent_env").isEmpty())
+    }
+
+    @Test
+    fun `a save waits for the agents' write lock before it re-reads the row`() = runTest {
+        server.answer("acp_list_agents", row())
+        server.answer("list_model_providers", "[]")
+        server.answer("acp_load_deepseek_provider_routes", routes)
+        server.answer("acp_update_agent_env", "0")
+        val lock = kotlinx.coroutines.sync.Mutex()
+        val caps = PanelCaps(this, panelConn())
+        val panel = DeepSeekPanel(backgroundScope, caps.caps, server::clientFor, writeLock = lock)
+        caps.health.answer(panelConn(), "0.50.1")
+        caps.caps.current.first { it.status is VersionStatus.Known }
+        panel.open()
+        panel.state.first { it.row != null && !it.loading }
+        panel.edit { it.copy(apiKey = "k") }
+        lock.lock()
+        panel.save()
+        repeat(20) { runCurrent(); Thread.sleep(5) }
+        assertEquals(1, server.sentTo("acp_list_agents").size)
+        assertTrue(server.sentTo("acp_update_agent_env").isEmpty())
+        lock.unlock()
+        panel.state.first { it.saved }
+        assertEquals(1, server.sentTo("acp_update_agent_env").size)
     }
 
     @Test
@@ -245,9 +340,41 @@ class DeepSeekPanelTest {
         h.panel.saveRoutes()
         val st = h.panel.state.first { it.routes.changedElsewhere }
         assertTrue(server.sentTo("acp_update_deepseek_provider_routes").isEmpty())
-        // The newer routes are the baseline now; the draft is kept for review.
-        assertEquals("openrouter", st.routes.loaded!!.routes.single().id)
+        // The newer routes are shown beside the draft; its baseline is still the one it was made on.
+        assertEquals("openrouter", st.routes.conflict!!.routes.single().id)
+        assertEquals("opencode-go", st.routes.loaded!!.routes.single().id)
         assertEquals(listOf("opencode-go", "anthropic"), st.routes.draft.map { it.id })
+        // Counterfactual: a second Save would have dropped the desktop's route.
+        assertFalse(st.routes.canSave)
+        h.panel.saveRoutes()
+        kotlinx.coroutines.yield()
+        assertTrue(server.sentTo("acp_update_deepseek_provider_routes").isEmpty())
+        // Seen and kept: the newer routes become the baseline and the draft is saved over them.
+        h.panel.keepDraftOverNewer()
+        h.panel.state.first { it.routes.saved }
+        assertEquals(
+            """{"routes":[{"id":"opencode-go","apiKeyEnv":"OPENCODE_API_KEY"},{"id":"anthropic"}]}""",
+            server.sentTo("acp_update_deepseek_provider_routes").single().body,
+        )
+    }
+
+    @Test
+    fun `taking the newer routes drops the draft for them`() = runTest {
+        val moved = routes.replace("opencode-go", "openrouter")
+        server.answer("acp_list_agents", row())
+        server.answer("list_model_providers", "[]")
+        server.answer("acp_load_deepseek_provider_routes", routes, moved)
+        val h = Harness(this)
+        h.openAt("0.50.1")
+        h.panel.state.first { it.routes.loaded != null }
+        h.panel.editRoutes { it + DeepSeekProviderRoute("anthropic") }
+        h.panel.saveRoutes()
+        h.panel.state.first { it.routes.changedElsewhere }
+        h.panel.takeNewerRoutes()
+        val st = h.panel.state.value.routes
+        assertNull(st.conflict)
+        assertEquals(listOf("openrouter"), st.draft.map { it.id })
+        assertFalse(st.changed)
     }
 
     @Test
