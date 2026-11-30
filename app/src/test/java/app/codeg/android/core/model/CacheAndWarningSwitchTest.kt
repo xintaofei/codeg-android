@@ -108,4 +108,23 @@ class CacheAndWarningSwitchTest {
             .reapplied(AgentType.CODEX)
         assertFalse(key in off.codexConfigTomlText)
     }
+
+    @Test
+    fun `a header with a trailing comment ends the root table, for writing and for reading`() {
+        val text = "model = \"a\"\n\n[profiles.work] # local\nmodel = \"w\"\n"
+        val on = AgentToml.patchRootBoolLine(text, key, true)
+        // Counterfactual: without seeing the header, the key landed inside the profile.
+        assertEquals("model = \"a\"\n$key = true\n\n[profiles.work] # local\nmodel = \"w\"\n", on)
+        assertEquals("a", AgentToml.extractCodexToml(text).model)
+        assertFalse(AgentToml.codexSuppressUnstableWarning("[profiles.work] # local\n$key = true"))
+    }
+
+    @Test
+    fun `a multi-line string's content is neither a header nor a key`() {
+        val text = "developer_instructions = \"\"\"\n[not.a.header]\n$key = true\n\"\"\"\nmodel = \"a\"\n"
+        assertFalse(AgentToml.codexSuppressUnstableWarning(text))
+        val on = AgentToml.patchRootBoolLine(text, key, true)
+        assertTrue(on.endsWith("model = \"a\"\n$key = true\n"))
+        assertTrue(on.contains("[not.a.header]\n$key = true\n\"\"\""))
+    }
 }

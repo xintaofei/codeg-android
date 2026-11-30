@@ -159,7 +159,9 @@ class DetailSaveBindingTest {
         // The switch is flipped on its own: no re-bake of the draft's config.toml.
         val state = AgentDetailState(AgentType.CODEX, opened, draft = draft.copy(codexSuppressWarning = true), original = draft)
         // Meanwhile the desktop added a profile; CRLF endings on disk.
-        val latest = "model = \"a\"\r\ndisable_response_storage = true\r\n\r\n[profiles.review]\r\nmodel = \"b\"\r\n[profiles.fast]\r\nmodel = \"c\"\r\n"
+        // `disable_response_storage = false` is the user's (codex dropped the setting; the desktop
+        // keeps it, and its absence, as it is). The profile header carries a comment.
+        val latest = "model = \"a\"\r\ndisable_response_storage = false\r\n\r\n[profiles.review] # mine\r\nmodel = \"b\"\r\n[profiles.fast]\r\nmodel = \"c\"\r\n"
         val c = client(mapOf("acp_list_agents" to "[" + CodegJson.request.encodeToString(
             kotlinx.serialization.json.JsonObject.serializer(),
             kotlinx.serialization.json.buildJsonObject {
@@ -171,7 +173,7 @@ class DetailSaveBindingTest {
         val toml = body("acp_update_agent_config")["codexConfigToml"]!!.jsonPrimitive.content
         // Exactly one line added, at the end of the root table; nothing else moved.
         assertEquals(
-            "model = \"a\"\r\ndisable_response_storage = true\r\nsuppress_unstable_features_warning = true\r\n\r\n[profiles.review]\r\nmodel = \"b\"\r\n[profiles.fast]\r\nmodel = \"c\"\r\n",
+            "model = \"a\"\r\ndisable_response_storage = false\r\nsuppress_unstable_features_warning = true\r\n\r\n[profiles.review] # mine\r\nmodel = \"b\"\r\n[profiles.fast]\r\nmodel = \"c\"\r\n",
             toml,
         )
     }
@@ -186,5 +188,18 @@ class DetailSaveBindingTest {
         val root = rebaked.substringBefore("[")
         assertTrue(root, "model = \"a\"" in root && "\"b\"" !in root)
         assertTrue("[profiles.review]\nmodel = \"b\"" in rebaked)
+    }
+
+    @Test
+    fun `a warning-only save to a file without disable_response_storage adds only the switch`() = runTest {
+        val opened = row("""{"agent_type":"codex","enabled":true,"env":{},"codex_config_toml":"model = \"a\"\n"}""")
+        val draft = AgentDraft.fromAgent(opened)
+        val state = AgentDetailState(AgentType.CODEX, opened, draft = draft.copy(codexSuppressWarning = true), original = draft)
+        val c = client(mapOf("acp_list_agents" to """[{"agent_type":"codex","enabled":true,"env":{},"codex_config_toml":"model = \"a\"\n"}]"""))
+        saveDetail(c, state, overwriteBinding = false, ::makeConfigBody)
+        assertEquals(
+            "model = \"a\"\nsuppress_unstable_features_warning = true\n",
+            body("acp_update_agent_config")["codexConfigToml"]!!.jsonPrimitive.content,
+        )
     }
 }

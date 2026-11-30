@@ -147,10 +147,15 @@ object AgentToml {
         // `model` was written back to the root by every patch (the desktop's fix, ported).
         var inRootTable = true
 
-        for (rawLine in lines(configTomlText)) {
-            val line = rawLine.trim()
-            if (line.isEmpty() || line.startsWith("#")) continue
-            if (line.startsWith("[")) inRootTable = false
+        val all = lines(configTomlText)
+        val inString = linesInsideMultilineString(all)
+        for ((index, rawLine) in all.withIndex()) {
+            val trimmed = rawLine.trim()
+            if (trimmed.isEmpty() || trimmed.startsWith("#") || inString[index]) continue
+            val header = isSectionHeader(rawLine)
+            if (header) inRootTable = false
+            // A header's trailing comment (`[features] # flags`) is no part of its name.
+            val line = if (header) trimmed.replace(Regex("\\]\\s*#.*$"), "]") else trimmed
 
             val section = capture("^\\[\\s*model_providers\\.([A-Za-z0-9_-]+)\\s*\\]$", line)
             if (section != null) {
@@ -316,16 +321,79 @@ object AgentToml {
 
     // region TOML root writers
 
+    /**
+     * Whether a line opens a new table — `[table]` or `[[array]]` — allowing the trailing comment
+     * TOML permits after a header (the desktop's `isTomlSectionHeader`). Matching `[x]` exactly
+     * made `[profiles.work] # local` invisible, so the lines below it read as root keys and a
+     * root write landed inside the profile.
+     */
+    internal fun isSectionHeader(rawLine: String): Boolean {
+        val line = rawLine.trim()
+        return line.startsWith("[") && matchesRe("^\\[.*\\]\\s*(?:#.*)?$", line)
+    }
+
+    /**
+     * For each line, whether it begins inside a multi-line string (`\"\"\"` or `\'\'\'` opened on
+     * an earlier line) and so is string content, not structure — the desktop's
+     * `tomlLinesInsideMultilineString`, a lexer of basic and literal strings and comments.
+     */
+    internal fun linesInsideMultilineString(lines: List<String>): BooleanArray {
+        val inside = BooleanArray(lines.size)
+        var open: String? = null
+        for ((index, line) in lines.withIndex()) {
+            inside[index] = open != null
+            var i = 0
+            while (i < line.length) {
+                val o = open
+                if (o != null) {
+                    if (o == "\"\"\"" && line[i] == '\\') { i += 2; continue }
+                    if (line.startsWith(o, i)) {
+                        var end = i + 3
+                        var extra = 0
+                        while (extra < 2 && end < line.length && line[end] == o[0]) { end += 1; extra += 1 }
+                        i = end
+                        open = null
+                        continue
+                    }
+                    i += 1
+                    continue
+                }
+                val ch = line[i]
+                if (ch == '#') break
+                if (line.startsWith("\"\"\"", i) || line.startsWith("'''", i)) {
+                    open = if (ch == '"') "\"\"\"" else "'''"
+                    i += 3
+                    continue
+                }
+                if (ch == '"') {
+                    i += 1
+                    while (i < line.length && line[i] != '"') i += if (line[i] == '\\') 2 else 1
+                    i += 1
+                    continue
+                }
+                if (ch == '\'') {
+                    val end = line.indexOf('\'', i + 1)
+                    i = if (end < 0) line.length else end + 1
+                    continue
+                }
+                i += 1
+            }
+        }
+        return inside
+    }
+
     private fun rootEndIndex(lines: List<String>): Int {
+        val inString = linesInsideMultilineString(lines)
         for ((i, l) in lines.withIndex()) {
-            if (matchesRe("^\\[.*\\]$", l.trim())) return i
+            if (!inString[i] && isSectionHeader(l)) return i
         }
         return lines.size
     }
 
     private fun rootAssignmentIndex(lines: List<String>, key: String): Int {
         val end = rootEndIndex(lines)
-        for (i in 0 until end) if (parseAssignmentKey(lines[i]) == key) return i
+        val inString = linesInsideMultilineString(lines)
+        for (i in 0 until end) if (!inString[i] && parseAssignmentKey(lines[i]) == key) return i
         return -1
     }
 

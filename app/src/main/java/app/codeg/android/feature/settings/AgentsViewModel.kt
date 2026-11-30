@@ -614,16 +614,17 @@ internal fun makeConfigBody(agentType: AgentType, draft: AgentDraft, original: A
  *
  * A save that changes nothing but the switch patches that one root line over the server's
  * LATEST file ([latest]) — every other line as it is now, a desktop edit since the panel opened
- * included; only `disable_response_storage = true` is added when missing, the invariant every
- * Codex save carries. Any other edit sends the panel's rebuilt text as before ([built]), with the
+ * included. Any other edit sends the panel's rebuilt text as before ([built]), with the
  * switch's line patched over it.
  */
 internal fun codexTomlForSave(state: AgentDetailState, latest: AcpAgentInfo, built: String?): String? {
     val warning = state.draft.codexSuppressWarning
     val warningOnly = warning != null && state.draft.copy(codexSuppressWarning = null) == state.original
     if (warningOnly) {
-        val fresh = AgentToml.patchRootBoolLine(latest.codexConfigToml ?: "", "disable_response_storage", true)
-        return AgentToml.patchRootBoolLine(fresh, AgentToml.CODEX_SUPPRESS_UNSTABLE_WARNING_KEY, if (warning == true) true else null)
+        // Only the switch's line: nothing else is added or changed — not even
+        // `disable_response_storage`, which codex no longer has and whose absence or value the
+        // desktop keeps as it is.
+        return AgentToml.patchRootBoolLine(latest.codexConfigToml ?: "", AgentToml.CODEX_SUPPRESS_UNSTABLE_WARNING_KEY, if (warning == true) true else null)
     }
     if (warning == null || built == null) return built
     return AgentToml.patchRootBoolLine(built, AgentToml.CODEX_SUPPRESS_UNSTABLE_WARNING_KEY, if (warning) true else null)
