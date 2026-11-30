@@ -421,4 +421,39 @@ class McpPageTest {
         until("the second stop") { (h.page.state.value.dialog?.flow?.problem as? McpInputProblem.Conflict)?.agents == listOf("codex") }
         assertTrue(applies().size == 1)
     }
+
+    @Test
+    fun `a reloaded editor keeps no overwrite approval from the draft it discarded`() = runTest {
+        fun kiroWith(fp: String) = McpFixtures.inventory.replace(
+            "{\"key\":\"remote\"",
+            "{\"key\":\"github\",\"definition\":{\"type\":\"stdio\",\"command\":\"$fp\"},\"extra\":{},\"enabled\":true,\"fingerprint\":\"$fp\",\"read_only\":false,\"reserved\":false,\"legacy\":false,\"problems\":[]},{\"key\":\"remote\"",
+        )
+        var inventory = McpFixtures.inventory
+        answers["$a mcp_inventory"] = mutableListOf({ HttpStatusCode.OK to inventory })
+        answer(a, "mcp_parse_snippet", npxSnippet)
+        answer(a, "mcp_apply", preflight())
+        versions[conn(a).identity] = "0.50.1"
+        val h = Harness(this, conn(a))
+        val st = loaded(h)
+        val opened = h.page.openEdit(st.generation, "github", "fpB")!!
+        suspend fun inventoryIs(fp: String) {
+            h.page.reload()
+            until("kiro at $fp") { h.page.state.value.model?.agent("kiro")?.inventory?.entries?.firstOrNull { it.key == "github" }?.fingerprint == fp }
+        }
+        // Kiro gains D1; the user approves writing over it.
+        inventory = kiroWith("fpD1"); inventoryIs("fpD1")
+        h.page.review(opened.id, McpDialogInput.Editor("github", "{}", listOf("codex", "kiro")))
+        until("the warning") { h.page.state.value.dialog?.flow?.problem is McpInputProblem.Conflict }
+        h.page.keepMine(opened.id)
+        // Kiro moves to D2; the user reloads the editor (a fresh start, on D2).
+        inventory = kiroWith("fpD2"); inventoryIs("fpD2")
+        assertTrue(h.page.reloadEditor(opened.id))
+        val reloaded = h.page.state.value.dialog!!
+        assertTrue(reloaded.accepted.isEmpty())
+        // Kiro goes back to D1: the old approval must not wave it through.
+        inventory = kiroWith("fpD1"); inventoryIs("fpD1")
+        h.page.review(reloaded.id, McpDialogInput.Editor("github", "{}", listOf("codex", "kiro")))
+        until("the second warning") { (h.page.state.value.dialog?.flow?.problem as? McpInputProblem.Conflict)?.agents == listOf("kiro") }
+        assertTrue(applies().isEmpty())
+    }
 }

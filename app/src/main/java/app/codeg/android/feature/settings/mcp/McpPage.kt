@@ -439,6 +439,8 @@ class McpPage(
             letter = if (server.groups.size > 1) group.letter else null,
             snapshot = snapshotOf(group),
             baseline = st.model,
+            // A fresh start: no overwrite approval given for the discarded draft carries over.
+            accepted = emptyMap(),
             flow = McpFlow(),
         )
         _state.update { if (it.dialog?.id == id) it.copy(dialog = next) else it }
