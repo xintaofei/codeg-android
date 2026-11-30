@@ -273,4 +273,29 @@ class CacheAndWarningSwitchTest {
         assertEquals(out2, "https://u", AgentToml.extractCodexToml(out2).providerBaseUrls["mine"])
         assertTrue(out2, "[model_providers.mine.http_headers]\nX-Team = \"t\"" in out2)
     }
+
+    @Test
+    fun `a key added after a multi-line array goes past the whole array`() {
+        val array = "model_providers.mine.auth.args = [\n  \"--a\", # a ] comment\n  [\"x\", \"]\"],\n  { k = \"[\" },\n  [\"b\", \"c\"]\n]"
+        for (tail in listOf("", "\n[model_providers.mine.http_headers]\nX-Team = \"t\"\n")) {
+            val text = "model = \"a\"\nmodel_provider = \"mine\"\nmodel_providers.mine.base_url = \"https://u\"\n$array\n$tail"
+            val out = AgentDraft(model = "a", apiBaseUrl = "https://u", codexSupportsWebsockets = false, codexConfigTomlText = text)
+                .reapplied(AgentType.CODEX).codexConfigTomlText
+            // Counterfactual: anchored on the array's first line, the key landed inside it.
+            assertTrue(out, "$array\nmodel_providers.mine.supports_websockets = false" in out)
+            assertTrue(out, out.lines().none { it.trim().startsWith("=") })
+            // The `["b", "c"]` element is no header: nothing was read from or written under it.
+            val read = AgentToml.extractCodexToml(out)
+            assertEquals(out, false, read.providerSupportsWebsockets["mine"])
+            assertEquals(out, "https://u", read.providerBaseUrls["mine"])
+            if (tail.isNotEmpty()) assertTrue(out, "[model_providers.mine.http_headers]\nX-Team = \"t\"" in out)
+        }
+    }
+
+    @Test
+    fun `a multi-line array value is replaced or deleted whole`() {
+        val text = "[features]\nskills = [\n  true,\n  [\"x\"]\n]\nother = true\n"
+        assertEquals("[features]\nskills = true\nother = true", AgentToml.upsertSectionBool(text, "features", "skills", true))
+        assertEquals("[features]\nother = true", AgentToml.upsertSectionBool(text, "features", "skills", null))
+    }
 }

@@ -467,15 +467,22 @@ object AgentToml {
     }
 
     /**
-     * For each line, whether it begins inside a multi-line string (`\"\"\"` or `\'\'\'` opened on
-     * an earlier line) and so is string content, not structure — the desktop's
-     * `tomlLinesInsideMultilineString`, a lexer of basic and literal strings and comments.
+     * For each line, whether it begins inside a value opened on an earlier line — a multi-line
+     * string (`\"\"\"` / `\'\'\'`) or an array or inline table spanning lines (nested ones, and
+     * strings and comments inside them, included) — and so is part of that value, not structure:
+     * `  ["a", "b"]` inside an array is no header, `x = 1` inside a string no key. Every scanner
+     * skips such lines, and a value's span runs on through them (an insertion after a key goes
+     * past its whole value). The desktop's `tomlLinesInsideMultilineString`, extended to arrays.
      */
     internal fun linesInsideMultilineString(lines: List<String>): BooleanArray {
         val inside = BooleanArray(lines.size)
         var open: String? = null
+        // Open `[` / `{` of a value (never of a header line).
+        var depth = 0
         for ((index, line) in lines.withIndex()) {
-            inside[index] = open != null
+            inside[index] = open != null || depth > 0
+            // A header at the top level: its brackets are no value's.
+            if (open == null && depth == 0 && isSectionHeader(line)) continue
             var i = 0
             while (i < line.length) {
                 val o = open
@@ -510,6 +517,8 @@ object AgentToml {
                     i = if (end < 0) line.length else end + 1
                     continue
                 }
+                if (ch == '[' || ch == '{') depth += 1
+                else if ((ch == ']' || ch == '}') && depth > 0) depth -= 1
                 i += 1
             }
         }
