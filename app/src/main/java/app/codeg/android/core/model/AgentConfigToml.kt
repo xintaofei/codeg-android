@@ -274,73 +274,48 @@ object AgentToml {
         var featureSkills = false
         var serviceTierFast = false
         val providerNames = LinkedHashSet<String>()
-        var currentProviderSection: String? = null
-        var inFeaturesSection = false
-        // Above the first section header: the root table. The same keys under
-        // `[profiles.<name>]` apply to that profile alone — read as the root's, a profile's
-        // `model` was written back to the root by every patch (the desktop's fix, ported).
-        var inRootTable = true
+        // Every key is resolved to its ABSOLUTE path — the header it sits under plus its own
+        // dotted path — so `[features]` + `skills`, root `features.skills` and
+        // `features."skills"` are one key, as are `[model_providers.x]` + `base_url`,
+        // `[model_providers]` + `x.base_url` and root `model_providers.x.base_url`. A root key
+        // (`model`) is only the root's: the same key under `[profiles.<name>]` is that profile's
+        // (the desktop's fix, ported). Keys under an `[[array]]` header match nothing here.
+        var header: List<String>? = emptyList()
 
         val all = lines(configTomlText)
         val inString = linesInsideMultilineString(all)
         for ((index, rawLine) in all.withIndex()) {
             val trimmed = rawLine.trim()
             if (trimmed.isEmpty() || trimmed.startsWith("#") || inString[index]) continue
-            val header = isSectionHeader(rawLine)
-            if (header) inRootTable = false
-            // The table a header opens, by key segments (`[model_providers."mine"] # x` included).
-            val table = if (header) sectionPath(rawLine) else null
-            if (table != null && table.size == 2 && table[0] == "model_providers") {
-                val section = table[1]
-                currentProviderSection = section
-                inFeaturesSection = false
-                if (section.trim().isNotEmpty()) providerNames.add(section.trim())
+            if (isSectionHeader(rawLine)) {
+                // The table a header opens, by key segments (`[model_providers."mine"] # x`
+                // included); an array header, or one this reader cannot read, opens nothing.
+                header = sectionPath(rawLine)
+                header?.let { h -> if (h.size == 2 && h[0] == "model_providers") providerNames.add(h[1].trim()) }
                 continue
             }
-            if (table == listOf("features")) {
-                inFeaturesSection = true; currentProviderSection = null; continue
-            }
-            if (header) {
-                currentProviderSection = null; inFeaturesSection = false; continue
-            }
-
-            val path = assignmentPath(rawLine) ?: continue
+            val base = header ?: continue
+            val path = assignmentPath(rawLine)?.let { base + it } ?: continue
             if (path.size >= 2 && path[0] == "model_providers") providerNames.add(path[1].trim())
+            val providerKey = if (path.size == 3 && path[0] == "model_providers") path[1] to path[2] else null
             // A string in any form, a multi-line one read to its end.
-            val assignment = stringAssignmentAt(all, index)?.second?.trim()
-            if (assignment != null) {
-                val value = assignment
-                if (inRootTable && path == listOf("model")) { model = value; continue }
-                if (inRootTable && path == listOf("model_provider")) { modelProvider = value; continue }
-                if (inRootTable && path == listOf("model_reasoning_effort")) { reasoning = CodexReasoningEffort.fromWire(value); continue }
-                if (currentProviderSection == null && !inFeaturesSection && path == listOf("service_tier")) {
-                    serviceTierFast = value.lowercase() == "fast"; continue
-                }
-                val sec = currentProviderSection
-                if (sec != null && path == listOf("base_url") && value.isNotEmpty()) {
-                    providerBaseUrls[sec] = value
-                    providerNames.add(sec.trim()); continue
-                }
-                if (path.size == 3 && path[0] == "model_providers" && path[2] == "base_url" && value.isNotEmpty()) {
-                    providerBaseUrls[path[1]] = value
-                    providerNames.add(path[1].trim())
+            val string = stringAssignmentAt(all, index)?.second?.trim()
+            if (string != null) {
+                when {
+                    path == listOf("model") -> model = string
+                    path == listOf("model_provider") -> modelProvider = string
+                    path == listOf("model_reasoning_effort") -> reasoning = CodexReasoningEffort.fromWire(string)
+                    path == listOf("service_tier") -> serviceTierFast = string.lowercase() == "fast"
+                    providerKey?.second == "base_url" && string.isNotEmpty() -> providerBaseUrls[providerKey.first] = string
                 }
                 continue
             }
-
             val boolean = booleanAssignment(rawLine)?.second ?: continue
-            val sec = currentProviderSection
-            if (sec != null && path == listOf("supports_websockets")) {
-                providerSupportsWs[sec] = boolean
-                providerNames.add(sec.trim()); continue
+            when {
+                providerKey?.second == "supports_websockets" -> providerSupportsWs[providerKey.first] = boolean
+                path == listOf("features", "responses_websockets_v2") -> featureWsV2 = boolean
+                path == listOf("features", "skills") -> featureSkills = boolean
             }
-            if (inFeaturesSection && path == listOf("responses_websockets_v2")) { featureWsV2 = boolean; continue }
-            if (inFeaturesSection && path == listOf("skills")) { featureSkills = boolean; continue }
-            if (path.size == 3 && path[0] == "model_providers" && path[2] == "supports_websockets") {
-                providerNames.add(path[1].trim()); providerSupportsWs[path[1]] = boolean; continue
-            }
-            if (path == listOf("features", "responses_websockets_v2")) { featureWsV2 = boolean; continue }
-            if (path == listOf("features", "skills")) { featureSkills = boolean; continue }
         }
 
         if (modelProvider.trim().isNotEmpty()) providerNames.add(modelProvider.trim())
@@ -676,12 +651,60 @@ object AgentToml {
 
     private fun sectionRange(lines: List<String>, name: String): Pair<Int, Int>? = tableRange(lines, name.split('.'))
 
+    /** An assignment with its line, the header it sits under, and its ABSOLUTE key path. */
+    private class AbsoluteAssignment(val index: Int, val header: List<String>, val path: List<String>)
+
+    /** Every assignment in [lines] with its absolute path (none under an `[[array]]` header, nor
+     *  inside a multi-line string). */
+    private fun absoluteAssignments(lines: List<String>): List<AbsoluteAssignment> {
+        val inString = linesInsideMultilineString(lines)
+        var header: List<String>? = emptyList()
+        val out = mutableListOf<AbsoluteAssignment>()
+        for ((i, l) in lines.withIndex()) {
+            if (inString[i]) continue
+            if (isSectionHeader(l)) { header = sectionPath(l); continue }
+            val h = header ?: continue
+            assignmentPath(l)?.let { out += AbsoluteAssignment(i, h, h + it) }
+        }
+        return out
+    }
+
+    private fun keyText(segments: List<String>): String = segments.joinToString(".") { keySegment(it) }
+
+    /**
+     * Set (or, with [valueText] null, delete) [table]`.`[key] when the table has no `[table]`
+     * header of its own but is defined otherwise — by dotted keys at the root
+     * (`features.skills = true`) or under a parent (`[model_providers]` + `x.base_url`): a
+     * `[table]` header then would redeclare it, which TOML (and codex) reject. The key is updated
+     * where it is, or added beside the table's other dotted keys, in the same spelling's form.
+     * Returns false — the caller's own table logic applies — when the table has its own header,
+     * or is not defined at all.
+     */
+    private fun upsertOutsideHeader(ls: MutableList<String>, table: List<String>, key: String, valueText: String?): Boolean {
+        if (tableRange(ls, table) != null) return false
+        val full = table + key.split('.')
+        val all = absoluteAssignments(ls)
+        all.firstOrNull { it.path == full }?.let { a ->
+            replaceAssignment(ls, a.index, valueText?.let { "${keyText(full.drop(a.header.size))} = $it" })
+            return true
+        }
+        val anchor = all.lastOrNull { it.path.size > table.size && it.path.take(table.size) == table } ?: return false
+        if (valueText != null) {
+            val inString = linesInsideMultilineString(ls)
+            var after = anchor.index + 1
+            while (after < ls.size && inString[after]) after++
+            ls.add(after, "${keyText(full.drop(anchor.header.size))} = $valueText")
+        }
+        return true
+    }
+
     /**
      * `upsertTomlSectionBooleanKey` ([value]==null deletes the key, pruning the
      * section if it becomes empty).
      */
     fun upsertSectionBool(tomlText: String, name: String, key: String, value: Boolean?): String {
         val ls = lines(tomlText).toMutableList()
+        if (upsertOutsideHeader(ls, name.split('.'), key, value?.let { if (it) "true" else "false" })) return join(ls)
         val sec = sectionRange(ls, name)
         if (sec != null) {
             val (start, end) = sec
@@ -734,6 +757,7 @@ object AgentToml {
      */
     fun upsertSectionString(tomlText: String, name: String, key: String, value: String?): String {
         val ls = lines(tomlText).toMutableList()
+        if (upsertOutsideHeader(ls, name.split('.'), key, value?.let { jsonQuote(it) })) return join(ls)
         val sec = sectionRange(ls, name)
         if (sec != null) {
             val (start, end) = sec
@@ -800,6 +824,7 @@ object AgentToml {
         if (prov.isEmpty()) return tomlText.trim()
         val next = apiBaseUrl.trim()
         val ls = lines(tomlText).toMutableList()
+        if (upsertOutsideHeader(ls, listOf("model_providers", prov), "base_url", next.ifEmpty { null }?.let { jsonQuote(it) })) return join(ls)
         val sec = providerSectionRange(ls, prov)
         if (sec != null) {
             val (start, end) = sec
@@ -822,6 +847,7 @@ object AgentToml {
         val prov = provider.trim()
         if (prov.isEmpty()) return tomlText.trim()
         val ls = lines(tomlText).toMutableList()
+        if (upsertOutsideHeader(ls, listOf("model_providers", prov), key, lineText.substringAfter("=").trim())) return join(ls)
         val sec = providerSectionRange(ls, prov)
         if (sec != null) {
             val (start, end) = sec

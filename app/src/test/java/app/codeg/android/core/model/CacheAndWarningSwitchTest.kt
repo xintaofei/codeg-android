@@ -220,4 +220,37 @@ class CacheAndWarningSwitchTest {
         assertTrue(out, "base_url = \"https://new\"" in out && "https://old" !in out)
         assertEquals("a", AgentToml.extractCodexToml(out).model)
     }
+
+    @Test
+    fun `a table defined by dotted keys is written where it is, never redeclared by a header`() {
+        // `[features]` exists only as root dotted keys (one quoted).
+        val text = "model = \"a\"\nfeatures.\"skills\" = true\nfeatures.other = 1\n"
+        assertTrue(AgentToml.extractCodexToml(text).featureSkills)
+        val off = AgentToml.upsertSectionBool(text, "features", "skills", null)
+        assertEquals("model = \"a\"\nfeatures.other = 1", off)
+        val on = AgentToml.upsertSectionBool(text, "features", "responses_websockets_v2", true)
+        // Counterfactual: appending `[features]` redeclared the table — rejected by codex.
+        assertTrue(on, "[features]" !in on)
+        assertTrue(on, "features.other = 1\nfeatures.responses_websockets_v2 = true" in on)
+        assertTrue(AgentToml.extractCodexToml(on).featureResponsesWebsocketsV2)
+        // Neither form: the header is created as before.
+        assertTrue("[features]\nskills = true" in AgentToml.upsertSectionBool("model = \"a\"", "features", "skills", true))
+    }
+
+    @Test
+    fun `a provider defined by dotted keys keeps its form through a save`() {
+        for (text in listOf(
+            "model = \"a\"\nmodel_provider = \"mine\"\nmodel_providers.mine.base_url = \"https://old\"\n",
+            "model = \"a\"\nmodel_provider = \"mine\"\n\n[model_providers]\nmine.base_url = \"https://old\"\n",
+        )) {
+            assertEquals("https://old", AgentToml.extractCodexToml(text).providerBaseUrls["mine"])
+            val out = AgentDraft(model = "a", apiBaseUrl = "https://new", codexSupportsWebsockets = true, codexConfigTomlText = text)
+                .reapplied(AgentType.CODEX).codexConfigTomlText
+            assertTrue(out, "[model_providers.mine]" !in out)
+            assertTrue(out, "https://old" !in out && "base_url = \"https://new\"" in out)
+            val read = AgentToml.extractCodexToml(out)
+            assertEquals(out, "https://new", read.providerBaseUrls["mine"])
+            assertEquals(out, true, read.providerSupportsWebsockets["mine"])
+        }
+    }
 }
