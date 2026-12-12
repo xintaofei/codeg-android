@@ -178,6 +178,7 @@ fun AgentOptionsSheet(
     // options can be applying at once, and each must clear only its own lock (iOS Set<String>).
     var applying by remember { mutableStateOf<Set<String>>(emptySet()) }
     val applyFailedNote = stringResource(R.string.agentopts_apply_failed)
+    val modelUnconfirmedNote = stringResource(R.string.agentopts_model_unconfirmed)
     val notRememberedNote = stringResource(R.string.agentopts_not_remembered)
     val staleNote = stringResource(R.string.agentopts_revert_incomplete)
 
@@ -302,26 +303,25 @@ fun AgentOptionsSheet(
     }
 
     fun pickConfig(optionId: String, valueId: String) {
-        // Optimistic: move the checkmark now, revert only if the apply reports failure
-        // (ViewModel-owned, so a dismiss cancels the await, not it).
+        val isModel = data.configOptions.any { it.id == optionId && ModelOptionGroups.isModelOption(it) }
         val previous = currentValues[optionId]
         val epoch = contextEpoch
-        currentValues = currentValues + (optionId to valueId)
+        if (!isModel) currentValues = currentValues + (optionId to valueId)
         applying = applying + optionId
         note = null
+        val apply = viewModel.applyConfig(optionId, valueId, previous, isModel)
         scope.launch {
-            val outcome = viewModel.applyConfig(optionId, valueId, previous).await()
+            val outcome = apply.await()
             // A switch reloaded the options under us — this result describes the agent/folder
             // we left, and `optionId` is very likely the same id over there.
             if (epoch != contextEpoch) return@launch
             applying = applying - optionId
-            currentValues = when (outcome) {
-                is ApplyOutcome.Applied -> currentValues + (optionId to outcome.value)
-                is ApplyOutcome.Failed ->
-                    if (previous != null) currentValues + (optionId to previous)
-                    else currentValues - optionId
+            val settled = when (outcome) {
+                is ApplyOutcome.Applied -> outcome.value
+                is ApplyOutcome.Failed -> outcome.observedValue ?: previous
             }
-            note = outcome.note(applyFailedNote, notRememberedNote, staleNote)
+            currentValues = if (settled != null) currentValues + (optionId to settled) else currentValues - optionId
+            note = outcome.note(if (isModel) modelUnconfirmedNote else applyFailedNote, notRememberedNote, staleNote)
         }
     }
 
@@ -511,7 +511,7 @@ private fun FolderMenuRow(ui: SessionDetailUiState, onSelectFolder: (FolderDetai
                 DropdownMenuItem(
                     text = {
                         Column {
-                            Text(f.name, fontSize = 14.sp, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(f.displayName, fontSize = 14.sp, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(f.path, fontSize = 10.sp, fontFamily = FontFamily.Monospace, color = colors.textTertiary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     },

@@ -98,7 +98,7 @@ class ActivityViewModel @Inject constructor(
             val conversations = c.listConversations(sortBy = "updated")
             if (_ui.value.folderNames.isEmpty()) {
                 val folders = runCatching { c.listFolders() }.getOrDefault(emptyList())
-                _ui.update { it.copy(folderNames = folders.associate { f -> f.id to f.name }) }
+                _ui.update { it.copy(folderNames = folders.associate { f -> f.id to f.displayName }) }
             }
             _ui.update { it.copy(conversations = conversations, loading = false, refreshing = false, hasLoaded = true, error = null, lastRefreshed = Instant.now()) }
         } catch (e: CancellationException) {

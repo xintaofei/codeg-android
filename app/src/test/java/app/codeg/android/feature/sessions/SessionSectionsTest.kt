@@ -105,6 +105,17 @@ class SessionSectionsTest {
     }
 
     @Test
+    fun `folder headers and pinned rows show the alias alongside the directory name`() {
+        val folder = folder(1, "accesser-src").copy(alias = "aipo")
+        val pinned = conv(10, folderId = 1, updated = 100, pinnedAt = 50)
+        val sections = buildSessionSections(listOf(folder), listOf(pinned))
+
+        val header = sections.first { it.id == "folder-1" }.kind as SectionKind.Folder
+        assertEquals("aipo [ accesser-src ]", header.name)
+        assertEquals("aipo [ accesser-src ]", sections.first { it.id == "pinned" }.rows.single().folderName)
+    }
+
+    @Test
     fun `no pinned or other section when there are none`() {
         val sections = buildSessionSections(
             listOf(folder(1, "A")),

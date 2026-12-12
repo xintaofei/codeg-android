@@ -96,7 +96,7 @@ private fun buildSections(
     for (group in SessionGrouping.folderGroups(folders, conversations)) {
         out += SessionSection(
             id = "folder-${group.folder.id}",
-            kind = SectionKind.Folder(group.folder.name, group.folder.color),
+            kind = SectionKind.Folder(group.folder.displayName, group.folder.color),
             rows = group.conversations.map { row(it, null) },
         )
     }

@@ -199,12 +199,12 @@ private fun Picker(label: String, value: String, enabled: Boolean, isError: Bool
 @Composable
 private fun FolderField(draft: TaskDraft, folders: List<FolderDetail>, problem: DraftProblem?, enabled: Boolean, onPick: (Int) -> Unit) {
     val missing = problem == DraftProblem.FOLDER || problem == DraftProblem.FOLDER_GONE
-    val name = folders.firstOrNull { it.id == draft.folderId }?.name
+    val name = folders.firstOrNull { it.id == draft.folderId }?.displayName
         ?: draft.folderId?.let { "#$it" }
         ?: stringResource(R.string.board_editor_folder_required)
     Picker(stringResource(R.string.board_editor_project), name, enabled = draft.folderEditable && enabled, isError = missing) { close ->
         folders.forEach { f ->
-            DropdownMenuItem(text = { Text(f.name) }, onClick = { close(); onPick(f.id) })
+            DropdownMenuItem(text = { Text(f.displayName) }, onClick = { close(); onPick(f.id) })
         }
     }
     if (problem == DraftProblem.FOLDER_GONE) Text(stringResource(R.string.board_editor_folder_gone), color = CodegTheme.colors.danger, fontSize = 12.sp)

@@ -44,7 +44,7 @@ data class TaskBoardUi(
 ) {
     val loaded: Boolean get() = board.tasks != null
     val isEmpty: Boolean get() = board.tasks?.none { fixedFolderId == null || it.folderId == fixedFolderId } == true
-    val folderNames: Map<Int, String> get() = folders.associate { it.id to it.name }
+    val folderNames: Map<Int, String> get() = folders.associate { it.id to it.displayName }
 }
 
 /**

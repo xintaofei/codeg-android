@@ -111,7 +111,7 @@ fun TagFilterSheet(
             val groups = remember(visible, folders) {
                 val global = visible.filter { it.folderId == null }.sortedWith(ConversationTags.ORDER)
                 val byFolder = visible.filter { it.folderId != null }.groupBy { it.folderId!! }
-                    .map { (id, list) -> (folders.firstOrNull { it.id == id }?.name ?: "#$id") to list.sortedWith(ConversationTags.ORDER) }
+                    .map { (id, list) -> (folders.firstOrNull { it.id == id }?.displayName ?: "#$id") to list.sortedWith(ConversationTags.ORDER) }
                     .sortedBy { it.first.lowercase() }
                 listOfNotNull(global.takeIf { it.isNotEmpty() }?.let { null to it }) + byFolder
             }

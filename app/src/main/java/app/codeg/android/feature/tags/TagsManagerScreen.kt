@@ -261,12 +261,12 @@ private fun FolderSelector(ui: TagsManagerUiState, onSelect: (Int) -> Unit) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Text(selected?.name ?: stringResource(R.string.tags_folder_placeholder), fontSize = 14.sp, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(selected?.displayName ?: stringResource(R.string.tags_folder_placeholder), fontSize = 14.sp, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Icon(Icons.Rounded.ExpandMore, contentDescription = null, tint = colors.textSecondary, modifier = Modifier.size(18.dp))
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             ui.folders.forEach { f ->
-                DropdownMenuItem(text = { Text(f.name) }, onClick = { open = false; onSelect(f.id) })
+                DropdownMenuItem(text = { Text(f.displayName) }, onClick = { open = false; onSelect(f.id) })
             }
         }
     }

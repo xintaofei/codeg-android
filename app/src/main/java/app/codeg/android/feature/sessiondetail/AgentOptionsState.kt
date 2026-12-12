@@ -30,7 +30,7 @@ sealed interface ApplyOutcome {
 
     /** The apply reported failure and the sheet should revert. [rolledBack] is false when the
      *  preference could not be put back, so the store still holds the value that just failed. */
-    data class Failed(val rolledBack: Boolean) : ApplyOutcome
+    data class Failed(val rolledBack: Boolean, val observedValue: String? = null) : ApplyOutcome
 }
 
 /**
