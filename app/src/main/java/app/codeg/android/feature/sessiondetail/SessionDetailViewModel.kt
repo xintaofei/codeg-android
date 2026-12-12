@@ -694,6 +694,7 @@ class SessionDetailViewModel @Inject constructor(
         // that row and not whatever conversationId happens to be by the time the failure lands.
         var createdId: Int? = null
         try {
+            check(options.awaitModelSelection()) { appContext.getString(R.string.send_model_unconfirmed) }
             ensureConversationCreated(text.ifEmpty { "Image" })
             if (createdConversation) createdId = conversationId
             try {
@@ -874,6 +875,12 @@ class SessionDetailViewModel @Inject constructor(
         }
         val job = viewModelScope.launch {
             try {
+                if (!options.awaitModelSelection()) {
+                    editEcho.forget(clientMessageId)
+                    undoEdit(userTurn, builder, rollback, reload = false)
+                    outcome.complete(EditOutcome.Failed(appContext.getString(R.string.send_model_unconfirmed)))
+                    return@launch
+                }
                 // The last word before it goes: the same connection, still reporting rewind, the
                 // stream still on it — a reconnect in between is a connection with no evidence.
                 if (connectionId != send.connectionId || !rewind.allows(send.connectionId) || !stream.isAttachedTo(send.connectionId)) {
@@ -3696,8 +3703,8 @@ class SessionDetailViewModel @Inject constructor(
     fun applyMode(modeId: String, previous: String?): Deferred<ApplyOutcome> = options.applyMode(modeId, previous)
 
     /** See [AgentOptionsController.applyConfig]. */
-    fun applyConfig(configId: String, valueId: String, previous: String?): Deferred<ApplyOutcome> =
-        options.applyConfig(configId, valueId, previous)
+    fun applyConfig(configId: String, valueId: String, previous: String?, isModel: Boolean): Deferred<ApplyOutcome> =
+        options.applyConfig(configId, valueId, previous, isModel)
 
     /** See [AgentOptionsController.refreshLiveSelectors]. */
     suspend fun refreshLiveSelectors() = options.refreshLiveSelectors()

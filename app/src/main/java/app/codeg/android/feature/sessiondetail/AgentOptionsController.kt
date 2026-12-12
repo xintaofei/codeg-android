@@ -11,6 +11,7 @@ import app.codeg.android.core.model.SessionSnapshot
 import app.codeg.android.core.network.CodegClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
@@ -329,9 +330,9 @@ internal class AgentOptionsController(
         // prompt, so the by-conversation lookup can miss a connection that exists. Trying only
         // the one that matches the current shape would show the remembered preference as if it
         // were the session's state. `connectionId` is nulled on every agent/folder switch, so a
-        // non-null one always belongs to the current context.
-        val snapshot = conversationId?.let { orNull { c.sessionSnapshotByConversation(it) } }
-            ?: connectionId?.let { conn -> orNull { c.sessionSnapshot(conn) } }
+        // non-null one always belongs to the current context and is what sends and applies use.
+        val snapshot = connectionId?.let { conn -> orNull { c.sessionSnapshot(conn) } }
+            ?: conversationId?.let { orNull { c.sessionSnapshotByConversation(it) } }
         // `selectorsReady` alone is enough: a session that has finished publishing and advertises
         // NEITHER is answering "nothing to configure", and that answer is authoritative. Probing
         // a throwaway process instead would put its controls on screen while every apply targets
@@ -516,9 +517,14 @@ internal class AgentOptionsController(
             }
         }
 
-    /** Apply a config-option pick. Same contract as [applyMode]. */
-    fun applyConfig(configId: String, valueId: String, previous: String?): Deferred<ApplyOutcome> =
-        startApply(SelectorKey.Config(configId), valueId) { ctx ->
+    /** Apply a config-option pick. Model picks require confirmation from the live connection. */
+    fun applyConfig(
+        configId: String,
+        valueId: String,
+        previous: String?,
+        isModel: Boolean = configId == ModelOptionGroups.MODEL_OPTION_ID,
+    ): Deferred<ApplyOutcome> =
+        startApply(SelectorKey.Config(configId), valueId, isModel) { ctx ->
             val stored = saveForApply(ctx) { selectorPrefs.saveConfig(ctx.agent, configId, valueId) }
             val undo: suspend () -> Unit = {
                 if (stored.wrote) selectorPrefs.restoreConfig(ctx.agent, configId, expected = valueId, previous = stored.replaced)
@@ -526,7 +532,15 @@ internal class AgentOptionsController(
             val conn = connectionForApply(ctx) ?: return@startApply failedApply(ctx, stored, undo)
             try {
                 requireClient().acpSetConfigOption(conn, configId, valueId)
-                reconciled(ctx, stored, reconcileSelection(conn, ctx.selector, valueId, ctx.baseline(previous)))
+                val result = reconcileSelection(conn, ctx.selector, valueId, ctx.baseline(previous), isModel)
+                if (isModel && !result.confirmed) {
+                    if (applyRegistry.isLatest(ctx.key, ctx.token)) {
+                        applyRegistry.setObserved(ctx.key, result.value != null)
+                    }
+                    failedApply(ctx, stored, undo).copy(observedValue = result.value)
+                } else {
+                    reconciled(ctx, stored, result)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -534,6 +548,12 @@ internal class AgentOptionsController(
                 failedApply(ctx, stored, undo)
             }
         }
+
+    /** A send can reuse an options connection only after its model pick has settled. */
+    suspend fun awaitModelSelection(): Boolean {
+        val applies = inFlightApplies.values.filter { it.isModel && it.agent == agent && it.folderId == folder?.id }
+        return applies.all { it.deferred.await() is ApplyOutcome.Applied }
+    }
 
     /** What a pre-apply save managed to do: the value it replaced, whether the pick will be
      *  remembered, and whether this apply wrote the store at all (what a failure undoes). */
@@ -620,6 +640,7 @@ internal class AgentOptionsController(
     private fun startApply(
         selector: SelectorKey,
         value: String,
+        isModel: Boolean = false,
         body: suspend (ApplyContext) -> ApplyOutcome,
     ): Deferred<ApplyOutcome> {
         val key = ApplyRegistry.Key(agent, selector)
@@ -632,10 +653,8 @@ internal class AgentOptionsController(
             hadObservedValue = applyRegistry.isObserved(key),
             perConversation = host.selectionPerConversation,
         )
-        // The button shows the pick at once too, and learns how it ended here rather than from
-        // the sheet, whose await a dismissal cancels.
-        val summaryTicket = summary.beginApply(ctx.agent, selector, value)
-        val deferred = scope.async {
+        val summaryTicket = summary.beginApply(ctx.agent, selector, value, optimistic = !isModel)
+        val deferred = scope.async(start = CoroutineStart.LAZY) {
             var outcome: ApplyOutcome? = null
             try {
                 body(ctx).also { outcome = it }
@@ -646,13 +665,14 @@ internal class AgentOptionsController(
         // Keyed by token, not selector: two applies for the same selector can genuinely overlap
         // once a context switch has released the row lock, and a map keyed by selector would let
         // whichever finished first deregister the other.
-        inFlightApplies[ctx.token] = InFlightApply(ctx.agent, deferred)
+        inFlightApplies[ctx.token] = InFlightApply(ctx.agent, ctx.folder?.id, isModel, deferred)
         deferred.invokeOnCompletion {
             inFlightApplies.remove(ctx.token)
             // A finished apply has moved the value as surely as a starting one — see
             // [ApplyRegistry.generation] and its reader, `refreshLiveSelectors`.
             applyRegistry.settle()
         }
+        deferred.start()
         return deferred
     }
 
@@ -663,7 +683,7 @@ internal class AgentOptionsController(
         // value that has since been replaced, and marking it observed would hand the next apply
         // a baseline nobody is showing.
         if (applyRegistry.isLatest(ctx.key, ctx.token)) applyRegistry.setObserved(ctx.key, result.confirmed)
-        return ApplyOutcome.Applied(result.value, remembered = stored.remembered)
+        return ApplyOutcome.Applied(checkNotNull(result.value), remembered = stored.remembered)
     }
 
     /**
@@ -688,7 +708,7 @@ internal class AgentOptionsController(
         ctx: ApplyContext,
         stored: SavedPreference,
         rollback: suspend () -> Unit,
-    ): ApplyOutcome = ApplyOutcome.Failed(rolledBack = !stored.wrote || rollBack(ctx, rollback))
+    ): ApplyOutcome.Failed = ApplyOutcome.Failed(rolledBack = !stored.wrote || rollBack(ctx, rollback))
 
     /**
      * Undo the preference this apply saved. Returns whether the store is back in a state that
@@ -739,8 +759,9 @@ internal class AgentOptionsController(
         key: SelectorKey,
         desired: String,
         previous: String?,
+        requireConfirmation: Boolean = false,
     ): Reconciled {
-        val c = client ?: return Reconciled(desired, confirmed = false)
+        val c = client ?: return Reconciled(desired.takeUnless { requireConfirmation }, confirmed = false)
         var lastSeen: String? = null
         // Wall-clock, not just the sum of the delays: each snapshot request can sit on the
         // client's own (much longer) HTTP timeout, so counting attempts alone bounds nothing.
@@ -748,21 +769,22 @@ internal class AgentOptionsController(
         withTimeoutOrNull(RECONCILE_BUDGET_MS) {
             repeat(RECONCILE_ATTEMPTS) { attempt ->
                 delay(if (attempt == 0) 350L else 400L)
-                val snap = runCatching { c.sessionSnapshot(conn) }.getOrNull() ?: return@repeat
-                lastSeen = snap.selectionFor(key) ?: return@repeat
-            if (lastSeen == desired) return@withTimeoutOrNull
+                val snap = orNull { c.sessionSnapshot(conn) } ?: return@repeat
+                snap.selectionFor(key)?.let { lastSeen = it }
+                if (lastSeen == desired) return@withTimeoutOrNull
             }
         }
         if (lastSeen == desired) return Reconciled(desired, confirmed = true)
+        if (requireConfirmation) return Reconciled(lastSeen, confirmed = false)
         val settled = reconcileTimeout(lastSeen, desired, previous)
         // Falling back to `desired` means nothing was observed; anything else is a value a
         // snapshot actually reported.
         return Reconciled(settled, confirmed = settled != desired)
     }
 
-    /** A reconcile's answer, plus whether a session actually reported it (as opposed to it being
-     *  the optimistic pick handed back after the budget elapsed). */
-    private class Reconciled(val value: String, val confirmed: Boolean)
+    /** The value to display, and whether reconciliation succeeded. A model switch can fail
+     *  with a reported value when the connection is still using a different model. */
+    private class Reconciled(val value: String?, val confirmed: Boolean)
 }
 
 /**
@@ -783,7 +805,12 @@ internal suspend fun <T> orNull(block: suspend () -> T): T? = try {
 
 /** A running options apply, tagged with the agent it targets so a sheet reload only waits for
  *  applies that could affect what it is about to show. */
-private class InFlightApply(val agent: AgentType, val deferred: Deferred<ApplyOutcome>)
+private class InFlightApply(
+    val agent: AgentType,
+    val folderId: Int?,
+    val isModel: Boolean,
+    val deferred: Deferred<ApplyOutcome>,
+)
 
 /** An in-flight options-connection resolve tagged with the agent/folder it targets, so the
  *  memo is only reused for a matching context (see [AgentOptionsController.optionsConnection]). */

@@ -52,7 +52,7 @@ data class BoardState(
     /** When (the repository's clock, ms) the request behind [tasks] was issued — what settles a write acknowledged before it. */
     val listedAt: Long? = null,
 ) {
-    val folderNames: Map<Int, String> get() = folders.associate { it.id to it.name }
+    val folderNames: Map<Int, String> get() = folders.associate { it.id to it.displayName }
 
     fun task(id: Int): WorkTask? = tasks?.firstOrNull { it.id == id }
 }

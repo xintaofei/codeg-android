@@ -308,7 +308,7 @@ object SessionGrouping {
     /** `folderId -> name` for the dim folder tag shown on cross-folder rows. */
     fun folderNames(folders: List<FolderDetail>): Map<Int, String> {
         val out = LinkedHashMap<Int, String>()
-        for (folder in folders) out.putIfAbsent(folder.id, folder.name)
+        for (folder in folders) out.putIfAbsent(folder.id, folder.displayName)
         return out
     }
 

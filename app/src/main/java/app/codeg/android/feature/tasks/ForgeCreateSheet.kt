@@ -99,13 +99,13 @@ private fun PickStep(state: ForgeCreateState, creator: ForgeTaskCreator, folders
     var folderOpen by remember { mutableStateOf(false) }
     Box {
         Text(
-            folders.firstOrNull { it.id == state.folderId }?.name ?: "#${state.folderId}",
+            folders.firstOrNull { it.id == state.folderId }?.displayName ?: "#${state.folderId}",
             color = colors.textPrimary,
             modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(colors.textTertiary.copy(alpha = 0.10f))
                 .clickable { folderOpen = true }.padding(12.dp),
         )
         DropdownMenu(expanded = folderOpen, onDismissRequest = { folderOpen = false }) {
-            folders.forEach { f -> DropdownMenuItem(text = { Text(f.name) }, onClick = { folderOpen = false; creator.selectFolder(f.id) }) }
+            folders.forEach { f -> DropdownMenuItem(text = { Text(f.displayName) }, onClick = { folderOpen = false; creator.selectFolder(f.id) }) }
         }
     }
     when (val r = state.remote) {

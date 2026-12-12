@@ -1087,6 +1087,8 @@
     <string name="agentopts_title">Agent Options</string>
     <string name="agentopts_mode">MODE</string>
     <string name="agentopts_apply_failed">Couldn\'t apply that change. Check your connection and try again.</string>
+    <string name="agentopts_model_unconfirmed">The server hasn\'t confirmed the model switch. Check the current model and try again.</string>
+    <string name="send_model_unconfirmed">Message held because the server hasn\'t confirmed the model switch. Check the current model before sending again.</string>
     <string name="agentopts_not_remembered">Sent to this session, but it couldn\'t be saved for next time.</string>
     <string name="agentopts_revert_incomplete">Couldn\'t apply that change, and the saved setting may still hold the new value.</string>
     <string name="agentopts_no_options">This agent has no adjustable options.</string>

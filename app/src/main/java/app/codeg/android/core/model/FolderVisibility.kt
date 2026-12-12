@@ -30,14 +30,9 @@ object FolderVisibility {
         return all.firstOrNull { it.id == pid } ?: folder
     }
 
-    /**
-     * Display name for [folder]: the root repo's name when [folder] is a
-     * worktree, else its own name.
-     */
-    fun displayName(folder: FolderDetail, all: List<FolderDetail>): String {
-        val pid = folder.parentId ?: return folder.name
-        return all.firstOrNull { it.id == pid }?.name ?: folder.name
-    }
+    /** The root repo's display name for a worktree, or the folder's own label. */
+    fun displayName(folder: FolderDetail, all: List<FolderDetail>): String =
+        resolveRoot(folder, all).displayName
 
     // region Workspace list visibility
 

@@ -27,7 +27,11 @@ data class FolderDetail(
     val isChat: Boolean = false,
     /** `regular`, `chat` or `personal` — what a current server sends instead of `is_chat`. */
     val kind: String? = null,
+    val alias: String? = null,
 ) {
+    val displayName: String
+        get() = alias?.trim()?.takeIf { it.isNotEmpty() }?.let { "$it [ $name ]" } ?: name
+
     /** A chat's hidden scratch folder, by either the old flag or the current `kind`. */
     val isChatFolder: Boolean get() = isChat || kind == "chat"
 

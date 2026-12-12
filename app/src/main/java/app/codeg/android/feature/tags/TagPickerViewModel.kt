@@ -38,7 +38,7 @@ data class TagPickerUiState(
 ) {
     /** The folder whose own tags this conversation is offered (none for a chat). */
     val scope: Int? get() = ConversationTags.scopeFolderId(folders.firstOrNull { it.id == conversation?.folderId })
-    val scopeName: String? get() = scope?.let { id -> folders.firstOrNull { it.id == id }?.name }
+    val scopeName: String? get() = scope?.let { id -> folders.firstOrNull { it.id == id }?.displayName }
 }
 
 /** The server calls the picker makes. */

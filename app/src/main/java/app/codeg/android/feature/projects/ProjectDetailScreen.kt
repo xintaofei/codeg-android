@@ -103,7 +103,7 @@ fun ProjectDetailScreen(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             TopAppBar(
-                title = { Text(ui.folder?.name ?: stringResource(R.string.tab_folders), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                title = { Text(ui.folder?.displayName ?: stringResource(R.string.tab_folders), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = stringResource(R.string.common_back), tint = colors.textPrimary)
@@ -124,7 +124,7 @@ fun ProjectDetailScreen(
                     }
                 else -> Column(Modifier.fillMaxSize()) {
                     Header(
-                        name = folder.name,
+                        name = folder.displayName,
                         path = folder.path,
                         color = colorFromHex(folder.color) ?: colors.accent,
                         branch = ui.branch,

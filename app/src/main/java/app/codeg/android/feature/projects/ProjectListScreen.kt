@@ -185,7 +185,7 @@ private fun FolderRow(folder: FolderDetail, running: Int, modifier: Modifier = M
     ) {
         FolderBadge(color = tile, size = 40.dp)
         Column(Modifier.weight(1f)) {
-            Text(folder.name, style = MaterialTheme.typography.bodyLarge, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(folder.displayName, style = MaterialTheme.typography.bodyLarge, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(folder.path, fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = colors.textTertiary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                 folder.gitBranch?.let { BranchPill(it) }

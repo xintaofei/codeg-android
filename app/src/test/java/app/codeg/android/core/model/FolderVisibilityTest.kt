@@ -1,6 +1,7 @@
 package app.codeg.android.core.model
 
 import app.codeg.android.core.model.FolderVisibility.BranchSwitchPlan
+import app.codeg.android.core.network.CodegJson
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -46,6 +47,28 @@ class FolderVisibilityTest {
     fun `displayName uses own name for a top-level folder`() {
         val root = folder(1, name = "repo")
         assertEquals("repo", FolderVisibility.displayName(root, listOf(root)))
+    }
+
+    @Test
+    fun `folder labels use the alias from the server when present`() {
+        val fields = "{\"id\":1,\"name\":\"accesser-src\",\"path\":\"/p/1\""
+        for ((aliasField, expected) in listOf(
+            "" to "accesser-src",
+            ",\"alias\":null" to "accesser-src",
+            ",\"alias\":\"  \"" to "accesser-src",
+            ",\"alias\":\" aipo \"" to "aipo [ accesser-src ]",
+        )) {
+            val folder = CodegJson.response.decodeFromString<FolderDetail>("$fields$aliasField}")
+            assertEquals(expected, folder.displayName)
+        }
+    }
+
+    @Test
+    fun `worktree labels use the root alias when its root is known`() {
+        val root = folder(1, name = "repo").copy(alias = "Project")
+        val wt = folder(2, name = "repo-wt", parentId = 1).copy(alias = "Feature")
+        assertEquals("Project [ repo ]", FolderVisibility.displayName(wt, listOf(root, wt)))
+        assertEquals("Feature [ repo-wt ]", FolderVisibility.displayName(wt, listOf(wt)))
     }
 
     @Test

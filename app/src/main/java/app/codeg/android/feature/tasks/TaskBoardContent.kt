@@ -195,7 +195,7 @@ private fun Toolbar(ui: TaskBoardUi, viewModel: TaskBoardViewModel) {
                     )
                     ui.folders.forEach { f ->
                         DropdownMenuItem(
-                            text = { Text(f.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            text = { Text(f.displayName, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                             leadingIcon = { RadioButton(selected = ui.view.effectiveFolder == f.id, onClick = null) },
                             onClick = { folderOpen = false; viewModel.updateFilter { it.copy(folderId = f.id) } },
                         )

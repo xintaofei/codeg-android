@@ -131,14 +131,14 @@ internal class OptionsSummaryState {
      *  replaced on screen (what a failure puts back). */
     class Ticket internal constructor(internal val id: Long, val previous: String?)
 
-    /** An apply of [value] to [selector] started: show it at once, as the sheet does. */
-    fun beginApply(agent: AgentType, selector: SelectorKey, value: String): Ticket {
+    /** An apply of [value] to [selector] started. Model labels wait for confirmation. */
+    fun beginApply(agent: AgentType, selector: SelectorKey, value: String, optimistic: Boolean = true): Ticket {
         val ticket = ++nextTicket
         newest[ApplyRegistry.Key(agent, selector)] = ticket
         running += ticket
         val current = _state.value?.takeIf { it.agent == agent } ?: return Ticket(ticket, null)
         val previous = current.valueOf(selector)
-        _state.value = current.withValue(selector, value)
+        if (optimistic) _state.value = current.withValue(selector, value)
         return Ticket(ticket, previous)
     }
 
@@ -159,7 +159,11 @@ internal class OptionsSummaryState {
         val current = _state.value?.takeIf { it.agent == agent } ?: return
         _state.value = when (outcome) {
             is ApplyOutcome.Applied -> current.withValue(selector, outcome.value)
-            is ApplyOutcome.Failed -> if (current.valueOf(selector) == value) current.withValue(selector, ticket.previous) else current
+            is ApplyOutcome.Failed -> when {
+                outcome.observedValue != null -> current.withValue(selector, outcome.observedValue)
+                current.valueOf(selector) == value -> current.withValue(selector, ticket.previous)
+                else -> current
+            }
             null -> current
         }
     }

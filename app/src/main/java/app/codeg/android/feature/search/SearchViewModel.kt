@@ -45,7 +45,7 @@ class SearchViewModel @Inject constructor(
         viewModelScope.launch {
             repository.selectedProfile.collectLatest { profile ->
                 client = profile?.let { repository.client(it) }
-                folderNames = client?.let { c -> runCatching { c.listFolders() }.getOrNull()?.associate { it.id to it.name } } ?: emptyMap()
+                folderNames = client?.let { c -> runCatching { c.listFolders() }.getOrNull()?.associate { it.id to it.displayName } } ?: emptyMap()
                 _ui.update { it.copy(folderNames = folderNames) }
             }
         }
