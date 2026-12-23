@@ -1,5 +1,18 @@
 # Codeg for Android
 
+> [!WARNING]
+> **This repository is archived and no longer maintained.**
+>
+> The native app has been replaced by **Codeg Mobile 2.x**, one app for iOS and Android developed in [spacering-net/codeg](https://github.com/spacering-net/codeg). It uses Codeg's own mobile interface, so new features no longer have to be rebuilt separately for each platform. It installs as an update to this app and brings over your saved servers.
+>
+> Download: [Android APK](https://github.com/spacering-net/codeg/releases?q=mobile-v2&expanded=true) · Requires Codeg 0.57.0 or later on the computer · [Report issues](https://github.com/spacering-net/codeg/issues)
+>
+> **本仓库已归档，不再维护。**
+>
+> 原生应用已由 [spacering-net/codeg](https://github.com/spacering-net/codeg) 中的 **Codeg Mobile 2.x** 取代：iOS 与 Android 共用一个应用，直接使用 Codeg 自带的移动端界面，新功能不必再分平台重做。新版可直接覆盖更新，并会带上已保存的服务器。
+>
+> 下载：[Android APK](https://github.com/spacering-net/codeg/releases?q=mobile-v2&expanded=true) · 电脑上需要 Codeg 0.57.0 或更高版本 · [反馈问题](https://github.com/spacering-net/codeg/issues)
+
 A native Android client for the
 [Codeg](https://github.com/xintaofei/codeg) multi-agent coding server, built
 with Jetpack Compose and Material 3.
@@ -10,8 +23,8 @@ over HTTP and WebSocket APIs.
 
 ## Project status
 
-The main client flows are implemented and the project is under active
-development:
+The main client flows are implemented. Development has ended (see the notice
+above):
 
 - multiple server profiles with connection validation and encrypted token
   storage;
